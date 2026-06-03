@@ -7,6 +7,22 @@ shape are not authoritative.
 Raygent owns runtime truth. Raygent TUI reads Raygent facts through adapters and
 turns them into operator views.
 
+## Current Wave Status
+
+The replay/discovery foundation wave is complete for V0:
+
+- `ReplayAdapter` maps Raygent-shaped transcript JSONL into operator read
+  models.
+- `raygent-tui review` renders one transcript session with summary, timeline,
+  warnings, and optional debug source ids.
+- `raygent-tui sessions` lists parent sessions from Raygent's current
+  `.raygent/transcripts` filesystem layout.
+- Nested sidechain transcript files are not listed as parent sessions, but their
+  agent ids are merged into the parent session summary.
+
+This wave remains read-only. It does not attach to a live runtime, route
+permission decisions, mutate Raygent state, or choose a TUI framework.
+
 ## First Adapter Mode: Replay
 
 The first adapter is read-only and transcript-backed. It consumes Raygent-shaped
@@ -67,6 +83,25 @@ sessions, the caller must pass `--session-id`.
 This command is not a live attach surface. It does not poll Raygent, execute
 commands, or alter runtime state.
 
+## Transcript Session Discovery
+
+The provisional `sessions` command scans a Raygent transcript base directory for
+top-level parent transcript files:
+
+```sh
+raygent-tui sessions path/to/.raygent/transcripts
+```
+
+It loads only top-level `*.jsonl` files through `ReplayAdapter`, lists discovered
+parent sessions in deterministic order, and does not treat nested sidechain
+transcript files as parent sessions. Sidechain agent ids from the parent
+transcript and from `<session>/subagents/agent-*.jsonl` files are merged into the
+session summary.
+
+This scanner is intentionally a TUI-side prototype over Raygent's current
+filesystem layout. It should be replaced by a Raygent-owned session index once
+the workspace proves the summary fields, ordering, and scale behavior it needs.
+
 ## Adapter Boundary
 
 The adapter protocol exposes:
@@ -91,7 +126,7 @@ Those remain Raygent runtime concerns.
 ## Next Modes
 
 Replay comes first because it is durable and easy to verify from fixtures or
-real transcript files.
+real transcript files. That replay/discovery foundation is now complete for V0.
 
 The next adapter mode should be live in-process observation of
 `QueryEngine.submit_message()` or lower-level query events. Daemon or socket

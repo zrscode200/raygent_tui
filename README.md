@@ -5,23 +5,29 @@ harness. The goal is not to turn Raygent into a product UI. The goal is to give
 humans a terminal console for long-term work while Raygent remains a reusable
 runtime for scripts, daemons, web UIs, evals, and tests.
 
-## Current Slice
+## Current Wave
 
-This initial foundation is dependency-free and intentionally small:
+The replay/discovery foundation wave is complete. This wave is dependency-free
+and intentionally small:
 
 - a typed runtime-client protocol;
 - a deterministic demo runtime;
 - a replay adapter for Raygent-shaped transcript JSONL;
-- a text renderer for an operator console;
-- a basic CLI and curses-backed TUI entrypoint;
+- a transcript review CLI for a single Raygent transcript file;
+- a transcript directory scanner for Raygent's current `.raygent/transcripts`
+  layout;
+- text renderers for an operator console, session review, and discovered
+  sessions;
+- a basic CLI and curses-backed TUI entrypoint for the remaining demo surface;
 - runtime API and design notes for the real Raygent adapter.
 
-The demo can run before a Raygent daemon/API exists.
+The replay/discovery commands can run before a Raygent daemon/API exists:
 
 ```sh
 python3 -m raygent_tui status
 python3 -m raygent_tui events --json
 python3 -m raygent_tui review path/to/transcript.jsonl
+python3 -m raygent_tui sessions path/to/.raygent/transcripts
 python3 -m raygent_tui tui
 ```
 
@@ -30,6 +36,7 @@ From a checkout without installing the package:
 ```sh
 PYTHONPATH=src python3 -m raygent_tui status
 PYTHONPATH=src python3 -m raygent_tui review path/to/transcript.jsonl --debug
+PYTHONPATH=src python3 -m raygent_tui sessions path/to/.raygent/transcripts
 ```
 
 ## Design Boundary
@@ -54,9 +61,13 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
 
 ## Roadmap
 
-1. Stabilize the runtime API shape against Raygent's existing events and state.
-2. Add an adapter that can read a Raygent snapshot and event stream.
-3. Replace the demo runtime with local/daemon attach modes.
-4. Add richer TUI navigation for objectives, tasks, decisions, artifacts, and
+1. Complete the replay/discovery foundation. Done for V0.
+2. Add a live in-process observation adapter over Raygent runtime events.
+3. Add operator decision flow through Raygent-owned permission seams.
+4. Decide whether to keep simple terminal rendering or adopt a richer TUI
+   framework after the adapter workflows prove the needed surface.
+5. Replace the demo runtime with local/daemon attach modes only when Raygent has
+   a stable service boundary.
+6. Add richer TUI navigation for objectives, tasks, decisions, artifacts, and
    long-running workers.
-5. Add exports and replay tools for long-term work review.
+7. Add exports and replay tools for long-term work review.

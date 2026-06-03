@@ -170,6 +170,41 @@ class CliTests(unittest.TestCase):
         self.assertIn("session b", output)
         self.assertNotIn("session a", output)
 
+    def test_sessions_command_lists_transcript_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            transcript_path = Path(tmpdir) / "session.jsonl"
+            transcript_path.write_text(
+                "\n".join(
+                    json.dumps(entry, sort_keys=True)
+                    for entry in (
+                        {
+                            "type": "session_metadata",
+                            "entry_id": "meta",
+                            "session_id": "sess-1",
+                            "created_at": 1.0,
+                            "label": "Operator run",
+                            "cwd": "/repo",
+                            "mode": "default",
+                        },
+                        {
+                            "type": "message",
+                            "entry_id": "msg",
+                            "session_id": "sess-1",
+                            "created_at": 2.0,
+                            "message": {"role": "user", "content": "start"},
+                        },
+                    )
+                ),
+                encoding="utf-8",
+            )
+
+            output = self.run_cli("sessions", tmpdir, "--width", "120")
+
+        self.assertIn("RAYGENT SESSIONS", output)
+        self.assertIn("Session: Operator run [sess-1]", output)
+        self.assertIn("Counts: 1 messages", output)
+        self.assertIn("session.jsonl", output)
+
 
 if __name__ == "__main__":
     unittest.main()

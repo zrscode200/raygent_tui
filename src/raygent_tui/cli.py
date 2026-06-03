@@ -5,9 +5,10 @@ import json
 import sys
 from dataclasses import asdict
 
+from .adapters.discovery import discover_transcript_sessions
 from .adapters.replay import ReplayAdapter
 from .demo import DemoRuntimeClient
-from .render import render_session_review, render_snapshot
+from .render import render_session_list, render_session_review, render_snapshot
 from .runtime import RuntimeCommand
 from .tui import run_tui
 
@@ -43,6 +44,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="include source entry ids in timeline output",
     )
 
+    sessions = subparsers.add_parser(
+        "sessions",
+        help="list replay transcripts in a Raygent directory",
+    )
+    sessions.add_argument("base_dir", help="Raygent transcript base directory")
+    sessions.add_argument("--width", type=int, default=100)
+
     command = subparsers.add_parser("command", help="send a demo operator command")
     command.add_argument("name")
     command.add_argument("--target-id")
@@ -77,6 +85,11 @@ def main(argv: list[str] | None = None) -> int:
                 show_debug=args.debug,
             )
         )
+        return 0
+
+    if command == "sessions":
+        discovery = discover_transcript_sessions(args.base_dir)
+        print(render_session_list(discovery, width=args.width))
         return 0
 
     client = _client(args.runtime_url)

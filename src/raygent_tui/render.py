@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .adapters.discovery import SessionDiscovery
 from .domain import OperatorSession, TimelineEvent
 from .models import RuntimeSnapshot
 
@@ -147,6 +148,64 @@ def render_session_review(
     return "\n".join(rows)
 
 
+def render_session_list(discovery: SessionDiscovery, width: int = 100) -> str:
+    """Render a compact workspace list from discovered Raygent transcripts."""
+
+    width = max(72, width)
+    rows: list[str] = []
+    rows.append("=" * width)
+    rows.append(truncate("RAYGENT SESSIONS", width))
+    rows.append("=" * width)
+    rows.append(line("Transcript Dir", str(discovery.base_dir), width))
+    rows.append(line("Sessions", str(len(discovery.sessions)), width))
+    rows.append("")
+
+    rows.append("Sessions")
+    rows.append("-" * width)
+    for item in discovery.sessions:
+        summary = item.summary
+        label = summary.label or "(unlabeled)"
+        rows.append(line("Session", f"{label} [{summary.id}]", width))
+        context = _session_context(summary.mode, summary.cwd)
+        if context:
+            rows.append(line("Context", context, width))
+        rows.append(
+            line(
+                "Times",
+                f"started={_format_time(summary.started_at)}, updated={_format_time(summary.updated_at)}",
+                width,
+            )
+        )
+        rows.append(
+            line(
+                "Counts",
+                (
+                    f"{summary.message_count} messages, "
+                    f"{summary.compact_boundary_count} compactions, "
+                    f"{summary.stream_event_count} stream events, "
+                    f"{summary.warning_count} warnings"
+                ),
+                width,
+            )
+        )
+        if summary.sidechain_agent_ids:
+            rows.append(line("Sidechains", ", ".join(summary.sidechain_agent_ids), width))
+        rows.append(line("Path", str(item.transcript_path), width))
+        rows.append("")
+    if not discovery.sessions:
+        rows.append("(none)")
+        rows.append("")
+
+    rows.append("Scanner Warnings")
+    rows.append("-" * width)
+    for warning in discovery.warnings:
+        rows.append(truncate(f"WARNING {warning}", width))
+    if not discovery.warnings:
+        rows.append("(none)")
+    rows.append("=" * width)
+    return "\n".join(rows)
+
+
 def _render_timeline_event(
     event: TimelineEvent,
     *,
@@ -181,3 +240,14 @@ def _format_time(value: float | None) -> str:
         return "-"
     rendered = f"{value:.3f}".rstrip("0").rstrip(".")
     return rendered or "0"
+
+
+def _session_context(mode: str | None, cwd: str | None) -> str:
+    return ", ".join(
+        part
+        for part in (
+            f"mode={mode}" if mode else "",
+            f"cwd={cwd}" if cwd else "",
+        )
+        if part
+    )
