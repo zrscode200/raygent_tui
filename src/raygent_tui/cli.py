@@ -5,8 +5,9 @@ import json
 import sys
 from dataclasses import asdict
 
+from .adapters.replay import ReplayAdapter
 from .demo import DemoRuntimeClient
-from .render import render_snapshot
+from .render import render_session_review, render_snapshot
 from .runtime import RuntimeCommand
 from .tui import run_tui
 
@@ -29,6 +30,19 @@ def build_parser() -> argparse.ArgumentParser:
     events.add_argument("--after-id")
     events.add_argument("--json", action="store_true", help="emit newline-delimited JSON")
 
+    review = subparsers.add_parser("review", help="render a replay transcript session")
+    review.add_argument("path", help="Raygent transcript JSONL path")
+    review.add_argument(
+        "--session-id",
+        help="session id to render when the file contains multiple sessions",
+    )
+    review.add_argument("--width", type=int, default=100)
+    review.add_argument(
+        "--debug",
+        action="store_true",
+        help="include source entry ids in timeline output",
+    )
+
     command = subparsers.add_parser("command", help="send a demo operator command")
     command.add_argument("name")
     command.add_argument("--target-id")
@@ -46,6 +60,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     command = args.command or "status"
+
+    if command == "review":
+        try:
+            adapter = ReplayAdapter.from_path(args.path)
+        except OSError as exc:
+            print(f"could not read transcript: {exc}", file=sys.stderr)
+            return 2
+        session_id = _resolve_review_session_id(adapter, args.session_id)
+        if session_id is None:
+            return 2
+        print(
+            render_session_review(
+                adapter.get_session(session_id),
+                width=args.width,
+                show_debug=args.debug,
+            )
+        )
+        return 0
+
     client = _client(args.runtime_url)
 
     if command == "status":
@@ -72,3 +105,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.print_help(sys.stderr)
     return 2
 
+
+def _resolve_review_session_id(
+    adapter: ReplayAdapter,
+    requested: str | None,
+) -> str | None:
+    summaries = adapter.list_sessions()
+    available = tuple(summary.id for summary in summaries)
+    if requested:
+        if requested in available:
+            return requested
+        print(f"unknown session id: {requested}", file=sys.stderr)
+        if available:
+            print(f"available sessions: {', '.join(available)}", file=sys.stderr)
+        return None
+    if len(available) == 1:
+        return available[0]
+    if not available:
+        print("no sessions found in transcript", file=sys.stderr)
+        return None
+    print("multiple sessions found; pass --session-id", file=sys.stderr)
+    print(f"available sessions: {', '.join(available)}", file=sys.stderr)
+    return None

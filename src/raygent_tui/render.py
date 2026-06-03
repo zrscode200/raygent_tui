@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .domain import OperatorSession, TimelineEvent
 from .models import RuntimeSnapshot
 
 
@@ -85,3 +86,98 @@ def render_snapshot(snapshot: RuntimeSnapshot, width: int = 100) -> str:
         rows.append("(none)")
     rows.append("=" * width)
     return "\n".join(rows)
+
+
+def render_session_review(
+    session: OperatorSession,
+    width: int = 100,
+    *,
+    show_debug: bool = False,
+) -> str:
+    """Render a read-only transcript review from Raygent replay data."""
+
+    width = max(64, width)
+    summary = session.summary
+
+    rows: list[str] = []
+    rows.append("=" * width)
+    rows.append(truncate("RAYGENT SESSION REVIEW", width))
+    rows.append("=" * width)
+    rows.append(line("Session", f"{summary.label or '(unlabeled)'} [{summary.id}]", width))
+    rows.append(line("Source", summary.source, width))
+    if summary.cwd:
+        rows.append(line("Cwd", summary.cwd, width))
+    if summary.mode:
+        rows.append(line("Mode", summary.mode, width))
+    rows.append(line("Started", _format_time(summary.started_at), width))
+    rows.append(line("Updated", _format_time(summary.updated_at), width))
+    rows.append(
+        line(
+            "Counts",
+            (
+                f"{summary.message_count} messages, "
+                f"{summary.compact_boundary_count} compactions, "
+                f"{summary.stream_event_count} stream events, "
+                f"{summary.content_replacement_count} replacements, "
+                f"{summary.tombstone_count} tombstones, "
+                f"{summary.warning_count} warnings"
+            ),
+            width,
+        )
+    )
+    if summary.sidechain_agent_ids:
+        rows.append(line("Sidechains", ", ".join(summary.sidechain_agent_ids), width))
+    rows.append("")
+
+    rows.append("Timeline")
+    rows.append("-" * width)
+    for event in session.timeline:
+        rows.extend(_render_timeline_event(event, width=width, show_debug=show_debug))
+    if not session.timeline:
+        rows.append("(none)")
+    rows.append("")
+
+    rows.append("Warnings")
+    rows.append("-" * width)
+    for warning in session.warnings:
+        rows.append(truncate(f"WARNING {warning}", width))
+    if not session.warnings:
+        rows.append("(none)")
+    rows.append("=" * width)
+    return "\n".join(rows)
+
+
+def _render_timeline_event(
+    event: TimelineEvent,
+    *,
+    width: int,
+    show_debug: bool,
+) -> list[str]:
+    stamp = _format_time(event.created_at).rjust(10)
+    agent = f" @{event.agent_id}" if event.agent_id else ""
+    detail = f" - {event.detail}" if event.detail else ""
+    rendered = [
+        truncate(
+            f"{stamp} {event.severity.upper():7} {event.kind:<21} {event.title}{agent}{detail}",
+            width,
+        )
+    ]
+    if show_debug:
+        source = ", ".join(
+            part
+            for part in (
+                f"source_type={event.source_type}" if event.source_type else "",
+                f"source_id={event.source_id}" if event.source_id else "",
+            )
+            if part
+        )
+        if source:
+            rendered.append(truncate(f"{'':>10} DEBUG   {source}", width))
+    return rendered
+
+
+def _format_time(value: float | None) -> str:
+    if value is None:
+        return "-"
+    rendered = f"{value:.3f}".rstrip("0").rstrip(".")
+    return rendered or "0"

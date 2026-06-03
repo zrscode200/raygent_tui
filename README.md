@@ -11,6 +11,7 @@ This initial foundation is dependency-free and intentionally small:
 
 - a typed runtime-client protocol;
 - a deterministic demo runtime;
+- a replay adapter for Raygent-shaped transcript JSONL;
 - a text renderer for an operator console;
 - a basic CLI and curses-backed TUI entrypoint;
 - runtime API and design notes for the real Raygent adapter.
@@ -20,6 +21,7 @@ The demo can run before a Raygent daemon/API exists.
 ```sh
 python3 -m raygent_tui status
 python3 -m raygent_tui events --json
+python3 -m raygent_tui review path/to/transcript.jsonl
 python3 -m raygent_tui tui
 ```
 
@@ -27,6 +29,7 @@ From a checkout without installing the package:
 
 ```sh
 PYTHONPATH=src python3 -m raygent_tui status
+PYTHONPATH=src python3 -m raygent_tui review path/to/transcript.jsonl --debug
 ```
 
 ## Design Boundary
@@ -57,4 +60,3 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
 4. Add richer TUI navigation for objectives, tasks, decisions, artifacts, and
    long-running workers.
 5. Add exports and replay tools for long-term work review.
-
