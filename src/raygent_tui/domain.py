@@ -18,6 +18,10 @@ TimelineKind = Literal[
     "tombstone",
     "stream_event",
     "runtime_event",
+    "runtime.terminal",
+    "runtime.tool_progress",
+    "runtime.task_notification",
+    "runtime.permission",
 ]
 TaskState = Literal["pending", "running", "completed", "failed", "killed", "unknown"]
 DecisionState = Literal["pending", "resolved", "denied", "unknown"]
@@ -96,4 +100,3 @@ class OperatorSession:
     tasks: tuple[TaskOrWorkerSummary, ...] = ()
     decisions: tuple[DecisionSummary, ...] = ()
     warnings: tuple[str, ...] = ()
-

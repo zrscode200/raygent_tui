@@ -9,7 +9,8 @@ turns them into operator views.
 
 ## Current Wave Status
 
-The replay/discovery foundation wave is complete for V0:
+The replay/discovery foundation wave and first live observation spike are
+complete for V0:
 
 - `ReplayAdapter` maps Raygent-shaped transcript JSONL into operator read
   models.
@@ -19,8 +20,10 @@ The replay/discovery foundation wave is complete for V0:
   `.raygent/transcripts` filesystem layout.
 - Nested sidechain transcript files are not listed as parent sessions, but their
   agent ids are merged into the parent session summary.
+- `LiveEventAdapter` maps fake in-process Raygent SDK/query-event streams into
+  the same operator read models without starting or controlling Raygent.
 
-This wave remains read-only. It does not attach to a live runtime, route
+This foundation remains read-only. It does not attach to a daemon, route
 permission decisions, mutate Raygent state, or choose a TUI framework.
 
 ## First Adapter Mode: Replay
@@ -123,12 +126,29 @@ It does not own:
 
 Those remain Raygent runtime concerns.
 
-## Next Modes
+## Live In-Process Observation Spike
 
 Replay comes first because it is durable and easy to verify from fixtures or
-real transcript files. That replay/discovery foundation is now complete for V0.
+real transcript files. The live adapter follows that replay shape and remains
+observation-only.
 
-The next adapter mode should be live in-process observation of
-`QueryEngine.submit_message()` or lower-level query events. Daemon or socket
-transport should wait until replay and in-process observation prove what must
-cross a process boundary.
+`LiveEventAdapter` consumes in-process
+`QueryEngine.submit_message()` SDK messages or lower-level query-event-shaped
+objects and maps them into the same operator read models used by replay.
+
+The live adapter preserves:
+
+- SDK init, assistant/user messages, compact boundaries, and SDK terminal
+  results;
+- lower-level terminal events, model stream events, tool progress, task
+  notifications, content replacement records, and tombstones;
+- usage totals, terminal result details, raw event payloads, and permission
+  denial details for debugger/inspector views.
+
+This is intentionally observation-only. It does not start Raygent, call
+`submit_message()` itself, choose a daemon/socket transport, or route operator
+permission decisions back to Raygent.
+
+The next product step after this spike is operator decision flow through
+Raygent-owned permission seams. Daemon or socket transport should wait until
+replay and in-process observation prove what must cross a process boundary.
