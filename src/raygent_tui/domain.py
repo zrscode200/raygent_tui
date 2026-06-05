@@ -24,7 +24,7 @@ TimelineKind = Literal[
     "runtime.permission",
 ]
 TaskState = Literal["pending", "running", "completed", "failed", "killed", "unknown"]
-DecisionState = Literal["pending", "resolved", "denied", "unknown"]
+DecisionState = Literal["pending", "allowed", "resolved", "denied", "unknown"]
 
 
 @dataclass(frozen=True)
@@ -69,6 +69,11 @@ class DecisionSummary:
     detail: str = ""
     source_id: str | None = None
     agent_id: str | None = None
+    reason: str = ""
+    tool_name: str | None = None
+    tool_input: Mapping[str, Any] = field(default_factory=dict)
+    affected_scope: str = ""
+    choices: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

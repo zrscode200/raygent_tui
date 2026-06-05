@@ -7,8 +7,9 @@ runtime for scripts, daemons, web UIs, evals, and tests.
 
 ## Current Wave
 
-The replay/discovery foundation and live in-process observation spike are
-complete. This foundation is dependency-free and intentionally small:
+The replay/discovery foundation, live in-process observation spike, and
+operator decision flow V0 are complete. This foundation is dependency-free and
+intentionally small:
 
 - a typed runtime-client protocol;
 - a deterministic demo runtime;
@@ -17,6 +18,8 @@ complete. This foundation is dependency-free and intentionally small:
 - a transcript directory scanner for Raygent's current `.raygent/transcripts`
   layout;
 - a live in-process observation adapter spike for fake Raygent SDK/query events;
+- an operator permission decision handler over Raygent's `PermissionHandler`
+  seam;
 - text renderers for an operator console, session review, and discovered
   sessions;
 - a basic CLI and curses-backed TUI entrypoint for the remaining demo surface;
@@ -65,7 +68,8 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
 1. Complete the replay/discovery foundation. Done for V0.
 2. Add a live in-process observation adapter over Raygent runtime events. Done
    as an adapter/test spike.
-3. Add operator decision flow through Raygent-owned permission seams.
+3. Add operator decision flow through Raygent-owned permission seams. Done for
+   fake-backed V0.
 4. Decide whether to keep simple terminal rendering or adopt a richer TUI
    framework after the adapter workflows prove the needed surface.
 5. Replace the demo runtime with local/daemon attach modes only when Raygent has

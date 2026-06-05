@@ -9,8 +9,8 @@ turns them into operator views.
 
 ## Current Wave Status
 
-The replay/discovery foundation wave and first live observation spike are
-complete for V0:
+The replay/discovery foundation wave, first live observation spike, and
+operator decision flow V0 are complete:
 
 - `ReplayAdapter` maps Raygent-shaped transcript JSONL into operator read
   models.
@@ -22,9 +22,12 @@ complete for V0:
   agent ids are merged into the parent session summary.
 - `LiveEventAdapter` maps fake in-process Raygent SDK/query-event streams into
   the same operator read models without starting or controlling Raygent.
+- `OperatorPermissionDecisionFlow` maps Raygent permission asks into operator
+  decision read models and returns the operator response through Raygent's
+  `PermissionHandler` seam.
 
-This foundation remains read-only. It does not attach to a daemon, route
-permission decisions, mutate Raygent state, or choose a TUI framework.
+This foundation does not attach to a daemon, mutate Raygent state, execute real
+tools, bypass permission policy, or choose a TUI framework.
 
 ## First Adapter Mode: Replay
 
@@ -149,6 +152,26 @@ This is intentionally observation-only. It does not start Raygent, call
 `submit_message()` itself, choose a daemon/socket transport, or route operator
 permission decisions back to Raygent.
 
-The next product step after this spike is operator decision flow through
-Raygent-owned permission seams. Daemon or socket transport should wait until
-replay and in-process observation prove what must cross a process boundary.
+## Operator Decision Flow V0
+
+`OperatorPermissionDecisionFlow` is a Raygent `PermissionHandler`-compatible
+adapter for human decisions. Raygent still owns permission resolution and tool
+execution. The TUI adapter only handles the interactive ask:
+
+1. Raygent's permission engine decides that a tool use requires an ask.
+2. Raygent calls `ask(request)` on the installed handler.
+3. The TUI turns the Raygent-shaped request into a `DecisionSummary` with the
+   reason, tool name, tool input, affected scope, and available choices.
+4. The operator responder returns a Raygent `PermissionDecision`-shaped object.
+5. The adapter returns that object to Raygent unchanged and records the
+   allow/deny result as a `runtime.permission` timeline event.
+
+The V0 tests use fake Raygent-shaped permission requests and decisions. They do
+not execute real tools and do not import `raygent_harness`. The adapter rejects
+non-`PermissionDecision`-shaped responses instead of manufacturing allow/deny
+objects, so the UI cannot silently bypass Raygent policy.
+
+The next product step after this slice is deciding the richer TUI framework and
+operator workspace layout. Daemon or socket transport should wait until replay,
+in-process observation, and decision flow prove what must cross a process
+boundary.
