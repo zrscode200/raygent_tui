@@ -13,6 +13,17 @@ from .runtime import RuntimeCommand
 from .tui import run_tui
 
 
+def _use_rich() -> bool:
+    if not sys.stdout.isatty():
+        return False
+    try:
+        from rich.console import Console  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="raygent-tui")
     parser.add_argument(
@@ -69,6 +80,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     command = args.command or "status"
 
+    use_rich = _use_rich()
+
     if command == "review":
         try:
             adapter = ReplayAdapter.from_path(args.path)
@@ -78,24 +91,52 @@ def main(argv: list[str] | None = None) -> int:
         session_id = _resolve_review_session_id(adapter, args.session_id)
         if session_id is None:
             return 2
-        print(
-            render_session_review(
-                adapter.get_session(session_id),
-                width=args.width,
-                show_debug=args.debug,
+        session = adapter.get_session(session_id)
+        if use_rich:
+            from .rich_render import rich_render_session_review
+            from rich.console import Console
+
+            Console().print(
+                rich_render_session_review(
+                    session,
+                    width=args.width,
+                    show_debug=args.debug,
+                )
             )
-        )
+        else:
+            print(
+                render_session_review(
+                    session,
+                    width=args.width,
+                    show_debug=args.debug,
+                )
+            )
         return 0
 
     if command == "sessions":
         discovery = discover_transcript_sessions(args.base_dir)
-        print(render_session_list(discovery, width=args.width))
+        if use_rich:
+            from .rich_render import rich_render_session_list
+            from rich.console import Console
+
+            Console().print(
+                rich_render_session_list(discovery, width=args.width)
+            )
+        else:
+            print(render_session_list(discovery, width=args.width))
         return 0
 
     client = _client(args.runtime_url)
 
     if command == "status":
-        print(render_snapshot(client.snapshot(), width=args.width))
+        snapshot = client.snapshot()
+        if use_rich:
+            from .rich_render import rich_render_snapshot
+            from rich.console import Console
+
+            Console().print(rich_render_snapshot(snapshot, width=args.width))
+        else:
+            print(render_snapshot(snapshot, width=args.width))
         return 0
 
     if command == "tui":

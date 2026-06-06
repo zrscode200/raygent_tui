@@ -8,8 +8,8 @@ runtime for scripts, daemons, web UIs, evals, and tests.
 ## Current Wave
 
 The replay/discovery foundation, live in-process observation spike, and
-operator decision flow V0 are complete. This foundation is dependency-free and
-intentionally small:
+operator decision flow V0 are complete. This foundation has one dependency
+(`rich>=13`) and is intentionally small:
 
 - a typed runtime-client protocol;
 - a deterministic demo runtime;
@@ -24,6 +24,10 @@ intentionally small:
   sessions;
 - a basic CLI and curses-backed TUI entrypoint for the remaining demo surface;
 - runtime API and design notes for the real Raygent adapter.
+
+When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
+formatting with colors, tables, and panels. Piped or redirected output falls
+back to plain text automatically.
 
 The replay/discovery commands can run before a Raygent daemon/API exists:
 
@@ -71,7 +75,8 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
 3. Add operator decision flow through Raygent-owned permission seams. Done for
    fake-backed V0.
 4. Decide whether to keep simple terminal rendering or adopt a richer TUI
-   framework after the adapter workflows prove the needed surface.
+   framework after the adapter workflows prove the needed surface. Rich added
+   for enhanced CLI; Textual chosen as target interactive TUI framework.
 5. Replace the demo runtime with local/daemon attach modes only when Raygent has
    a stable service boundary.
 6. Add richer TUI navigation for objectives, tasks, decisions, artifacts, and

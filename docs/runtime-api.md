@@ -27,7 +27,9 @@ operator decision flow V0 are complete:
   `PermissionHandler` seam.
 
 This foundation does not attach to a daemon, mutate Raygent state, execute real
-tools, bypass permission policy, or choose a TUI framework.
+tools, bypass permission policy, or choose a TUI framework. Rich has been
+adopted for enhanced CLI rendering (colors, tables, panels) and Textual is the
+target interactive TUI framework for the next wave.
 
 ## First Adapter Mode: Replay
 
