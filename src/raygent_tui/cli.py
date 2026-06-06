@@ -36,7 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("--width", type=int, default=100)
 
     tui = subparsers.add_parser("tui", help="open the terminal operator console")
-    tui.add_argument("--width", type=int)
+    tui.add_argument("base_dir", help="Raygent transcript base directory")
 
     events = subparsers.add_parser("events", help="print recent runtime events")
     events.add_argument("--after-id")
@@ -126,6 +126,9 @@ def main(argv: list[str] | None = None) -> int:
             print(render_session_list(discovery, width=args.width))
         return 0
 
+    if command == "tui":
+        return run_tui(args.base_dir)
+
     client = _client(args.runtime_url)
 
     if command == "status":
@@ -138,9 +141,6 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(render_snapshot(snapshot, width=args.width))
         return 0
-
-    if command == "tui":
-        return run_tui(client, width=args.width)
 
     if command == "events":
         for event in client.events(after_id=args.after_id):

@@ -29,6 +29,17 @@ When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
 formatting with colors, tables, and panels. Piped or redirected output falls
 back to plain text automatically.
 
+A Textual-based interactive TUI is available for workspace session browsing
+and review:
+
+```sh
+python3 -m raygent_tui tui path/to/.raygent/transcripts
+```
+
+The TUI shows a session list (workspace home) with keyboard navigation.
+Press `o` to open a session review, `r` to refresh, `q` to quit.
+Escape returns to the home screen from review.
+
 The replay/discovery commands can run before a Raygent daemon/API exists:
 
 ```sh
@@ -76,7 +87,8 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
    fake-backed V0.
 4. Decide whether to keep simple terminal rendering or adopt a richer TUI
    framework after the adapter workflows prove the needed surface. Rich added
-   for enhanced CLI; Textual chosen as target interactive TUI framework.
+   for enhanced CLI; Textual adopted for interactive TUI (workspace home +
+   session review).
 5. Replace the demo runtime with local/daemon attach modes only when Raygent has
    a stable service boundary.
 6. Add richer TUI navigation for objectives, tasks, decisions, artifacts, and

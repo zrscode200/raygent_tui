@@ -28,8 +28,8 @@ operator decision flow V0 are complete:
 
 This foundation does not attach to a daemon, mutate Raygent state, execute real
 tools, bypass permission policy, or choose a TUI framework. Rich has been
-adopted for enhanced CLI rendering (colors, tables, panels) and Textual is the
-target interactive TUI framework for the next wave.
+adopted for enhanced CLI rendering and Textual for the interactive TUI surface
+(workspace home, session review, keyboard navigation via `raygent-tui tui`).
 
 ## First Adapter Mode: Replay
 
