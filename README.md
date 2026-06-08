@@ -29,16 +29,21 @@ When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
 formatting with colors, tables, and panels. Piped or redirected output falls
 back to plain text automatically.
 
-A Textual-based interactive TUI is available for workspace session browsing
-and review:
+A Textual-based interactive TUI is available for workspace session browsing,
+review, and live mission-control demo:
 
 ```sh
 python3 -m raygent_tui tui path/to/.raygent/transcripts
+python3 -m raygent_tui live
 ```
 
 The TUI shows a session list (workspace home) with keyboard navigation.
 Press `o` to open a session review, `r` to refresh, `q` to quit.
 Escape returns to the home screen from review.
+
+`raygent-tui live` opens a fake-backed live mission-control demo with
+streaming conversation, tool progress, task notifications, terminal
+results, and permission denials — all from Raygent-shaped event data.
 
 The replay/discovery commands can run before a Raygent daemon/API exists:
 
@@ -92,5 +97,5 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
 5. Replace the demo runtime with local/daemon attach modes only when Raygent has
    a stable service boundary.
 6. Add richer TUI navigation for objectives, tasks, decisions, artifacts, and
-   long-running workers.
+   long-running workers. Live mission-control demo added (fake-backed).
 7. Add exports and replay tools for long-term work review.
