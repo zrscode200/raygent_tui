@@ -4,6 +4,7 @@ import sys
 
 from textual.app import App
 
+from .views.decisions import DecisionScreen
 from .views.home import HomeScreen
 from .views.live import LiveScreen
 
@@ -46,6 +47,28 @@ def run_live() -> int:
         print("The TUI requires a terminal.", file=sys.stderr)
         return 2
     app = LiveDemoApp()
+    app.run()
+    return 0
+
+
+class DecisionsDemoApp(App):
+    TITLE = "Raygent TUI"
+    SUB_TITLE = "Operator Decisions"
+
+    def __init__(self) -> None:
+        super().__init__()
+
+    def on_mount(self) -> None:
+        self.push_screen(
+            DecisionScreen(_fake_decision_requests(), label="Decision Demo")
+        )
+
+
+def run_decisions() -> int:
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print("The TUI requires a terminal.", file=sys.stderr)
+        return 2
+    app = DecisionsDemoApp()
     app.run()
     return 0
 
@@ -157,4 +180,92 @@ def _fake_live_events() -> list[object]:
             ],
             "created_at": 8.0,
         },
+    ]
+
+
+def _fake_decision_requests() -> list[object]:
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True)
+    class _Tool:
+        name: str
+
+    @dataclass(frozen=True)
+    class _Input:
+        path: str
+        content: str = ""
+
+        def model_dump(self):
+            return {"path": self.path, "content": self.content}
+
+    @dataclass(frozen=True)
+    class _ToolUseContext:
+        session_id: str = "live"
+        agent_id: str | None = "agent-main"
+        cwd: str = "/repo"
+
+    @dataclass(frozen=True)
+    class _PermissionContext:
+        mode: str = "default"
+
+    @dataclass(frozen=True)
+    class _AskDecision:
+        behavior: str = "ask"
+        message: str = ""
+        decision_reason: str = ""
+        suggestions: tuple[object, ...] = ()
+        blocked_path: str | None = None
+
+    @dataclass(frozen=True)
+    class _PermissionRequest:
+        tool: object
+        input: object
+        tool_use_context: object
+        permission_context: object
+        decision: object
+        description: str
+        tool_use_id: str
+
+    return [
+        _PermissionRequest(
+            tool=_Tool("Write"),
+            input=_Input(path="src/main.py", content="fixed code"),
+            tool_use_context=_ToolUseContext(),
+            permission_context=_PermissionContext(),
+            decision=_AskDecision(
+                message="Permission required to use Write.",
+                decision_reason="Path is outside allowed working directories",
+                suggestions=("allow", "allow once"),
+                blocked_path="/repo/src/main.py",
+            ),
+            description="Write src/main.py",
+            tool_use_id="tu-write",
+        ),
+        _PermissionRequest(
+            tool=_Tool("Bash"),
+            input=_Input(path=".", content="pip install requests"),
+            tool_use_context=_ToolUseContext(),
+            permission_context=_PermissionContext(),
+            decision=_AskDecision(
+                message="Permission required to run Bash.",
+                decision_reason="Command installs a new dependency",
+                suggestions=("allow", "deny"),
+            ),
+            description="Bash: pip install requests",
+            tool_use_id="tu-bash",
+        ),
+        _PermissionRequest(
+            tool=_Tool("Read"),
+            input=_Input(path="/etc/passwd"),
+            tool_use_context=_ToolUseContext(),
+            permission_context=_PermissionContext(),
+            decision=_AskDecision(
+                message="Permission required to read sensitive file.",
+                decision_reason="Path is outside project directory",
+                suggestions=("deny",),
+                blocked_path="/etc/passwd",
+            ),
+            description="Read /etc/passwd",
+            tool_use_id="tu-read",
+        ),
     ]

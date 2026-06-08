@@ -10,7 +10,7 @@ from .adapters.replay import ReplayAdapter
 from .demo import DemoRuntimeClient
 from .render import render_session_list, render_session_review, render_snapshot
 from .runtime import RuntimeCommand
-from .tui import run_live, run_tui
+from .tui import run_decisions, run_live, run_tui
 
 
 def _use_rich() -> bool:
@@ -67,6 +67,8 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--target-id")
 
     live = subparsers.add_parser("live", help="open a live mission-control demo")
+
+    decisions = subparsers.add_parser("decisions", help="open an operator decision demo")
 
     return parser
 
@@ -133,6 +135,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if command == "live":
         return run_live()
+
+    if command == "decisions":
+        return run_decisions()
 
     client = _client(args.runtime_url)
 

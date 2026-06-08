@@ -45,6 +45,10 @@ Escape returns to the home screen from review.
 streaming conversation, tool progress, task notifications, terminal
 results, and permission denials — all from Raygent-shaped event data.
 
+`raygent-tui decisions` opens an operator decision demo where permission
+asks surface as interactive dialogs. Press `a` to allow, `d` to deny.
+Decisions route through `OperatorPermissionDecisionFlow` and are audited.
+
 The replay/discovery commands can run before a Raygent daemon/API exists:
 
 ```sh
