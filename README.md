@@ -30,11 +30,12 @@ formatting with colors, tables, and panels. Piped or redirected output falls
 back to plain text automatically.
 
 A Textual-based interactive TUI is available for workspace session browsing,
-review, and live mission-control demo:
+review, live mission-control demo, and a conservative real SDK live console:
 
 ```sh
 .venv/bin/python -m raygent_tui tui path/to/.raygent/transcripts
 .venv/bin/python -m raygent_tui live
+.venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .
 ```
 
 The TUI shows a session list (workspace home) with keyboard navigation.
@@ -44,6 +45,12 @@ Escape returns to the home screen from review.
 `raygent-tui live` opens a fake-backed live mission-control demo with
 streaming conversation, tool progress, task notifications, terminal
 results, and permission denials — all from Raygent-shaped event data.
+
+`raygent-tui live-sdk` opens a real Raygent SDK live console. The command
+requires an operator-supplied `module:factory` provider import path and runs one
+prompt through `create_raygent_sdk_session(...)` with an explicit working
+directory. This V0 keeps `tools="none"` and does not create provider clients,
+read credentials, install dependencies, or execute tools from the TUI.
 
 `raygent-tui decisions` opens an operator decision demo where permission
 asks surface as interactive dialogs. Press `a` to allow, `d` to deny.
@@ -56,7 +63,7 @@ The replay/discovery commands can run before a Raygent daemon/API exists:
 .venv/bin/python -m raygent_tui events --json
 .venv/bin/python -m raygent_tui review path/to/transcript.jsonl
 .venv/bin/python -m raygent_tui sessions path/to/.raygent/transcripts
-.venv/bin/python -m raygent_tui tui
+.venv/bin/python -m raygent_tui tui path/to/.raygent/transcripts
 ```
 
 From a checkout before installing the package in editable mode:
@@ -116,7 +123,8 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
    for enhanced CLI; Textual adopted for interactive TUI (workspace home +
    session review).
 5. Replace the demo runtime with local/daemon attach modes only when Raygent has
-   a stable service boundary.
+   a stable service boundary. A conservative local SDK live-console V0 is now
+   available through `live-sdk`.
 6. Add richer TUI navigation for objectives, tasks, decisions, artifacts, and
    long-running workers. Live mission-control demo added (fake-backed).
 7. Add exports and replay tools for long-term work review.

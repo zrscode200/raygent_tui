@@ -7,10 +7,16 @@ from dataclasses import asdict
 
 from .adapters.discovery import discover_transcript_sessions
 from .adapters.replay import ReplayAdapter
+from .adapters.sdk import RaygentSDKUnavailableError
 from .demo import DemoRuntimeClient
+from .live_sdk import (
+    LiveSDKLaunchConfig,
+    ProviderLoadError,
+    create_live_sdk_session,
+)
 from .render import render_session_list, render_session_review, render_snapshot
 from .runtime import RuntimeCommand
-from .tui import run_decisions, run_live, run_tui
+from .tui import run_decisions, run_live, run_live_sdk, run_tui
 
 
 def _use_rich() -> bool:
@@ -22,6 +28,10 @@ def _use_rich() -> bool:
         return True
     except ImportError:
         return False
+
+
+def _terminal_available() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -67,6 +77,26 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--target-id")
 
     live = subparsers.add_parser("live", help="open a live mission-control demo")
+
+    live_sdk = subparsers.add_parser(
+        "live-sdk",
+        help="open a real Raygent SDK live console",
+    )
+    live_sdk.add_argument(
+        "--provider",
+        required=True,
+        help="module:factory/object returning a Raygent ModelProvider",
+    )
+    live_sdk.add_argument("--model", required=True, help="Raygent model name")
+    live_sdk.add_argument("--prompt", required=True, help="prompt to run")
+    live_sdk.add_argument("--cwd", required=True, help="Raygent session cwd")
+    live_sdk.add_argument("--session-id", help="optional Raygent session id")
+    live_sdk.add_argument(
+        "--context",
+        choices=("none", "environment", "project"),
+        default="none",
+        help="Raygent SDK context profile; tools are disabled in this V0",
+    )
 
     decisions = subparsers.add_parser("decisions", help="open an operator decision demo")
 
@@ -135,6 +165,34 @@ def main(argv: list[str] | None = None) -> int:
 
     if command == "live":
         return run_live()
+
+    if command == "live-sdk":
+        if not _terminal_available():
+            print("The TUI requires a terminal.", file=sys.stderr)
+            return 2
+        try:
+            attached = create_live_sdk_session(
+                LiveSDKLaunchConfig(
+                    provider=args.provider,
+                    model=args.model,
+                    prompt=args.prompt,
+                    cwd=args.cwd,
+                    session_id=args.session_id,
+                    context=args.context,
+                )
+            )
+        except ProviderLoadError as exc:
+            print(f"could not load provider: {exc}", file=sys.stderr)
+            return 2
+        except RaygentSDKUnavailableError as exc:
+            print(f"could not create live SDK session: {exc}", file=sys.stderr)
+            return 2
+        return run_live_sdk(
+            attached,
+            args.prompt,
+            label=f"Raygent SDK: {args.model}",
+            session_id=args.session_id,
+        )
 
     if command == "decisions":
         return run_decisions()

@@ -213,6 +213,39 @@ model provider, `tools="none"`, and `context="none"`; they prove the real SDK
 factory/session contract without network calls, credentials, daemon transport,
 or real tool execution.
 
+## Live SDK Console V0
+
+`raygent-tui live-sdk` is the first real local SDK control surface. It opens a
+Textual screen, creates a Raygent SDK session through
+`create_raygent_sdk_session(...)`, runs one prompt, streams SDK messages into
+the operator timeline as they arrive, and delegates abort/close to the Raygent
+session.
+
+The V0 command requires explicit operator inputs:
+
+```sh
+raygent-tui live-sdk \
+  --provider my_provider:build_provider \
+  --model demo-model \
+  --prompt "Inspect this project" \
+  --cwd .
+```
+
+The provider import must resolve to a Raygent `ModelProvider` instance or a
+zero-argument factory/class returning one. Raygent TUI does not create provider
+SDK clients, read credentials, discover endpoints, or own account policy.
+The working directory is required so project-context runs do not silently attach
+to whatever process cwd happened to launch the TUI.
+
+V0 keeps the runtime boundary conservative:
+
+- `tools="none"` is fixed, so the live SDK console does not execute file,
+  project, Bash, MCP, or agent tools.
+- `--context` can select `none`, `environment`, or `project`.
+- abort maps to `SDKAttachedSession.abort()`;
+- completion closes the SDK session through `SDKAttachedSession.close(...)`;
+- tool-enabled attach and modal permission asks remain future slices.
+
 ## Operator Decision Flow V0
 
 `OperatorPermissionDecisionFlow` is a Raygent `PermissionHandler`-compatible

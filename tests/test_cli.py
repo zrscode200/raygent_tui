@@ -6,7 +6,9 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
+from raygent_tui.adapters.sdk import RaygentSDKUnavailableError
 from raygent_tui.cli import main
 
 
@@ -28,6 +30,140 @@ class CliTests(unittest.TestCase):
         first = json.loads(output.splitlines()[0])
         self.assertEqual(first["id"], "evt-001")
         self.assertEqual(first["kind"], "session.resumed")
+
+    def test_live_sdk_reports_invalid_provider(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+        ):
+            code = main(
+                [
+                    "live-sdk",
+                    "--provider",
+                    "missing-provider",
+                    "--model",
+                    "demo-model",
+                    "--prompt",
+                    "hello",
+                    "--cwd",
+                    ".",
+                ]
+            )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertIn("could not load provider", error_stream.getvalue())
+
+    def test_live_sdk_requires_terminal_before_creating_session(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli.create_live_sdk_session") as create_session,
+        ):
+            code = main(
+                [
+                    "live-sdk",
+                    "--provider",
+                    "provider_module:build_provider",
+                    "--model",
+                    "demo-model",
+                    "--prompt",
+                    "hello",
+                    "--cwd",
+                    ".",
+                ]
+            )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertIn("The TUI requires a terminal.", error_stream.getvalue())
+        create_session.assert_not_called()
+
+    def test_live_sdk_reports_sdk_unavailable(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch(
+                "raygent_tui.cli.create_live_sdk_session",
+                side_effect=RaygentSDKUnavailableError("raygent_harness missing"),
+            ),
+        ):
+            code = main(
+                [
+                    "live-sdk",
+                    "--provider",
+                    "provider_module:build_provider",
+                    "--model",
+                    "demo-model",
+                    "--prompt",
+                    "hello",
+                    "--cwd",
+                    "/work",
+                ]
+            )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertIn("could not create live SDK session", error_stream.getvalue())
+        self.assertIn("raygent_harness missing", error_stream.getvalue())
+
+    def test_live_sdk_hands_created_session_to_tui(self) -> None:
+        attached = object()
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch(
+                "raygent_tui.cli.create_live_sdk_session",
+                return_value=attached,
+            ) as create_session,
+            patch("raygent_tui.cli.run_live_sdk", return_value=0) as run_live_sdk,
+        ):
+            code = main(
+                [
+                    "live-sdk",
+                    "--provider",
+                    "provider_module:build_provider",
+                    "--model",
+                    "demo-model",
+                    "--prompt",
+                    "hello",
+                    "--cwd",
+                    "/work",
+                    "--session-id",
+                    "session-1",
+                    "--context",
+                    "project",
+                ]
+            )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertEqual(error_stream.getvalue(), "")
+        create_session.assert_called_once()
+        config = create_session.call_args.args[0]
+        self.assertEqual(config.provider, "provider_module:build_provider")
+        self.assertEqual(config.model, "demo-model")
+        self.assertEqual(config.prompt, "hello")
+        self.assertEqual(config.cwd, "/work")
+        self.assertEqual(config.session_id, "session-1")
+        self.assertEqual(config.context, "project")
+        run_live_sdk.assert_called_once_with(
+            attached,
+            "hello",
+            label="Raygent SDK: demo-model",
+            session_id="session-1",
+        )
 
     def test_command_receipt(self) -> None:
         output = self.run_cli("command", "checkpoint.create", "--target-id", "obj-001")

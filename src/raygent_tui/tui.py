@@ -7,6 +7,7 @@ from textual.app import App
 from .views.decisions import DecisionScreen
 from .views.home import HomeScreen
 from .views.live import LiveScreen
+from .views.live_sdk import LiveSDKScreen
 
 
 class RaygentTuiApp(App):
@@ -33,6 +34,35 @@ class LiveDemoApp(App):
         self.push_screen(LiveScreen(events, label="Live Demo"))
 
 
+class LiveSDKApp(App):
+    TITLE = "Raygent TUI"
+    SUB_TITLE = "Live SDK Control"
+
+    def __init__(
+        self,
+        attached: object,
+        prompt: str,
+        *,
+        label: str | None = None,
+        session_id: str | None = None,
+    ) -> None:
+        super().__init__()
+        self._attached = attached
+        self._prompt = prompt
+        self._label = label
+        self._session_id = session_id
+
+    def on_mount(self) -> None:
+        self.push_screen(
+            LiveSDKScreen(
+                self._attached,
+                self._prompt,
+                label=self._label,
+                session_id=self._session_id,
+            )
+        )
+
+
 def run_tui(base_dir: str) -> int:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print("The TUI requires a terminal.", file=sys.stderr)
@@ -47,6 +77,21 @@ def run_live() -> int:
         print("The TUI requires a terminal.", file=sys.stderr)
         return 2
     app = LiveDemoApp()
+    app.run()
+    return 0
+
+
+def run_live_sdk(
+    attached: object,
+    prompt: str,
+    *,
+    label: str | None = None,
+    session_id: str | None = None,
+) -> int:
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print("The TUI requires a terminal.", file=sys.stderr)
+        return 2
+    app = LiveSDKApp(attached, prompt, label=label, session_id=session_id)
     app.run()
     return 0
 
