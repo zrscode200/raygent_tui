@@ -25,6 +25,12 @@ operator decision flow V0 are complete:
 - `OperatorPermissionDecisionFlow` maps Raygent permission asks into operator
   decision read models and returns the operator response through Raygent's
   `PermissionHandler` seam.
+- `create_raygent_sdk_session(...)` now prefers Raygent's
+  `RaygentFactory.create_session(...)` grouped config surface while keeping a
+  fallback for SDK checkouts that still expose only `create_raygent(...)`.
+- `RaygentRuntimeProfile` records TUI-side operator metadata for provider
+  profile, model, tools, context, permissions, persistence, memory/coordinator
+  presence, and observability without owning those runtime services.
 
 This foundation does not attach to a daemon, mutate Raygent state, execute real
 tools, bypass permission policy, or choose a TUI framework. Rich has been
@@ -173,15 +179,18 @@ The adapter is dependency-light by design when wrapping an existing session:
 
 For embedders that want the TUI side to create the Raygent session,
 `create_raygent_sdk_session(...)` is the explicit factory boundary. It lazy
-imports `raygent_harness.sdk.create_raygent(...)`, forwards factory config or
-keyword options unchanged, and returns an `SDKAttachedSession` wrapper with
-operator-facing access to:
+imports `raygent_harness.sdk`, prefers `RaygentFactory.create_session(...)`,
+builds `RaygentFactoryConfig` from grouped Raygent option objects when keyword
+launch fields are supplied, and keeps a fallback for older SDK checkouts that
+still expose only `create_raygent(...)`. It returns an `SDKAttachedSession`
+wrapper with operator-facing access to:
 
 - `session_id`;
 - runtime handles such as `output_dir` and `transcript_path` when Raygent
   exposes them;
 - `abort()` and `close(...)` delegation;
 - `run_prompt(...)`, which returns an `SDKSessionAdapter`.
+- factory/runtime metadata that is safe to render in the operator inspector.
 
 When passed a `permission_responder`, `create_raygent_sdk_session(...)` builds
 an `OperatorPermissionDecisionFlow` and installs it as Raygent's
@@ -194,6 +203,8 @@ This makes the attach seam testable with fake providers and fake SDK messages
 while still matching Raygent's stable SDK contract:
 
 - `RaygentSession.run(...)` / `submit_message(...)` remain the primary stream;
+- `RaygentFactory`, `RaygentFactoryConfig`, and grouped `Raygent*Options`
+  remain Raygent-owned construction surfaces;
 - `RaygentRunCallbacks` and kernel-event callback helpers are adapter
   conveniences, not a TUI-owned product event schema;
 - `RaygentRuntimeHandles`, transcript/output paths, `abort()`, and `close()`
@@ -236,6 +247,26 @@ zero-argument factory/class returning one. Raygent TUI does not create provider
 SDK clients, read credentials, discover endpoints, or own account policy.
 The working directory is required so project-context runs do not silently attach
 to whatever process cwd happened to launch the TUI.
+
+Provider profiles are TUI-side operator metadata:
+
+- `--provider-profile custom` is the default and requires an explicit
+  `--model`.
+- `--provider-profile deepseek` supplies the default `deepseek-v4-flash` model
+  and renders DeepSeek-specific metadata in the inspector.
+- The DeepSeek profile does not install a DeepSeek SDK, read
+  `DEEPSEEK_API_KEY`, create a provider client, or make network calls. The
+  operator-owned provider import still controls all of that behavior.
+
+Example DeepSeek-shaped launch:
+
+```sh
+raygent-tui live-sdk \
+  --provider my_deepseek:build_provider \
+  --provider-profile deepseek \
+  --prompt "Inspect this project" \
+  --cwd .
+```
 
 The supported provider object is structural: it must expose `complete(...)`,
 `stream(...)`, `count_tokens(...)`, `resolve_model(...)`, `model_info(...)`,
@@ -280,9 +311,11 @@ V0 keeps the runtime boundary conservative:
 - an aborted turn closes the attached SDK session clearly because Raygent's
   current abort signal is session-scoped.
 - screen exit closes the SDK session through `SDKAttachedSession.close(...)`;
-- the default inspector shows safe handles and counts only: session id, cwd
-  when available, output dir, transcript path, closed state, tool/context
-  profile, task count, and decision count.
+- the default inspector shows safe runtime facts only: session id, factory mode,
+  config style, provider profile/import, model, cwd when available, output dir,
+  transcript path, closed state, tool/context profile, permissions,
+  persistence, memory/coordinator presence, observability, task count, and
+  decision count.
 - the TUI still does not create provider clients, read credentials, bypass
   permission policy, execute tools directly, or expose raw payloads in the
   default inspector.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import replace
 from types import SimpleNamespace
@@ -367,12 +368,26 @@ class LiveSDKScreen(Screen):
         decision_count = len(session.decisions) if session is not None else 0
         rows = (
             ("Session", self._session_id),
+            ("Factory", _runtime_value(self._attached, "factory_mode")),
+            ("Config", _metadata_value(self._attached, "config_style")),
+            ("Provider", _metadata_value(self._attached, "provider_profile")),
+            ("Provider import", _metadata_value(self._attached, "provider_import")),
+            (
+                "Model",
+                _runtime_value(self._attached, "model")
+                or _metadata_value(self._attached, "model"),
+            ),
             ("Cwd", _runtime_value(self._attached, "cwd")),
             ("Output", getattr(self._attached, "output_dir", None)),
             ("Transcript", getattr(self._attached, "transcript_path", None)),
             ("Closed", getattr(self._attached, "is_closed", None)),
             ("Tools", _runtime_value(self._attached, "tool_profile")),
             ("Context", _runtime_value(self._attached, "context_profile")),
+            ("Permissions", _metadata_value(self._attached, "permissions")),
+            ("Persistence", _metadata_value(self._attached, "persistence")),
+            ("Memory", _metadata_value(self._attached, "memory")),
+            ("Coordinator", _metadata_value(self._attached, "coordinator")),
+            ("Observability", _metadata_value(self._attached, "observability")),
             ("Tasks", task_count),
             ("Decisions", decision_count),
         )
@@ -459,6 +474,17 @@ def _display(value: object) -> str:
 def _runtime_value(value: object, name: str) -> object | None:
     with suppress(Exception):
         return getattr(value, name, None)
+    return None
+
+
+def _metadata_value(value: object, name: str) -> object | None:
+    accessor = getattr(value, "runtime_metadata_value", None)
+    if callable(accessor):
+        with suppress(Exception):
+            return accessor(name)
+    metadata = getattr(value, "runtime_metadata", None)
+    if isinstance(metadata, Mapping):
+        return metadata.get(name)
     return None
 
 

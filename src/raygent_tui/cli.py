@@ -15,6 +15,7 @@ from .live_sdk import (
     ProviderLoadError,
     create_live_sdk_session,
 )
+from .profiles import provider_profile_choices, resolve_model_for_profile
 from .render import render_session_list, render_session_review, render_snapshot
 from .runtime import RuntimeCommand
 from .tui import run_decisions, run_live, run_live_sdk, run_tui
@@ -88,7 +89,16 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="module:factory/object returning a Raygent ModelProvider",
     )
-    live_sdk.add_argument("--model", required=True, help="Raygent model name")
+    live_sdk.add_argument("--model", help="Raygent model name")
+    live_sdk.add_argument(
+        "--provider-profile",
+        choices=provider_profile_choices(),
+        default="custom",
+        help=(
+            "operator profile metadata; provider import still owns SDK, "
+            "credentials, and network policy"
+        ),
+    )
     live_sdk.add_argument("--prompt", required=True, help="prompt to run")
     live_sdk.add_argument("--cwd", required=True, help="Raygent session cwd")
     live_sdk.add_argument("--session-id", help="optional Raygent session id")
@@ -191,6 +201,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.enable_bash and args.tools != "project":
             print("--enable-bash requires --tools project", file=sys.stderr)
             return 2
+        try:
+            model = resolve_model_for_profile(args.provider_profile, args.model)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         permission_controller = (
             LivePermissionController() if args.tools != "none" else None
         )
@@ -198,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
             attached = create_live_sdk_session(
                 LiveSDKLaunchConfig(
                     provider=args.provider,
-                    model=args.model,
+                    model=model,
                     prompt=args.prompt,
                     cwd=args.cwd,
                     session_id=args.session_id,
@@ -206,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
                     tools=args.tools,
                     enable_bash=args.enable_bash,
                     permission_mode=args.permission_mode,
+                    provider_profile=args.provider_profile,
                 ),
                 permission_responder=(
                     permission_controller.respond
@@ -222,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_live_sdk(
             attached,
             args.prompt,
-            label=f"Raygent SDK: {args.model}",
+            label=f"Raygent SDK: {model}",
             session_id=args.session_id,
             permission_controller=permission_controller,
         )

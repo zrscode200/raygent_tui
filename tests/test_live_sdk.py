@@ -62,6 +62,8 @@ class _FakeAttachedSession:
         cwd: str = "/repo",
         tool_profile: str = "project",
         context_profile: str = "project",
+        runtime_metadata: dict[str, object] | None = None,
+        factory_mode: str = "RaygentFactory",
     ) -> None:
         self._events = events
         self._delay = delay
@@ -70,6 +72,8 @@ class _FakeAttachedSession:
         self.cwd = cwd
         self.tool_profile = tool_profile
         self.context_profile = context_profile
+        self.runtime_metadata = runtime_metadata or {}
+        self.factory_mode = factory_mode
         self.is_closed = False
         self.abort_called = False
         self.close_kwargs: dict[str, object] | None = None
@@ -329,6 +333,58 @@ class LiveSDKTests(unittest.TestCase):
         self.assertEqual(kwargs["context"], "project")
         self.assertEqual(kwargs["tool_profile"], "none")
         self.assertEqual(kwargs["context_profile"], "project")
+        self.assertEqual(kwargs["runtime_metadata"]["provider_profile"], "Custom provider")
+        self.assertEqual(
+            kwargs["runtime_metadata"]["config_style"],
+            "RaygentFactoryConfig grouped options",
+        )
+
+    def test_create_live_sdk_session_uses_deepseek_profile_default_model(self) -> None:
+        sentinel = object()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            module_path = Path(tmp_dir) / "provider_module.py"
+            module_path.write_text(
+                textwrap.dedent(
+                    """
+                    class Provider:
+                        async def complete(self, request): ...
+                        def stream(self, request): ...
+                        async def count_tokens(self, request): ...
+                        def resolve_model(self, requested, context): ...
+                        def model_info(self, model): ...
+                        def classify_error(self, error): ...
+
+                    provider = Provider()
+                    """
+                ),
+                encoding="utf-8",
+            )
+            sys.path.insert(0, tmp_dir)
+            try:
+                importlib.invalidate_caches()
+                with patch(
+                    "raygent_tui.live_sdk.create_raygent_sdk_session",
+                    return_value=sentinel,
+                ) as create_session:
+                    attached = create_live_sdk_session(
+                        LiveSDKLaunchConfig(
+                            provider="provider_module:provider",
+                            model=None,
+                            prompt="hello",
+                            cwd="/work",
+                            provider_profile="deepseek",
+                        )
+                    )
+            finally:
+                sys.path.remove(tmp_dir)
+                sys.modules.pop("provider_module", None)
+
+        self.assertIs(attached, sentinel)
+        _, kwargs = create_session.call_args
+        self.assertEqual(kwargs["model"], "deepseek-v4-flash")
+        self.assertEqual(kwargs["runtime_metadata"]["provider_profile"], "DeepSeek")
+        self.assertEqual(kwargs["runtime_metadata"]["provider_profile_id"], "deepseek")
+        self.assertEqual(kwargs["runtime_metadata"]["credential_hint"], "DEEPSEEK_API_KEY")
 
     def test_create_live_sdk_session_forwards_tool_profile_and_permissions(self) -> None:
         sentinel = object()
@@ -500,6 +556,17 @@ class LiveSDKTests(unittest.TestCase):
             cwd="/repo",
             tool_profile="project",
             context_profile="environment",
+            runtime_metadata={
+                "config_style": "RaygentFactoryConfig grouped options",
+                "provider_profile": "DeepSeek",
+                "provider_import": "my_deepseek:build_provider",
+                "model": "deepseek-v4-flash",
+                "permissions": "mode=plan; modal handler",
+                "persistence": "Raygent default task outputs; transcript if configured",
+                "memory": "not configured",
+                "coordinator": "not configured",
+                "observability": "Raygent event bus + SDK callbacks",
+            },
         )
 
         async def _run() -> None:
@@ -514,6 +581,11 @@ class LiveSDKTests(unittest.TestCase):
                 inspector = app.screen.query_one("#sdk-live-inspector", Static)
                 rendered = str(inspector.render())
                 self.assertIn("Session: live-sdk-test", rendered)
+                self.assertIn("Factory: RaygentFactory", rendered)
+                self.assertIn("Config: RaygentFactoryConfig grouped options", rendered)
+                self.assertIn("Provider: DeepSeek", rendered)
+                self.assertIn("Provider import: my_deepseek:build_provider", rendered)
+                self.assertIn("Model: deepseek-v4-flash", rendered)
                 self.assertIn("Cwd: /repo", rendered)
                 self.assertIn("Output: /tmp/raygent-output", rendered)
                 self.assertIn(
@@ -523,6 +595,11 @@ class LiveSDKTests(unittest.TestCase):
                 self.assertIn("Closed: False", rendered)
                 self.assertIn("Tools: project", rendered)
                 self.assertIn("Context: environment", rendered)
+                self.assertIn("Permissions: mode=plan; modal handler", rendered)
+                self.assertIn("Persistence: Raygent default task outputs", rendered)
+                self.assertIn("Memory: not configured", rendered)
+                self.assertIn("Coordinator: not configured", rendered)
+                self.assertIn("Observability: Raygent event bus", rendered)
                 self.assertIn("Tasks: 1", rendered)
                 self.assertIn("Decisions: 1", rendered)
                 self.assertNotIn("secret.txt", rendered)

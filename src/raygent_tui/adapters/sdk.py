@@ -126,12 +126,17 @@ class SDKAttachedSession:
         permission_flow: OperatorPermissionDecisionFlow | None = None,
         tool_profile: str | None = None,
         context_profile: str | None = None,
+        runtime_metadata: Mapping[str, object] | None = None,
+        factory_mode: str | None = None,
     ) -> None:
         self.session = session
         self.permission_handler = permission_handler
         self.permission_flow = permission_flow
         self._tool_profile = tool_profile
         self._context_profile = context_profile
+        self._runtime_metadata = dict(runtime_metadata or {})
+        if factory_mode is not None:
+            self._runtime_metadata["factory_mode"] = factory_mode
 
     @property
     def session_id(self) -> str | None:
@@ -185,6 +190,35 @@ class SDKAttachedSession:
             or getattr(self.session, "context", None)
         )
 
+    @property
+    def runtime_metadata(self) -> Mapping[str, object]:
+        return dict(self._runtime_metadata)
+
+    @property
+    def factory_mode(self) -> str | None:
+        return _display_str(
+            self._runtime_metadata.get("factory_mode")
+            or getattr(self.session, "factory_mode", None)
+        )
+
+    @property
+    def provider_profile(self) -> str | None:
+        return _display_str(self._runtime_metadata.get("provider_profile"))
+
+    @property
+    def provider_import(self) -> str | None:
+        return _display_str(self._runtime_metadata.get("provider_import"))
+
+    @property
+    def model(self) -> str | None:
+        return _display_str(
+            self._runtime_metadata.get("model")
+            or _nested_attr(self.session, "config", "model")
+        )
+
+    def runtime_metadata_value(self, key: str) -> object | None:
+        return self._runtime_metadata.get(key)
+
     async def run_prompt(
         self,
         prompt: str,
@@ -229,6 +263,7 @@ def create_raygent_sdk_session(
     permission_label: str | None = None,
     tool_profile: str | None = None,
     context_profile: str | None = None,
+    runtime_metadata: Mapping[str, object] | None = None,
     **factory_kwargs: object,
 ) -> SDKAttachedSession:
     """Create and wrap a Raygent SDK session through the public factory.
@@ -259,9 +294,10 @@ def create_raygent_sdk_session(
         factory_kwargs,
         permission_handler=permission_handler,
     )
-    factory = create_raygent or _load_create_raygent()
-    session = factory(config, **factory_kwargs) if config is not None else factory(
-        **factory_kwargs
+    session, factory_mode = _create_session(
+        config,
+        create_raygent=create_raygent,
+        factory_kwargs=factory_kwargs,
     )
     return SDKAttachedSession(
         session,  # type: ignore[arg-type]
@@ -269,6 +305,8 @@ def create_raygent_sdk_session(
         permission_flow=permission_flow,
         tool_profile=tool_profile or _str(factory_kwargs.get("tools")),
         context_profile=context_profile or _str(factory_kwargs.get("context")),
+        runtime_metadata=runtime_metadata,
+        factory_mode=factory_mode,
     )
 
 
@@ -300,9 +338,33 @@ def _session_label(session: object) -> str | None:
     return None
 
 
-def _load_create_raygent() -> RaygentCreateFactory:
+def _create_session(
+    config: object | None,
+    *,
+    create_raygent: RaygentCreateFactory | None,
+    factory_kwargs: Mapping[str, object],
+) -> tuple[object, str]:
+    if create_raygent is not None:
+        if config is not None:
+            return create_raygent(config, **factory_kwargs), "create_raygent"
+        return create_raygent(**factory_kwargs), "create_raygent"
+
+    sdk_module = _load_sdk_module()
+    factory = _create_raygent_factory(sdk_module)
+    if factory is not None:
+        if config is None:
+            config = _build_factory_config(sdk_module, factory_kwargs)
+        return factory.create_session(config), "RaygentFactory"
+
+    factory = _create_raygent_from_module(sdk_module)
+    if config is not None:
+        return factory(config, **factory_kwargs), "create_raygent"
+    return factory(**factory_kwargs), "create_raygent"
+
+
+def _load_sdk_module() -> object:
     try:
-        sdk_module = import_module("raygent_harness.sdk")
+        return import_module("raygent_harness.sdk")
     except ModuleNotFoundError as exc:
         message = str(exc)
         if exc.name == "raygent_harness" or (
@@ -313,12 +375,105 @@ def _load_create_raygent() -> RaygentCreateFactory:
                 "Install or expose Raygent before creating a live SDK session."
             ) from exc
         raise
+
+
+def _create_raygent_from_module(sdk_module: object) -> RaygentCreateFactory:
     factory = getattr(sdk_module, "create_raygent", None)
     if not callable(factory):
         raise RaygentSDKUnavailableError(
             "raygent_harness.sdk does not expose callable create_raygent(...)."
         )
     return factory
+
+
+def _create_raygent_factory(sdk_module: object) -> object | None:
+    factory = getattr(sdk_module, "RaygentFactory", None)
+    if not callable(factory):
+        return None
+    try:
+        instance = factory()
+    except Exception:
+        return None
+    if not callable(getattr(instance, "create_session", None)):
+        return None
+    return instance
+
+
+def _build_factory_config(
+    sdk_module: object,
+    factory_kwargs: Mapping[str, object],
+) -> object:
+    config_factory = getattr(sdk_module, "RaygentFactoryConfig", None)
+    model_options_factory = getattr(sdk_module, "RaygentModelOptions", None)
+    session_options_factory = getattr(sdk_module, "RaygentSessionOptions", None)
+    tool_options_factory = getattr(sdk_module, "RaygentToolOptions", None)
+    context_options_factory = getattr(sdk_module, "RaygentContextOptions", None)
+    permission_options_factory = getattr(sdk_module, "RaygentPermissionOptions", None)
+
+    if not callable(config_factory):
+        raise RaygentSDKUnavailableError(
+            "raygent_harness.sdk does not expose RaygentFactoryConfig."
+        )
+    if not all(
+        callable(factory)
+        for factory in (
+            model_options_factory,
+            session_options_factory,
+            tool_options_factory,
+            context_options_factory,
+            permission_options_factory,
+        )
+    ):
+        return config_factory(**dict(factory_kwargs))
+
+    kwargs = dict(factory_kwargs)
+    model_options = kwargs.pop("model_options", None)
+    session_options = kwargs.pop("session_options", None)
+    tool_options = kwargs.pop("tool_options", None)
+    context_options = kwargs.pop("context_options", None)
+    permission_options = kwargs.pop("permission_options", None)
+    provider = kwargs.pop("provider", None)
+    model = kwargs.pop("model", None)
+    cwd = kwargs.pop("cwd", ".")
+    session_id = kwargs.pop("session_id", None)
+    tools = kwargs.pop("tools", "none")
+    context = kwargs.pop("context", "none")
+    tool_profile_options = kwargs.pop("tool_profile_options", None)
+    permission_context = kwargs.pop("permission_context", None)
+    permission_handler = kwargs.pop("permission_handler", None)
+    if (
+        permission_handler is not None
+        and _nested_attr(permission_options, "handler") is not None
+    ):
+        raise ValueError("RaygentFactoryConfig already has a permission handler.")
+
+    return config_factory(
+        model_options=model_options
+        or model_options_factory(
+            provider=provider,
+            model=model,
+        ),
+        session_options=session_options
+        or session_options_factory(
+            cwd=cwd,
+            session_id=session_id,
+        ),
+        tool_options=tool_options
+        or tool_options_factory(
+            tools=tools,
+            profile_options=tool_profile_options,
+        ),
+        context_options=context_options
+        or context_options_factory(
+            context=context,
+        ),
+        permission_options=permission_options
+        or permission_options_factory(
+            context=permission_context,
+        ),
+        permission_handler=permission_handler,
+        **kwargs,
+    )
 
 
 def _factory_inputs_with_permission_handler(
@@ -337,7 +492,10 @@ def _factory_inputs_with_permission_handler(
         raise ValueError(
             "Pass either RaygentFactoryConfig or keyword factory options, not both."
         )
-    if getattr(config, "permission_handler", None) is not None:
+    if (
+        getattr(config, "permission_handler", None) is not None
+        or _nested_attr(config, "permission_options", "handler") is not None
+    ):
         raise ValueError("RaygentFactoryConfig already has a permission_handler.")
     if not is_dataclass(config) or not hasattr(config, "permission_handler"):
         raise TypeError(

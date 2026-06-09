@@ -7,9 +7,10 @@ runtime for scripts, daemons, web UIs, evals, and tests.
 
 ## Current Wave
 
-The replay/discovery foundation, live in-process observation spike, and
-operator decision flow V0 are complete. The project uses a repo-local Python
-3.12 virtual environment and keeps the runtime boundary intentionally small:
+The replay/discovery foundation, live in-process observation spike, operator
+decision flow V0, and RaygentFactory-backed live SDK console are complete. The
+project uses a repo-local Python 3.12 virtual environment and keeps the runtime
+boundary intentionally small:
 
 - a typed runtime-client protocol;
 - a deterministic demo runtime;
@@ -23,6 +24,8 @@ operator decision flow V0 are complete. The project uses a repo-local Python
 - text renderers for an operator console, session review, and discovered
   sessions;
 - a basic CLI and Textual-backed TUI entrypoint for the interactive surface;
+- a RaygentFactory-first runtime builder with `create_raygent(...)` fallback;
+- TUI-side runtime/provider profile metadata for operator display;
 - runtime API and design notes for the real Raygent adapter.
 
 When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
@@ -36,6 +39,7 @@ review, live mission-control demo, and a conservative real SDK live console:
 .venv/bin/python -m raygent_tui tui path/to/.raygent/transcripts
 .venv/bin/python -m raygent_tui live
 .venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .
+.venv/bin/python -m raygent_tui live-sdk --provider my_deepseek:build_provider --provider-profile deepseek --prompt "Inspect this project" --cwd .
 ```
 
 The TUI shows a session list (workspace home) with keyboard navigation.
@@ -48,12 +52,16 @@ results, and permission denials — all from Raygent-shaped event data.
 
 `raygent-tui live-sdk` opens a real Raygent SDK live console. The command
 requires an operator-supplied `module:factory` provider import path and starts
-one SDK session with an explicit initial prompt and working directory. After a
-turn finishes, the operator can submit follow-up prompts from the Textual
-screen; timeline rows accumulate until the screen exits and closes the attached
-SDK session. Abort stops the active turn and leaves the attached SDK session
-clearly closed. A compact inspector shows safe Raygent-owned state such as cwd,
-output/transcript paths, closed state, tool/context profile, and task/decision
+one SDK session with an explicit initial prompt and working directory. Session
+creation prefers Raygent's `RaygentFactory.create_session(...)` grouped config
+surface and keeps a fallback for older `create_raygent(...)` SDK checkouts.
+After a turn finishes, the operator can submit follow-up prompts from the
+Textual screen; timeline rows accumulate until the screen exits and closes the
+attached SDK session. Abort stops the active turn and leaves the attached SDK
+session clearly closed. A compact inspector shows safe Raygent-owned state such
+as factory mode, config style, provider profile/import, model, cwd,
+output/transcript paths, closed state, tool/context profile, permissions,
+persistence, memory/coordinator presence, observability, and task/decision
 counts without showing raw payloads by default. It defaults to `--tools none`;
 `--tools file` and `--tools project` forward Raygent SDK-owned tool profiles
 and route Raygent permission asks into modal operator dialogs. Bash remains off
@@ -62,8 +70,12 @@ provider clients, read credentials, install provider dependencies, bypass
 permissions, or execute tools itself.
 
 Provider imports must resolve to a Raygent `ModelProvider` instance, class, or
-zero-argument factory. For a no-network local smoke run, install the optional
-local SDK group and use the copyable fake provider:
+zero-argument factory. `--provider-profile custom` requires an explicit
+`--model`. `--provider-profile deepseek` supplies the default
+`deepseek-v4-flash` model and only changes TUI-side metadata; the operator
+still owns the DeepSeek provider import, SDK package, credentials such as
+`DEEPSEEK_API_KEY`, and any network behavior. For a no-network local smoke run,
+install the optional local SDK group and use the copyable fake provider:
 
 ```sh
 uv sync --group sdk-smoke --python .venv/bin/python
@@ -152,8 +164,8 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
    for enhanced CLI; Textual adopted for interactive TUI (workspace home +
    session review).
 5. Replace the demo runtime with local/daemon attach modes only when Raygent has
-   a stable service boundary. A conservative local SDK live-console V0 is now
-   available through `live-sdk`.
+   a stable service boundary. A conservative RaygentFactory-backed local SDK
+   live-console V0 is now available through `live-sdk`.
 6. Add richer TUI navigation for objectives, tasks, decisions, artifacts, and
    long-running workers. Live mission-control demo added (fake-backed).
 7. Add exports and replay tools for long-term work review.

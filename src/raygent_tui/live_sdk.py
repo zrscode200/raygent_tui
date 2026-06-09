@@ -10,6 +10,11 @@ from typing import Literal
 
 from raygent_tui.adapters.permissions import OperatorDenyDecision
 from raygent_tui.adapters.sdk import SDKAttachedSession, create_raygent_sdk_session
+from raygent_tui.profiles import (
+    ProviderProfileId,
+    RaygentRuntimeProfile,
+    resolve_model_for_profile,
+)
 
 LiveSDKContextProfile = Literal["none", "environment", "project"]
 LiveSDKToolProfile = Literal["none", "file", "project"]
@@ -24,7 +29,7 @@ class ProviderLoadError(ValueError):
 @dataclass(frozen=True)
 class LiveSDKLaunchConfig:
     provider: str
-    model: str
+    model: str | None
     prompt: str
     cwd: str | Path = "."
     session_id: str | None = None
@@ -32,6 +37,7 @@ class LiveSDKLaunchConfig:
     tools: LiveSDKToolProfile = "none"
     enable_bash: bool = False
     permission_mode: LiveSDKPermissionMode = "default"
+    provider_profile: ProviderProfileId = "custom"
 
 
 @dataclass
@@ -123,9 +129,10 @@ def create_live_sdk_session(
     permission_responder: LiveSDKPermissionResponder | None = None,
 ) -> SDKAttachedSession:
     provider = load_provider(config.provider)
+    runtime_profile = runtime_profile_from_launch(config)
     factory_kwargs: dict[str, object] = {
         "provider": provider,
-        "model": config.model,
+        "model": runtime_profile.model,
         "cwd": config.cwd,
         "session_id": config.session_id,
         "tools": config.tools,
@@ -145,6 +152,23 @@ def create_live_sdk_session(
         **factory_kwargs,
         tool_profile=config.tools,
         context_profile=config.context,
+        runtime_metadata=runtime_profile.runtime_metadata(),
+    )
+
+
+def runtime_profile_from_launch(config: LiveSDKLaunchConfig) -> RaygentRuntimeProfile:
+    model = resolve_model_for_profile(config.provider_profile, config.model)
+    return RaygentRuntimeProfile(
+        provider_import=config.provider,
+        provider_profile=config.provider_profile,
+        model=model,
+        prompt=config.prompt,
+        cwd=config.cwd,
+        session_id=config.session_id,
+        context=config.context,
+        tools=config.tools,
+        enable_bash=config.enable_bash,
+        permission_mode=config.permission_mode,
     )
 
 

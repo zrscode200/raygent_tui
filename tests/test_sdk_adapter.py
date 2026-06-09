@@ -226,6 +226,7 @@ class SDKSessionAdapterTests(unittest.TestCase):
         self.assertFalse(attached.is_closed)
         self.assertEqual(attached.tool_profile, "project")
         self.assertEqual(attached.context_profile, "environment")
+        self.assertEqual(attached.factory_mode, "create_raygent")
 
         adapter = self.run_async(attached.run_prompt("hello"))
         self.assertEqual(session.prompts, ["hello"])
@@ -264,6 +265,201 @@ class SDKSessionAdapterTests(unittest.TestCase):
         self.assertIsNone(original_config.permission_handler)
         self.assertIsNot(captured_config, original_config)
         self.assertIs(captured_config.permission_handler, attached.permission_flow)
+
+    def test_factory_attach_prefers_raygent_factory_grouped_config(self) -> None:
+        @dataclass(frozen=True)
+        class ModelOptions:
+            provider: object
+            model: str
+
+        @dataclass(frozen=True)
+        class SessionOptions:
+            cwd: str
+            session_id: str | None
+
+        @dataclass(frozen=True)
+        class ToolOptions:
+            tools: str
+            profile_options: object | None
+
+        @dataclass(frozen=True)
+        class ContextOptions:
+            context: str
+
+        @dataclass(frozen=True)
+        class PermissionOptions:
+            context: object | None
+
+        @dataclass(frozen=True)
+        class FactoryConfig:
+            model_options: ModelOptions
+            session_options: SessionOptions
+            tool_options: ToolOptions
+            context_options: ContextOptions
+            permission_options: PermissionOptions
+            permission_handler: object | None = None
+
+        captured_configs: list[FactoryConfig] = []
+        provider = object()
+        permission_context = object()
+        session = FakeLifecycleSession([])
+
+        class Factory:
+            def create_session(self, config: FactoryConfig) -> FakeLifecycleSession:
+                captured_configs.append(config)
+                return session
+
+        sdk_module = SimpleNamespace(
+            RaygentFactory=Factory,
+            RaygentFactoryConfig=FactoryConfig,
+            RaygentModelOptions=ModelOptions,
+            RaygentSessionOptions=SessionOptions,
+            RaygentToolOptions=ToolOptions,
+            RaygentContextOptions=ContextOptions,
+            RaygentPermissionOptions=PermissionOptions,
+        )
+
+        with patch("raygent_tui.adapters.sdk._load_sdk_module", return_value=sdk_module):
+            attached = create_raygent_sdk_session(
+                provider=provider,
+                model="demo-model",
+                cwd="/work",
+                session_id="factory-session",
+                tools="project",
+                context="environment",
+                permission_context=permission_context,
+            )
+
+        [captured] = captured_configs
+        self.assertIs(attached.session, session)
+        self.assertEqual(attached.factory_mode, "RaygentFactory")
+        self.assertIs(captured.model_options.provider, provider)
+        self.assertEqual(captured.model_options.model, "demo-model")
+        self.assertEqual(captured.session_options.cwd, "/work")
+        self.assertEqual(captured.session_options.session_id, "factory-session")
+        self.assertEqual(captured.tool_options.tools, "project")
+        self.assertEqual(captured.context_options.context, "environment")
+        self.assertIs(captured.permission_options.context, permission_context)
+
+    def test_factory_attach_accepts_prebuilt_grouped_options(self) -> None:
+        @dataclass(frozen=True)
+        class ModelOptions:
+            provider: object
+            model: str
+
+        @dataclass(frozen=True)
+        class SessionOptions:
+            cwd: str
+            session_id: str | None
+
+        @dataclass(frozen=True)
+        class ToolOptions:
+            tools: str
+            profile_options: object | None = None
+
+        @dataclass(frozen=True)
+        class ContextOptions:
+            context: str
+
+        @dataclass(frozen=True)
+        class PermissionOptions:
+            context: object | None = None
+            handler: object | None = None
+
+        @dataclass(frozen=True)
+        class FactoryConfig:
+            model_options: ModelOptions
+            session_options: SessionOptions
+            tool_options: ToolOptions
+            context_options: ContextOptions
+            permission_options: PermissionOptions
+            permission_handler: object | None = None
+
+        captured_configs: list[FactoryConfig] = []
+        session = FakeLifecycleSession([])
+
+        class Factory:
+            def create_session(self, config: FactoryConfig) -> FakeLifecycleSession:
+                captured_configs.append(config)
+                return session
+
+        sdk_module = SimpleNamespace(
+            RaygentFactory=Factory,
+            RaygentFactoryConfig=FactoryConfig,
+            RaygentModelOptions=ModelOptions,
+            RaygentSessionOptions=SessionOptions,
+            RaygentToolOptions=ToolOptions,
+            RaygentContextOptions=ContextOptions,
+            RaygentPermissionOptions=PermissionOptions,
+        )
+        model_options = ModelOptions(provider=object(), model="demo-model")
+        session_options = SessionOptions(cwd="/work", session_id="factory-session")
+        tool_options = ToolOptions(tools="project")
+        context_options = ContextOptions(context="environment")
+        permission_options = PermissionOptions(context=object())
+
+        with patch("raygent_tui.adapters.sdk._load_sdk_module", return_value=sdk_module):
+            attached = create_raygent_sdk_session(
+                model_options=model_options,
+                session_options=session_options,
+                tool_options=tool_options,
+                context_options=context_options,
+                permission_options=permission_options,
+            )
+
+        [captured] = captured_configs
+        self.assertIs(attached.session, session)
+        self.assertIs(captured.model_options, model_options)
+        self.assertIs(captured.session_options, session_options)
+        self.assertIs(captured.tool_options, tool_options)
+        self.assertIs(captured.context_options, context_options)
+        self.assertIs(captured.permission_options, permission_options)
+
+    def test_factory_attach_rejects_prebuilt_grouped_permission_handler(
+        self,
+    ) -> None:
+        @dataclass(frozen=True)
+        class PermissionOptions:
+            handler: object | None = None
+
+        @dataclass(frozen=True)
+        class FactoryConfig:
+            permission_handler: object | None = None
+            permission_options: PermissionOptions | None = None
+
+        async def responder(_summary: object, _request: object) -> FakeAllowDecision:
+            return FakeAllowDecision()
+
+        with self.assertRaisesRegex(ValueError, "permission_handler"):
+            create_raygent_sdk_session(
+                FactoryConfig(permission_options=PermissionOptions(handler=object())),
+                create_raygent=lambda _config: FakeRaygentSession([]),
+                permission_responder=responder,
+            )
+
+    def test_factory_attach_falls_back_to_create_raygent_when_factory_missing(self) -> None:
+        captured_kwargs: dict[str, object] = {}
+        session = FakeLifecycleSession([])
+
+        def fake_create_raygent(**kwargs: object) -> FakeLifecycleSession:
+            captured_kwargs.update(kwargs)
+            return session
+
+        sdk_module = SimpleNamespace(create_raygent=fake_create_raygent)
+
+        with patch("raygent_tui.adapters.sdk._load_sdk_module", return_value=sdk_module):
+            attached = create_raygent_sdk_session(
+                provider=object(),
+                model="demo-model",
+                cwd="/work",
+                tools="none",
+                context="none",
+            )
+
+        self.assertIs(attached.session, session)
+        self.assertEqual(attached.factory_mode, "create_raygent")
+        self.assertEqual(captured_kwargs["model"], "demo-model")
+        self.assertEqual(captured_kwargs["cwd"], "/work")
 
     def test_factory_attach_rejects_ambiguous_permission_handler_inputs(self) -> None:
         async def responder(_summary: object, _request: object) -> FakeAllowDecision:
