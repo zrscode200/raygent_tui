@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from textual.widgets import DataTable
+from textual.widgets import DataTable, Input, Static
 
 from raygent_tui.adapters.permissions import OperatorPermissionDecisionFlow
 from raygent_tui.adapters.sdk import SDKSessionAdapter
@@ -58,9 +58,11 @@ class _FakeAttachedSession:
         *,
         delay: float = 0.0,
         permission_flow: object | None = None,
+        events_by_prompt: dict[str, list[object]] | None = None,
     ) -> None:
         self._events = events
         self._delay = delay
+        self._events_by_prompt = events_by_prompt or {}
         self.permission_flow = permission_flow
         self.is_closed = False
         self.abort_called = False
@@ -77,8 +79,9 @@ class _FakeAttachedSession:
         warnings: tuple[str, ...] = (),
     ) -> SDKSessionAdapter:
         self.run_prompts.append(prompt)
+        events = self._events_by_prompt.get(prompt, self._events)
         return await SDKSessionAdapter.run_prompt(
-            _FakeSDKSession(self._events, delay=self._delay),
+            _FakeSDKSession(events, delay=self._delay),
             prompt,
             callbacks=callbacks,
             session_id=session_id or self.session_id,
@@ -118,6 +121,30 @@ def _events() -> list[object]:
             "result": "done",
             "usage": {"input_tokens": 3, "output_tokens": 2},
             "created_at": 3.0,
+        },
+    ]
+
+
+def _untimed_events(reply: str) -> list[object]:
+    return [
+        {
+            "type": "system",
+            "subtype": "init",
+            "session_id": "live-sdk-test",
+            "model": "demo-model",
+            "tools": [],
+        },
+        {
+            "type": "assistant",
+            "session_id": "live-sdk-test",
+            "message": {"role": "assistant", "content": reply},
+        },
+        {
+            "type": "result",
+            "subtype": "success",
+            "session_id": "live-sdk-test",
+            "result": f"{reply} done",
+            "usage": {"input_tokens": 3, "output_tokens": 2},
         },
     ]
 
@@ -334,6 +361,9 @@ class LiveSDKTests(unittest.TestCase):
                 self.assertIsInstance(app.screen, LiveSDKScreen)
                 timeline = app.screen.query_one("#sdk-live-timeline", DataTable)
                 self.assertEqual(timeline.row_count, 3)
+                prompt_input = app.screen.query_one("#sdk-live-input", Input)
+                self.assertFalse(prompt_input.disabled)
+                self.assertFalse(attached.is_closed)
 
         asyncio.run(_run())
 
@@ -344,8 +374,76 @@ class LiveSDKTests(unittest.TestCase):
             {"drain_memory_extractions_timeout_s": 0.1},
         )
 
+    def test_live_sdk_screen_submits_follow_up_prompt_in_same_session(self) -> None:
+        attached = _FakeAttachedSession(_events())
+
+        async def _run() -> None:
+            app = LiveSDKApp(
+                attached,
+                "Say hello",
+                label="SDK Live Test",
+                session_id="live-sdk-test",
+            )
+            async with app.run_test(size=(120, 30)) as pilot:
+                await pilot.pause(0.5)
+                self.assertIsInstance(app.screen, LiveSDKScreen)
+                prompt_input = app.screen.query_one("#sdk-live-input", Input)
+                timeline = app.screen.query_one("#sdk-live-timeline", DataTable)
+                self.assertEqual(timeline.row_count, 3)
+
+                prompt_input.focus()
+                prompt_input.value = "Follow up"
+                await pilot.press("enter")
+                await pilot.pause(0.5)
+
+                self.assertEqual(attached.run_prompts, ["Say hello", "Follow up"])
+                self.assertEqual(timeline.row_count, 6)
+                self.assertFalse(prompt_input.disabled)
+                self.assertFalse(attached.is_closed)
+
+        asyncio.run(_run())
+
+        self.assertTrue(attached.is_closed)
+        self.assertEqual(
+            attached.close_kwargs,
+            {"drain_memory_extractions_timeout_s": 0.1},
+        )
+
+    def test_live_sdk_screen_preserves_untimed_turn_order(self) -> None:
+        attached = _FakeAttachedSession(
+            [],
+            events_by_prompt={
+                "Say hello": _untimed_events("first reply"),
+                "Follow up": _untimed_events("second reply"),
+            },
+        )
+
+        async def _run() -> None:
+            app = LiveSDKApp(
+                attached,
+                "Say hello",
+                label="SDK Live Test",
+                session_id="live-sdk-test",
+            )
+            async with app.run_test(size=(120, 30)) as pilot:
+                await pilot.pause(0.5)
+                timeline = app.screen.query_one("#sdk-live-timeline", DataTable)
+                self.assertIn("first reply", str(timeline.get_row_at(1)))
+
+                prompt_input = app.screen.query_one("#sdk-live-input", Input)
+                prompt_input.focus()
+                prompt_input.value = "Follow up"
+                await pilot.press("enter")
+                await pilot.pause(0.5)
+
+                self.assertEqual(timeline.row_count, 6)
+                self.assertIn("first reply", str(timeline.get_row_at(1)))
+                self.assertIn("second reply", str(timeline.get_row_at(4)))
+
+        asyncio.run(_run())
+
     def test_live_sdk_screen_abort_calls_attached_session(self) -> None:
-        attached = _FakeAttachedSession(_events(), delay=0.2)
+        attached = _FakeAttachedSession(_events(), delay=0.05)
 
         async def _run() -> None:
             app = LiveSDKApp(
@@ -356,7 +454,12 @@ class LiveSDKTests(unittest.TestCase):
             )
             async with app.run_test(size=(120, 30)) as pilot:
                 await pilot.press("a")
-                await pilot.pause()
+                await pilot.pause(0.4)
+                status = app.screen.query_one("#sdk-live-status", Static)
+                prompt_input = app.screen.query_one("#sdk-live-input", Input)
+                self.assertIn("aborted and closed", str(status.render()))
+                self.assertTrue(prompt_input.disabled)
+                self.assertTrue(attached.is_closed)
 
         asyncio.run(_run())
 

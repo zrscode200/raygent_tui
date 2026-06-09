@@ -217,9 +217,9 @@ or real tool execution.
 
 `raygent-tui live-sdk` is the first real local SDK control surface. It opens a
 Textual screen, creates a Raygent SDK session through
-`create_raygent_sdk_session(...)`, runs one prompt, streams SDK messages into
-the operator timeline as they arrive, and delegates abort/close to the Raygent
-session.
+`create_raygent_sdk_session(...)`, runs an initial prompt, streams SDK messages
+into the operator timeline as they arrive, accepts follow-up prompts after each
+turn finishes, and delegates abort/close to the Raygent session.
 
 The V0 command requires explicit operator inputs:
 
@@ -251,8 +251,12 @@ V0 keeps the runtime boundary conservative:
   the live SDK screen, and allow/deny decisions are returned to Raygent.
 - `--permission-mode` accepts `default`, `acceptEdits`, `dontAsk`, and `plan`;
   `bypassPermissions` is not exposed by this TUI command.
+- follow-up prompts run in the same attached SDK session and keep previous
+  timeline rows visible.
 - abort maps to `SDKAttachedSession.abort()`;
-- completion closes the SDK session through `SDKAttachedSession.close(...)`;
+- an aborted turn closes the attached SDK session clearly because Raygent's
+  current abort signal is session-scoped.
+- screen exit closes the SDK session through `SDKAttachedSession.close(...)`;
 - the TUI still does not create provider clients, read credentials, bypass
   permission policy, or execute tools directly.
 
