@@ -263,6 +263,30 @@ class CliTests(unittest.TestCase):
                 )
         self.assertIn("invalid choice", error_stream.getvalue())
 
+    def test_live_sdk_help_lists_final_operator_options(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with redirect_stdout(stream), redirect_stderr(error_stream):
+            with self.assertRaises(SystemExit) as raised:
+                main(["live-sdk", "--help"])
+
+        self.assertEqual(raised.exception.code, 0)
+        output = stream.getvalue()
+        self.assertEqual(error_stream.getvalue(), "")
+        for option in (
+            "--provider",
+            "--model",
+            "--prompt",
+            "--cwd",
+            "--session-id",
+            "--context",
+            "--tools",
+            "--enable-bash",
+            "--permission-mode",
+        ):
+            self.assertIn(option, output)
+        self.assertIn("bypassPermissions is not exposed", output)
+
     def test_command_receipt(self) -> None:
         output = self.run_cli("command", "checkpoint.create", "--target-id", "obj-001")
         receipt = json.loads(output)

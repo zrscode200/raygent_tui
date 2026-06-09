@@ -237,6 +237,29 @@ SDK clients, read credentials, discover endpoints, or own account policy.
 The working directory is required so project-context runs do not silently attach
 to whatever process cwd happened to launch the TUI.
 
+The supported provider object is structural: it must expose `complete(...)`,
+`stream(...)`, `count_tokens(...)`, `resolve_model(...)`, `model_info(...)`,
+and `classify_error(...)` with Raygent-compatible behavior. The import target
+may be an already-created provider, a provider class, or a zero-argument
+factory. `examples/live_sdk_fake_provider.py` is a no-network example operators
+can copy for local smoke usage:
+
+```sh
+uv sync --group sdk-smoke --python .venv/bin/python
+.venv/bin/python -m raygent_tui live-sdk \
+  --provider examples.live_sdk_fake_provider:build_provider \
+  --model demo-model \
+  --prompt "Say hello" \
+  --cwd . \
+  --tools none \
+  --context none
+```
+
+`raygent_harness` is still optional for replay/demo workflows and required only
+when creating a real SDK session or running the optional SDK smoke tests. The
+TUI does not vendor Raygent, add real provider SDKs, or own credential
+configuration.
+
 V0 keeps the runtime boundary conservative:
 
 - `--tools none` is the default and installs no SDK-owned tools.

@@ -270,6 +270,13 @@ class LiveSDKTests(unittest.TestCase):
         with self.assertRaisesRegex(ProviderLoadError, "module:attribute"):
             load_provider("provider_module")
 
+    def test_example_fake_provider_satisfies_provider_contract(self) -> None:
+        provider = load_provider("examples.live_sdk_fake_provider:build_provider")
+
+        self.assertTrue(callable(getattr(provider, "complete", None)))
+        self.assertTrue(callable(getattr(provider, "stream", None)))
+        self.assertEqual(provider.resolve_model("demo-model", object()), "demo-model")
+
     def test_create_live_sdk_session_uses_tools_none(self) -> None:
         sentinel = object()
         with tempfile.TemporaryDirectory() as tmp_dir:

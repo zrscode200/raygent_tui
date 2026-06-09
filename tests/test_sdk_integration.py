@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 from raygent_tui.adapters.permissions import OperatorPermissionDecisionFlow
 from raygent_tui.adapters.sdk import create_raygent_sdk_session
+from examples.live_sdk_fake_provider import build_provider
 
 try:
     from raygent_harness.core.messages import (
@@ -79,6 +80,16 @@ class StaticModelProvider:
     "install optional sdk-smoke group to run real Raygent SDK integration tests",
 )
 class RaygentSDKIntegrationTests(unittest.TestCase):
+    def test_example_fake_provider_contract_methods_use_raygent_types(self) -> None:
+        provider = build_provider()
+
+        info = provider.model_info("demo-model")
+        classified = provider.classify_error(RuntimeError("boom"))
+
+        self.assertIsInstance(info, ModelInfo)
+        self.assertEqual(info.model, "demo-model")
+        self.assertIsInstance(classified, ProviderError)
+
     def test_real_raygent_sdk_stream_maps_into_operator_session(self) -> None:
         async def run() -> None:
             seen_messages: list[str] = []
@@ -155,6 +166,31 @@ class RaygentSDKIntegrationTests(unittest.TestCase):
                 self.assertIs(
                     attached.session.deps.permission_handler,
                     attached.permission_flow,
+                )
+                self.assertTrue(
+                    await attached.close(drain_memory_extractions_timeout_s=0.1)
+                )
+
+        asyncio.run(run())
+
+    def test_example_fake_provider_runs_with_real_raygent_sdk(self) -> None:
+        async def run() -> None:
+            with TemporaryDirectory() as tmp_dir:
+                attached = create_raygent_sdk_session(
+                    provider=build_provider(),
+                    model="demo-model",
+                    cwd=tmp_dir,
+                    session_id="rtui-example-provider",
+                    tools="none",
+                    context="none",
+                )
+
+                adapter = await attached.run_prompt("Say hello.")
+
+                operator_session = adapter.get_session("rtui-example-provider")
+                self.assertIn(
+                    "Hello from the no-network fake provider",
+                    operator_session.timeline[1].detail,
                 )
                 self.assertTrue(
                     await attached.close(drain_memory_extractions_timeout_s=0.1)

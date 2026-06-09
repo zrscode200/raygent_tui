@@ -61,6 +61,26 @@ unless `--tools project --enable-bash` is passed. The TUI does not create
 provider clients, read credentials, install provider dependencies, bypass
 permissions, or execute tools itself.
 
+Provider imports must resolve to a Raygent `ModelProvider` instance, class, or
+zero-argument factory. For a no-network local smoke run, install the optional
+local SDK group and use the copyable fake provider:
+
+```sh
+uv sync --group sdk-smoke --python .venv/bin/python
+.venv/bin/python -m raygent_tui live-sdk \
+  --provider examples.live_sdk_fake_provider:build_provider \
+  --model demo-model \
+  --prompt "Say hello" \
+  --cwd . \
+  --tools none \
+  --context none
+```
+
+`raygent_harness` remains an optional local SDK dependency for real attach and
+smoke tests. Raygent TUI does not vendor Raygent and does not add real provider
+SDKs; operators provide those in their own environment when moving beyond the
+fake provider.
+
 `raygent-tui decisions` opens an operator decision demo where permission
 asks surface as interactive dialogs. Press `a` to allow, `d` to deny.
 Decisions route through `OperatorPermissionDecisionFlow` and are audited.
