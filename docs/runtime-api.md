@@ -239,12 +239,22 @@ to whatever process cwd happened to launch the TUI.
 
 V0 keeps the runtime boundary conservative:
 
-- `tools="none"` is fixed, so the live SDK console does not execute file,
-  project, Bash, MCP, or agent tools.
+- `--tools none` is the default and installs no SDK-owned tools.
+- `--tools file` and `--tools project` forward Raygent SDK-owned tool profiles
+  into `create_raygent_sdk_session(...)`.
+- `--enable-bash` is accepted only with `--tools project`; Bash remains off by
+  default.
 - `--context` can select `none`, `environment`, or `project`.
+- non-`none` tool profiles install `OperatorPermissionDecisionFlow` as the SDK
+  `permission_handler`.
+- Raygent permission asks open modal `PermissionDecisionDialog` prompts inside
+  the live SDK screen, and allow/deny decisions are returned to Raygent.
+- `--permission-mode` accepts `default`, `acceptEdits`, `dontAsk`, and `plan`;
+  `bypassPermissions` is not exposed by this TUI command.
 - abort maps to `SDKAttachedSession.abort()`;
 - completion closes the SDK session through `SDKAttachedSession.close(...)`;
-- tool-enabled attach and modal permission asks remain future slices.
+- the TUI still does not create provider clients, read credentials, bypass
+  permission policy, or execute tools directly.
 
 ## Operator Decision Flow V0
 

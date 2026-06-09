@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, is_dataclass, replace
+from dataclasses import asdict, dataclass, is_dataclass, replace
 from inspect import isawaitable
 from typing import Any
 
@@ -9,6 +9,21 @@ from raygent_tui.domain import DecisionSummary, OperatorSession, SessionSummary,
 
 
 PermissionDecisionResponder = Callable[[DecisionSummary, object], object]
+
+
+@dataclass(frozen=True)
+class OperatorAllowDecision:
+    behavior: str = "allow"
+    message: str = "operator allowed"
+    decision_reason: str = "operator"
+    updated_input: object = None
+
+
+@dataclass(frozen=True)
+class OperatorDenyDecision:
+    behavior: str = "deny"
+    message: str = "operator denied"
+    decision_reason: str = "operator"
 
 
 class OperatorPermissionDecisionFlow:

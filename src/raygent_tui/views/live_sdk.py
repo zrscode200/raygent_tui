@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any
 
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -12,7 +12,9 @@ from textual.widgets import DataTable, Footer, Header, Static
 
 from raygent_tui.adapters.live import LiveEventAdapter
 from raygent_tui.adapters.sdk import SDKAttachedSession
+from raygent_tui.live_sdk import LivePermissionController
 from raygent_tui.domain import OperatorSession
+from raygent_tui.views.decisions import PermissionDecisionDialog
 
 
 class LiveSDKScreen(Screen):
@@ -29,6 +31,7 @@ class LiveSDKScreen(Screen):
         *,
         label: str | None = None,
         session_id: str | None = None,
+        permission_controller: LivePermissionController | None = None,
         close_on_complete: bool = True,
     ) -> None:
         super().__init__()
@@ -37,8 +40,10 @@ class LiveSDKScreen(Screen):
         self._label = label or "Raygent SDK Live"
         self._session_id = session_id or attached.session_id or "live-sdk"
         self._close_on_complete = close_on_complete
+        self._permission_controller = permission_controller
         self._events: list[object] = []
         self._run_task: asyncio.Task[None] | None = None
+        self._permission_task: asyncio.Task[None] | None = None
         self._aborted = False
 
     def compose(self) -> ComposeResult:
@@ -59,11 +64,17 @@ class LiveSDKScreen(Screen):
         table.add_columns("Time", "Sev", "Kind", "Event")
         self._update_meta(None)
         self._run_task = asyncio.create_task(self._run_prompt())
+        if self._permission_controller is not None:
+            self._permission_task = asyncio.create_task(self._pump_permissions())
 
     def on_unmount(self) -> None:
         if self._run_task is not None and not self._run_task.done():
             self._run_task.cancel()
             self._abort_attached()
+        if self._permission_task is not None and not self._permission_task.done():
+            self._permission_task.cancel()
+        if self._permission_controller is not None:
+            self._permission_controller.close()
 
     def action_abort(self) -> None:
         self._aborted = True
@@ -93,10 +104,36 @@ class LiveSDKScreen(Screen):
         finally:
             if self._close_on_complete:
                 await self._close_attached()
+            if self._permission_controller is not None:
+                self._permission_controller.close()
 
     def _record_message(self, message: object) -> None:
         self._events.append(message)
         self._render_events(state="running")
+
+    async def _pump_permissions(self) -> None:
+        if self._permission_controller is None:
+            return
+        while True:
+            ask = await self._permission_controller.next_ask()
+            if ask is None:
+                return
+            self._render_permission_flow(state="running")
+            loop = asyncio.get_running_loop()
+            decision_future: asyncio.Future[object | None] = loop.create_future()
+
+            def _resolve(decision: object | None) -> None:
+                if not decision_future.done():
+                    decision_future.set_result(decision)
+
+            await self.app.push_screen(
+                PermissionDecisionDialog(ask.summary),
+                callback=_resolve,
+            )
+            decision = await decision_future
+            self._permission_controller.resolve(ask, decision)
+            await asyncio.sleep(0)
+            self._render_permission_flow(state="running")
 
     def _render_events(self, *, state: str) -> None:
         adapter = LiveEventAdapter(
@@ -106,7 +143,16 @@ class LiveSDKScreen(Screen):
         )
         self._render_session(adapter.get_session(self._session_id), state=state)
 
+    def _render_permission_flow(self, *, state: str) -> None:
+        adapter = LiveEventAdapter(
+            self._events,
+            session_id=self._session_id,
+            label=self._label,
+        )
+        self._render_session(adapter.get_session(self._session_id), state=state)
+
     def _render_session(self, session: OperatorSession, *, state: str) -> None:
+        session = self._with_permission_session(session)
         self._update_meta(session)
         table = self.query_one("#sdk-live-timeline", DataTable)
         table.clear(columns=False)
@@ -189,6 +235,38 @@ class LiveSDKScreen(Screen):
         except Exception as exc:
             self._update_status(f"Raygent SDK session close failed: {exc}")
 
+    def _with_permission_session(self, session: OperatorSession) -> OperatorSession:
+        flow = getattr(self._attached, "permission_flow", None)
+        if flow is None:
+            return session
+        try:
+            permission_session = flow.get_session(self._session_id)
+        except Exception:
+            return session
+        timeline = tuple(
+            sorted(
+                (*session.timeline, *permission_session.timeline),
+                key=_event_sort_key,
+            )
+        )
+        decisions = {
+            decision.id: decision
+            for decision in (*session.decisions, *permission_session.decisions)
+        }
+        summary = replace(
+            session.summary,
+            warning_count=(
+                session.summary.warning_count
+                + permission_session.summary.warning_count
+            ),
+        )
+        return replace(
+            session,
+            summary=summary,
+            timeline=timeline,
+            decisions=tuple(decisions.values()),
+        )
+
 
 def _fmt(value: float | None) -> str:
     if value is None:
@@ -205,3 +283,12 @@ def _shorten(value: str, limit: int) -> str:
     if len(value) <= limit:
         return value
     return value[: max(0, limit - 1)] + "..."
+
+
+def _event_sort_key(event: object) -> tuple[int, float, str]:
+    created_at = getattr(event, "created_at", None)
+    return (
+        1 if created_at is None else 0,
+        float(created_at or 0),
+        str(getattr(event, "id", "")),
+    )

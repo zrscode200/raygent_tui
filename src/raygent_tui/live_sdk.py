@@ -1,14 +1,20 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from importlib import import_module
 from inspect import isclass
 from pathlib import Path
 from typing import Literal
 
+from raygent_tui.adapters.permissions import OperatorDenyDecision
 from raygent_tui.adapters.sdk import SDKAttachedSession, create_raygent_sdk_session
 
 LiveSDKContextProfile = Literal["none", "environment", "project"]
+LiveSDKToolProfile = Literal["none", "file", "project"]
+LiveSDKPermissionMode = Literal["default", "acceptEdits", "dontAsk", "plan"]
+LiveSDKPermissionResponder = Callable[[object, object], object]
 
 
 class ProviderLoadError(ValueError):
@@ -23,6 +29,66 @@ class LiveSDKLaunchConfig:
     cwd: str | Path = "."
     session_id: str | None = None
     context: LiveSDKContextProfile = "none"
+    tools: LiveSDKToolProfile = "none"
+    enable_bash: bool = False
+    permission_mode: LiveSDKPermissionMode = "default"
+
+
+@dataclass
+class LivePermissionAsk:
+    summary: object
+    request: object
+    future: asyncio.Future[object]
+
+
+@dataclass
+class LivePermissionController:
+    """Bridge Raygent permission asks into the live Textual screen."""
+
+    _queue: asyncio.Queue[LivePermissionAsk | None] = field(
+        default_factory=asyncio.Queue,
+        init=False,
+        repr=False,
+    )
+    _pending: set[asyncio.Future[object]] = field(
+        default_factory=set,
+        init=False,
+        repr=False,
+    )
+    _closed: bool = field(default=False, init=False, repr=False)
+
+    async def respond(self, summary: object, request: object) -> object:
+        if self._closed:
+            return OperatorDenyDecision(
+                message="operator denied because live permission controller closed"
+            )
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[object] = loop.create_future()
+        self._pending.add(future)
+        await self._queue.put(LivePermissionAsk(summary, request, future))
+        try:
+            return await future
+        finally:
+            self._pending.discard(future)
+
+    async def next_ask(self) -> LivePermissionAsk | None:
+        return await self._queue.get()
+
+    def resolve(self, ask: LivePermissionAsk, decision: object | None) -> None:
+        if not ask.future.done():
+            ask.future.set_result(decision or OperatorDenyDecision())
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        denial = OperatorDenyDecision(
+            message="operator denied because live permission controller closed"
+        )
+        for future in tuple(self._pending):
+            if not future.done():
+                future.set_result(denial)
+        self._queue.put_nowait(None)
 
 
 def load_provider(spec: str) -> object:
@@ -51,16 +117,31 @@ def load_provider(spec: str) -> object:
     return provider
 
 
-def create_live_sdk_session(config: LiveSDKLaunchConfig) -> SDKAttachedSession:
+def create_live_sdk_session(
+    config: LiveSDKLaunchConfig,
+    *,
+    permission_responder: LiveSDKPermissionResponder | None = None,
+) -> SDKAttachedSession:
     provider = load_provider(config.provider)
-    return create_raygent_sdk_session(
-        provider=provider,
-        model=config.model,
-        cwd=config.cwd,
-        session_id=config.session_id,
-        tools="none",
-        context=config.context,
-    )
+    factory_kwargs: dict[str, object] = {
+        "provider": provider,
+        "model": config.model,
+        "cwd": config.cwd,
+        "session_id": config.session_id,
+        "tools": config.tools,
+        "context": config.context,
+    }
+    if config.enable_bash:
+        factory_kwargs["tool_profile_options"] = _tool_profile_options(
+            enable_bash=True
+        )
+    if config.permission_mode != "default":
+        factory_kwargs["permission_context"] = _permission_context(
+            mode=config.permission_mode
+        )
+    if permission_responder is not None and config.tools != "none":
+        factory_kwargs["permission_responder"] = permission_responder
+    return create_raygent_sdk_session(**factory_kwargs)
 
 
 def _load_import_target(spec: str) -> object:
@@ -106,3 +187,33 @@ def _looks_like_model_provider(value: object) -> bool:
         "classify_error",
     )
     return all(callable(getattr(value, name, None)) for name in required)
+
+
+def _tool_profile_options(*, enable_bash: bool) -> object:
+    try:
+        sdk_module = import_module("raygent_harness.sdk")
+    except ModuleNotFoundError as exc:
+        raise ProviderLoadError(
+            "raygent_harness.sdk is required for Raygent tool profile options."
+        ) from exc
+    options = getattr(sdk_module, "RaygentToolProfileOptions", None)
+    if not callable(options):
+        raise ProviderLoadError(
+            "raygent_harness.sdk does not expose RaygentToolProfileOptions."
+        )
+    return options(enable_bash=enable_bash)
+
+
+def _permission_context(*, mode: LiveSDKPermissionMode) -> object:
+    try:
+        permissions_module = import_module("raygent_harness.core.permissions")
+    except ModuleNotFoundError as exc:
+        raise ProviderLoadError(
+            "raygent_harness.core.permissions is required for permission mode options."
+        ) from exc
+    context = getattr(permissions_module, "ToolPermissionContext", None)
+    if not callable(context):
+        raise ProviderLoadError(
+            "raygent_harness.core.permissions does not expose ToolPermissionContext."
+        )
+    return context(mode=mode)

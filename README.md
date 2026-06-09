@@ -49,8 +49,11 @@ results, and permission denials — all from Raygent-shaped event data.
 `raygent-tui live-sdk` opens a real Raygent SDK live console. The command
 requires an operator-supplied `module:factory` provider import path and runs one
 prompt through `create_raygent_sdk_session(...)` with an explicit working
-directory. This V0 keeps `tools="none"` and does not create provider clients,
-read credentials, install dependencies, or execute tools from the TUI.
+directory. It defaults to `--tools none`; `--tools file` and `--tools project`
+forward Raygent SDK-owned tool profiles and route Raygent permission asks into
+modal operator dialogs. Bash remains off unless `--tools project --enable-bash`
+is passed. The TUI does not create provider clients, read credentials, install
+provider dependencies, bypass permissions, or execute tools itself.
 
 `raygent-tui decisions` opens an operator decision demo where permission
 asks surface as interactive dialogs. Press `a` to allow, `d` to deny.

@@ -4,6 +4,7 @@ import sys
 
 from textual.app import App
 
+from .live_sdk import LivePermissionController
 from .views.decisions import DecisionScreen
 from .views.home import HomeScreen
 from .views.live import LiveScreen
@@ -45,12 +46,14 @@ class LiveSDKApp(App):
         *,
         label: str | None = None,
         session_id: str | None = None,
+        permission_controller: LivePermissionController | None = None,
     ) -> None:
         super().__init__()
         self._attached = attached
         self._prompt = prompt
         self._label = label
         self._session_id = session_id
+        self._permission_controller = permission_controller
 
     def on_mount(self) -> None:
         self.push_screen(
@@ -59,6 +62,7 @@ class LiveSDKApp(App):
                 self._prompt,
                 label=self._label,
                 session_id=self._session_id,
+                permission_controller=self._permission_controller,
             )
         )
 
@@ -87,11 +91,18 @@ def run_live_sdk(
     *,
     label: str | None = None,
     session_id: str | None = None,
+    permission_controller: LivePermissionController | None = None,
 ) -> int:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print("The TUI requires a terminal.", file=sys.stderr)
         return 2
-    app = LiveSDKApp(attached, prompt, label=label, session_id=session_id)
+    app = LiveSDKApp(
+        attached,
+        prompt,
+        label=label,
+        session_id=session_id,
+        permission_controller=permission_controller,
+    )
     app.run()
     return 0
 

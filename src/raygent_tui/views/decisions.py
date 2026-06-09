@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -9,22 +8,11 @@ from textual.containers import Container, ScrollableContainer
 from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Footer, Header, Static
 
-from raygent_tui.adapters.permissions import OperatorPermissionDecisionFlow
-
-
-@dataclass(frozen=True)
-class _AllowDecision:
-    behavior: str = "allow"
-    message: str = "operator allowed"
-    decision_reason: str = "operator"
-    updated_input: object = None
-
-
-@dataclass(frozen=True)
-class _DenyDecision:
-    behavior: str = "deny"
-    message: str = "operator denied"
-    decision_reason: str = "operator"
+from raygent_tui.adapters.permissions import (
+    OperatorAllowDecision,
+    OperatorDenyDecision,
+    OperatorPermissionDecisionFlow,
+)
 
 
 class DecisionScreen(Screen):
@@ -87,7 +75,7 @@ class DecisionScreen(Screen):
 
             def _resolve(decision: object | None) -> None:
                 if not decision_future.done():
-                    decision_future.set_result(decision or _DenyDecision())
+                    decision_future.set_result(decision or OperatorDenyDecision())
 
             await self.app.push_screen(
                 PermissionDecisionDialog(summary),
@@ -147,10 +135,10 @@ class PermissionDecisionDialog(ModalScreen[object]):
         )
 
     def action_allow(self) -> None:
-        self.dismiss(_AllowDecision())
+        self.dismiss(OperatorAllowDecision())
 
     def action_deny(self) -> None:
-        self.dismiss(_DenyDecision())
+        self.dismiss(OperatorDenyDecision())
 
     def _prompt_text(self) -> str:
         tool_name = getattr(self._summary, "tool_name", None) or "unknown"

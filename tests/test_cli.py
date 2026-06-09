@@ -158,12 +158,110 @@ class CliTests(unittest.TestCase):
         self.assertEqual(config.cwd, "/work")
         self.assertEqual(config.session_id, "session-1")
         self.assertEqual(config.context, "project")
+        self.assertEqual(config.tools, "none")
+        self.assertFalse(config.enable_bash)
+        self.assertEqual(config.permission_mode, "default")
         run_live_sdk.assert_called_once_with(
             attached,
             "hello",
             label="Raygent SDK: demo-model",
             session_id="session-1",
+            permission_controller=None,
         )
+
+    def test_live_sdk_hands_tool_profile_to_tui_with_permission_controller(self) -> None:
+        attached = object()
+        with (
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch(
+                "raygent_tui.cli.create_live_sdk_session",
+                return_value=attached,
+            ) as create_session,
+            patch("raygent_tui.cli.run_live_sdk", return_value=0) as run_live_sdk,
+        ):
+            code = main(
+                [
+                    "live-sdk",
+                    "--provider",
+                    "provider_module:build_provider",
+                    "--model",
+                    "demo-model",
+                    "--prompt",
+                    "hello",
+                    "--cwd",
+                    "/work",
+                    "--tools",
+                    "project",
+                    "--enable-bash",
+                    "--permission-mode",
+                    "acceptEdits",
+                ]
+            )
+
+        self.assertEqual(code, 0)
+        config = create_session.call_args.args[0]
+        self.assertEqual(config.tools, "project")
+        self.assertTrue(config.enable_bash)
+        self.assertEqual(config.permission_mode, "acceptEdits")
+        permission_responder = create_session.call_args.kwargs["permission_responder"]
+        self.assertTrue(callable(permission_responder))
+        permission_controller = run_live_sdk.call_args.kwargs["permission_controller"]
+        self.assertIsNotNone(permission_controller)
+
+    def test_live_sdk_rejects_bash_without_project_tools(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch("raygent_tui.cli.create_live_sdk_session") as create_session,
+        ):
+            code = main(
+                [
+                    "live-sdk",
+                    "--provider",
+                    "provider_module:build_provider",
+                    "--model",
+                    "demo-model",
+                    "--prompt",
+                    "hello",
+                    "--cwd",
+                    "/work",
+                    "--tools",
+                    "file",
+                    "--enable-bash",
+                ]
+            )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertIn("--enable-bash requires --tools project", error_stream.getvalue())
+        create_session.assert_not_called()
+
+    def test_live_sdk_does_not_expose_bypass_permissions_mode(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with redirect_stdout(stream), redirect_stderr(error_stream):
+            with self.assertRaises(SystemExit):
+                main(
+                    [
+                        "live-sdk",
+                        "--provider",
+                        "provider_module:build_provider",
+                        "--model",
+                        "demo-model",
+                        "--prompt",
+                        "hello",
+                        "--cwd",
+                        "/work",
+                        "--permission-mode",
+                        "bypassPermissions",
+                    ]
+                )
+        self.assertIn("invalid choice", error_stream.getvalue())
 
     def test_command_receipt(self) -> None:
         output = self.run_cli("command", "checkpoint.create", "--target-id", "obj-001")

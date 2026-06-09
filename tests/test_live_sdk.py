@@ -6,20 +6,24 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from textual.widgets import DataTable
 
+from raygent_tui.adapters.permissions import OperatorPermissionDecisionFlow
 from raygent_tui.adapters.sdk import SDKSessionAdapter
 from raygent_tui.live_sdk import (
+    LivePermissionController,
     LiveSDKLaunchConfig,
     ProviderLoadError,
     create_live_sdk_session,
     load_provider,
 )
 from raygent_tui.tui import LiveSDKApp
+from raygent_tui.views.decisions import PermissionDecisionDialog
 from raygent_tui.views.live_sdk import LiveSDKScreen
 
 
@@ -48,9 +52,16 @@ class _FakeAttachedSession:
     output_dir = "/tmp/raygent-output"
     transcript_path = "/tmp/raygent-transcript.jsonl"
 
-    def __init__(self, events: list[object], *, delay: float = 0.0) -> None:
+    def __init__(
+        self,
+        events: list[object],
+        *,
+        delay: float = 0.0,
+        permission_flow: object | None = None,
+    ) -> None:
         self._events = events
         self._delay = delay
+        self.permission_flow = permission_flow
         self.is_closed = False
         self.abort_called = False
         self.close_kwargs: dict[str, object] | None = None
@@ -109,6 +120,51 @@ def _events() -> list[object]:
             "created_at": 3.0,
         },
     ]
+
+
+@dataclass(frozen=True)
+class _PermissionTool:
+    name: str = "Write"
+
+
+@dataclass(frozen=True)
+class _PermissionInput:
+    path: str = "README.md"
+    content: str = "updated"
+
+    def model_dump(self):
+        return {"path": self.path, "content": self.content}
+
+
+@dataclass(frozen=True)
+class _PermissionContext:
+    mode: str = "default"
+
+
+@dataclass(frozen=True)
+class _ToolUseContext:
+    session_id: str = "live-sdk-test"
+    agent_id: str | None = "agent-main"
+    cwd: str = "/repo"
+
+
+@dataclass(frozen=True)
+class _AskDecision:
+    behavior: str = "ask"
+    message: str = "Permission required."
+    decision_reason: str = "test reason"
+    suggestions: tuple[object, ...] = ()
+
+
+@dataclass(frozen=True)
+class _PermissionRequest:
+    tool: object = _PermissionTool()
+    input: object = _PermissionInput()
+    tool_use_context: object = _ToolUseContext()
+    permission_context: object = _PermissionContext()
+    decision: object = _AskDecision()
+    description: str = "Write README.md"
+    tool_use_id: str = "tu-write"
 
 
 class LiveSDKTests(unittest.TestCase):
@@ -198,6 +254,71 @@ class LiveSDKTests(unittest.TestCase):
         self.assertEqual(kwargs["tools"], "none")
         self.assertEqual(kwargs["context"], "project")
 
+    def test_create_live_sdk_session_forwards_tool_profile_and_permissions(self) -> None:
+        sentinel = object()
+        profile_options = object()
+        permission_context = object()
+        permission_responder = object()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            module_path = Path(tmp_dir) / "provider_module.py"
+            module_path.write_text(
+                textwrap.dedent(
+                    """
+                    class Provider:
+                        async def complete(self, request): ...
+                        def stream(self, request): ...
+                        async def count_tokens(self, request): ...
+                        def resolve_model(self, requested, context): ...
+                        def model_info(self, model): ...
+                        def classify_error(self, error): ...
+
+                    provider = Provider()
+                    """
+                ),
+                encoding="utf-8",
+            )
+            sys.path.insert(0, tmp_dir)
+            try:
+                importlib.invalidate_caches()
+                with (
+                    patch(
+                        "raygent_tui.live_sdk.create_raygent_sdk_session",
+                        return_value=sentinel,
+                    ) as create_session,
+                    patch(
+                        "raygent_tui.live_sdk._tool_profile_options",
+                        return_value=profile_options,
+                    ) as tool_profile_options,
+                    patch(
+                        "raygent_tui.live_sdk._permission_context",
+                        return_value=permission_context,
+                    ) as permission_context_factory,
+                ):
+                    attached = create_live_sdk_session(
+                        LiveSDKLaunchConfig(
+                            provider="provider_module:provider",
+                            model="demo-model",
+                            prompt="hello",
+                            cwd="/work",
+                            tools="project",
+                            enable_bash=True,
+                            permission_mode="acceptEdits",
+                        ),
+                        permission_responder=permission_responder,
+                    )
+            finally:
+                sys.path.remove(tmp_dir)
+                sys.modules.pop("provider_module", None)
+
+        self.assertIs(attached, sentinel)
+        tool_profile_options.assert_called_once_with(enable_bash=True)
+        permission_context_factory.assert_called_once_with(mode="acceptEdits")
+        _, kwargs = create_session.call_args
+        self.assertEqual(kwargs["tools"], "project")
+        self.assertIs(kwargs["tool_profile_options"], profile_options)
+        self.assertIs(kwargs["permission_context"], permission_context)
+        self.assertIs(kwargs["permission_responder"], permission_responder)
+
     def test_live_sdk_app_runs_prompt_and_renders_timeline(self) -> None:
         attached = _FakeAttachedSession(_events())
 
@@ -240,6 +361,41 @@ class LiveSDKTests(unittest.TestCase):
         asyncio.run(_run())
 
         self.assertTrue(attached.abort_called)
+
+    def test_live_sdk_screen_routes_permission_ask_to_modal(self) -> None:
+        controller = LivePermissionController()
+        flow = OperatorPermissionDecisionFlow(
+            controller.respond,
+            session_id="live-sdk-test",
+            label="SDK Live Test",
+        )
+        attached = _FakeAttachedSession(
+            _events(),
+            delay=0.2,
+            permission_flow=flow,
+        )
+
+        async def _run() -> None:
+            app = LiveSDKApp(
+                attached,
+                "Say hello",
+                label="SDK Live Test",
+                session_id="live-sdk-test",
+                permission_controller=controller,
+            )
+            async with app.run_test(size=(120, 30)) as pilot:
+                ask_task = asyncio.create_task(flow.ask(_PermissionRequest()))
+                await pilot.pause()
+                self.assertIsInstance(app.screen, PermissionDecisionDialog)
+                await pilot.press("a")
+                decision = await asyncio.wait_for(ask_task, timeout=1.0)
+                await pilot.pause()
+                self.assertEqual(getattr(decision, "behavior", None), "allow")
+                self.assertIsInstance(app.screen, LiveSDKScreen)
+                session = flow.get_session("live-sdk-test")
+                self.assertEqual(session.decisions[0].state, "allowed")
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":

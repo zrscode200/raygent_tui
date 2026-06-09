@@ -3,7 +3,11 @@ from __future__ import annotations
 from .base import RaygentRuntimeAdapter
 from .discovery import DiscoveredSession, SessionDiscovery, discover_transcript_sessions
 from .live import LiveEventAdapter
-from .permissions import OperatorPermissionDecisionFlow
+from .permissions import (
+    OperatorAllowDecision,
+    OperatorDenyDecision,
+    OperatorPermissionDecisionFlow,
+)
 from .replay import ReplayAdapter
 from .sdk import (
     RaygentSDKUnavailableError,
@@ -15,6 +19,8 @@ from .sdk import (
 __all__ = [
     "DiscoveredSession",
     "LiveEventAdapter",
+    "OperatorAllowDecision",
+    "OperatorDenyDecision",
     "OperatorPermissionDecisionFlow",
     "RaygentSDKUnavailableError",
     "RaygentRuntimeAdapter",

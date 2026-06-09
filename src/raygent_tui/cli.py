@@ -10,6 +10,7 @@ from .adapters.replay import ReplayAdapter
 from .adapters.sdk import RaygentSDKUnavailableError
 from .demo import DemoRuntimeClient
 from .live_sdk import (
+    LivePermissionController,
     LiveSDKLaunchConfig,
     ProviderLoadError,
     create_live_sdk_session,
@@ -95,7 +96,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--context",
         choices=("none", "environment", "project"),
         default="none",
-        help="Raygent SDK context profile; tools are disabled in this V0",
+        help="Raygent SDK context profile",
+    )
+    live_sdk.add_argument(
+        "--tools",
+        choices=("none", "file", "project"),
+        default="none",
+        help="Raygent SDK-owned tool profile",
+    )
+    live_sdk.add_argument(
+        "--enable-bash",
+        action="store_true",
+        help="enable Raygent's restricted Bash tool; requires --tools project",
+    )
+    live_sdk.add_argument(
+        "--permission-mode",
+        choices=("default", "acceptEdits", "dontAsk", "plan"),
+        default="default",
+        help="Raygent permission mode for live SDK tools; bypassPermissions is not exposed",
     )
 
     decisions = subparsers.add_parser("decisions", help="open an operator decision demo")
@@ -170,6 +188,12 @@ def main(argv: list[str] | None = None) -> int:
         if not _terminal_available():
             print("The TUI requires a terminal.", file=sys.stderr)
             return 2
+        if args.enable_bash and args.tools != "project":
+            print("--enable-bash requires --tools project", file=sys.stderr)
+            return 2
+        permission_controller = (
+            LivePermissionController() if args.tools != "none" else None
+        )
         try:
             attached = create_live_sdk_session(
                 LiveSDKLaunchConfig(
@@ -179,7 +203,15 @@ def main(argv: list[str] | None = None) -> int:
                     cwd=args.cwd,
                     session_id=args.session_id,
                     context=args.context,
-                )
+                    tools=args.tools,
+                    enable_bash=args.enable_bash,
+                    permission_mode=args.permission_mode,
+                ),
+                permission_responder=(
+                    permission_controller.respond
+                    if permission_controller is not None
+                    else None
+                ),
             )
         except ProviderLoadError as exc:
             print(f"could not load provider: {exc}", file=sys.stderr)
@@ -192,6 +224,7 @@ def main(argv: list[str] | None = None) -> int:
             args.prompt,
             label=f"Raygent SDK: {args.model}",
             session_id=args.session_id,
+            permission_controller=permission_controller,
         )
 
     if command == "decisions":
