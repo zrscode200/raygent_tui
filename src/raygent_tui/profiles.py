@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 
-ProviderProfileId = Literal["custom", "deepseek"]
+ProviderProfileId = Literal["custom", "deepseek", "openai", "anthropic"]
 RuntimeContextProfile = Literal["none", "environment", "project"]
 RuntimeToolProfile = Literal["none", "file", "project"]
 RuntimePermissionMode = Literal["default", "acceptEdits", "dontAsk", "plan"]
@@ -16,6 +16,7 @@ class ProviderProfile:
     id: ProviderProfileId
     label: str
     default_model: str | None = None
+    default_provider: str | None = None
     credential_hint: str | None = None
     provider_sdk_policy: str = "operator-owned"
 
@@ -30,8 +31,25 @@ PROVIDER_PROFILES: dict[ProviderProfileId, ProviderProfile] = {
         id="deepseek",
         label="DeepSeek",
         default_model="deepseek-v4-flash",
+        default_provider="raygent_tui.providers.deepseek:build_provider",
         credential_hint="DEEPSEEK_API_KEY",
-        provider_sdk_policy="operator-owned import path, SDK, credentials, and network",
+        provider_sdk_policy="optional RTUI factory; lazy Anthropic-compatible SDK client",
+    ),
+    "openai": ProviderProfile(
+        id="openai",
+        label="OpenAI",
+        default_model="gpt-5.5",
+        default_provider="raygent_tui.providers.openai:build_provider",
+        credential_hint="OPENAI_API_KEY",
+        provider_sdk_policy="optional RTUI factory; lazy OpenAI SDK client",
+    ),
+    "anthropic": ProviderProfile(
+        id="anthropic",
+        label="Anthropic",
+        default_model="claude-sonnet-4-6",
+        default_provider="raygent_tui.providers.anthropic:build_provider",
+        credential_hint="ANTHROPIC_API_KEY",
+        provider_sdk_policy="optional RTUI factory; lazy Anthropic SDK client",
     ),
 }
 
@@ -118,6 +136,18 @@ def resolve_model_for_profile(
     if default_model is None:
         raise ValueError("--model is required for custom provider profiles")
     return default_model
+
+
+def resolve_provider_for_profile(
+    provider_profile: ProviderProfileId,
+    provider: str | None,
+) -> str:
+    if provider:
+        return provider
+    default_provider = PROVIDER_PROFILES[provider_profile].default_provider
+    if default_provider is None:
+        raise ValueError("--provider is required for custom provider profiles")
+    return default_provider
 
 
 def provider_profile_choices() -> tuple[str, ...]:

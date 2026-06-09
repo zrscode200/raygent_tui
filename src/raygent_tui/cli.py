@@ -15,7 +15,11 @@ from .live_sdk import (
     ProviderLoadError,
     create_live_sdk_session,
 )
-from .profiles import provider_profile_choices, resolve_model_for_profile
+from .profiles import (
+    provider_profile_choices,
+    resolve_model_for_profile,
+    resolve_provider_for_profile,
+)
 from .render import render_session_list, render_session_review, render_snapshot
 from .runtime import RuntimeCommand
 from .tui import run_decisions, run_live, run_live_sdk, run_tui
@@ -86,8 +90,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     live_sdk.add_argument(
         "--provider",
-        required=True,
-        help="module:factory/object returning a Raygent ModelProvider",
+        help=(
+            "module:factory/object returning a Raygent ModelProvider; optional "
+            "when --provider-profile has a default factory"
+        ),
     )
     live_sdk.add_argument("--model", help="Raygent model name")
     live_sdk.add_argument(
@@ -203,6 +209,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         try:
             model = resolve_model_for_profile(args.provider_profile, args.model)
+            provider = resolve_provider_for_profile(
+                args.provider_profile,
+                args.provider,
+            )
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
@@ -212,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             attached = create_live_sdk_session(
                 LiveSDKLaunchConfig(
-                    provider=args.provider,
+                    provider=provider,
                     model=model,
                     prompt=args.prompt,
                     cwd=args.cwd,

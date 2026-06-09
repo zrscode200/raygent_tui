@@ -21,6 +21,7 @@ from raygent_tui.live_sdk import (
     ProviderLoadError,
     create_live_sdk_session,
     load_provider,
+    runtime_profile_from_launch,
 )
 from raygent_tui.tui import LiveSDKApp
 from raygent_tui.views.decisions import PermissionDecisionDialog
@@ -274,6 +275,54 @@ class LiveSDKTests(unittest.TestCase):
         with self.assertRaisesRegex(ProviderLoadError, "module:attribute"):
             load_provider("provider_module")
 
+    def test_provider_loader_rejects_factory_that_requires_arguments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            module_path = Path(tmp_dir) / "provider_module.py"
+            module_path.write_text(
+                textwrap.dedent(
+                    """
+                    def build_provider(required):
+                        return required
+                    """
+                ),
+                encoding="utf-8",
+            )
+            sys.path.insert(0, tmp_dir)
+            try:
+                importlib.invalidate_caches()
+                with self.assertRaisesRegex(
+                    ProviderLoadError,
+                    "must be callable with no arguments",
+                ):
+                    load_provider("provider_module:build_provider")
+            finally:
+                sys.path.remove(tmp_dir)
+                sys.modules.pop("provider_module", None)
+
+    def test_provider_loader_wraps_factory_setup_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            module_path = Path(tmp_dir) / "provider_module.py"
+            module_path.write_text(
+                textwrap.dedent(
+                    """
+                    def build_provider():
+                        raise RuntimeError("missing API key")
+                    """
+                ),
+                encoding="utf-8",
+            )
+            sys.path.insert(0, tmp_dir)
+            try:
+                importlib.invalidate_caches()
+                with self.assertRaisesRegex(
+                    ProviderLoadError,
+                    "Provider factory 'provider_module:build_provider' failed: missing API key",
+                ):
+                    load_provider("provider_module:build_provider")
+            finally:
+                sys.path.remove(tmp_dir)
+                sys.modules.pop("provider_module", None)
+
     def test_example_fake_provider_satisfies_provider_contract(self) -> None:
         provider = load_provider("examples.live_sdk_fake_provider:build_provider")
 
@@ -385,6 +434,23 @@ class LiveSDKTests(unittest.TestCase):
         self.assertEqual(kwargs["runtime_metadata"]["provider_profile"], "DeepSeek")
         self.assertEqual(kwargs["runtime_metadata"]["provider_profile_id"], "deepseek")
         self.assertEqual(kwargs["runtime_metadata"]["credential_hint"], "DEEPSEEK_API_KEY")
+
+    def test_runtime_profile_uses_provider_profile_default_provider(self) -> None:
+        runtime_profile = runtime_profile_from_launch(
+            LiveSDKLaunchConfig(
+                provider=None,
+                model=None,
+                prompt="hello",
+                cwd="/work",
+                provider_profile="deepseek",
+            )
+        )
+
+        self.assertEqual(
+            runtime_profile.provider_import,
+            "raygent_tui.providers.deepseek:build_provider",
+        )
+        self.assertEqual(runtime_profile.model, "deepseek-v4-flash")
 
     def test_create_live_sdk_session_forwards_tool_profile_and_permissions(self) -> None:
         sentinel = object()

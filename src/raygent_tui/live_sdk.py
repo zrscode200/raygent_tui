@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib import import_module
-from inspect import isclass
+from inspect import isclass, signature
 from pathlib import Path
 from typing import Literal
 
@@ -14,6 +14,7 @@ from raygent_tui.profiles import (
     ProviderProfileId,
     RaygentRuntimeProfile,
     resolve_model_for_profile,
+    resolve_provider_for_profile,
 )
 
 LiveSDKContextProfile = Literal["none", "environment", "project"]
@@ -28,7 +29,7 @@ class ProviderLoadError(ValueError):
 
 @dataclass(frozen=True)
 class LiveSDKLaunchConfig:
-    provider: str
+    provider: str | None
     model: str | None
     prompt: str
     cwd: str | Path = "."
@@ -128,8 +129,8 @@ def create_live_sdk_session(
     *,
     permission_responder: LiveSDKPermissionResponder | None = None,
 ) -> SDKAttachedSession:
-    provider = load_provider(config.provider)
     runtime_profile = runtime_profile_from_launch(config)
+    provider = load_provider(runtime_profile.provider_import)
     factory_kwargs: dict[str, object] = {
         "provider": provider,
         "model": runtime_profile.model,
@@ -158,8 +159,9 @@ def create_live_sdk_session(
 
 def runtime_profile_from_launch(config: LiveSDKLaunchConfig) -> RaygentRuntimeProfile:
     model = resolve_model_for_profile(config.provider_profile, config.model)
+    provider = resolve_provider_for_profile(config.provider_profile, config.provider)
     return RaygentRuntimeProfile(
-        provider_import=config.provider,
+        provider_import=provider,
         provider_profile=config.provider_profile,
         model=model,
         prompt=config.prompt,
@@ -197,12 +199,24 @@ def _load_import_target(spec: str) -> object:
 
 
 def _call_factory(factory: object, spec: str) -> object:
-    try:
-        return factory()  # type: ignore[misc]
-    except TypeError as exc:
+    if not _factory_accepts_no_arguments(factory):
         raise ProviderLoadError(
             f"Provider factory {spec!r} must be callable with no arguments."
-        ) from exc
+        )
+    try:
+        return factory()  # type: ignore[misc]
+    except Exception as exc:
+        raise ProviderLoadError(f"Provider factory {spec!r} failed: {exc}") from exc
+
+
+def _factory_accepts_no_arguments(factory: object) -> bool:
+    try:
+        signature(factory).bind()
+    except TypeError:
+        return False
+    except ValueError:
+        return True
+    return True
 
 
 def _looks_like_model_provider(value: object) -> bool:

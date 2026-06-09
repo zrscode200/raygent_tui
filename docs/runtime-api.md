@@ -243,22 +243,42 @@ raygent-tui live-sdk \
 ```
 
 The provider import must resolve to a Raygent `ModelProvider` instance or a
-zero-argument factory/class returning one. Raygent TUI does not create provider
-SDK clients, read credentials, discover endpoints, or own account policy.
-The working directory is required so project-context runs do not silently attach
-to whatever process cwd happened to launch the TUI.
+zero-argument factory/class returning one. Provider profiles can supply a
+default optional factory path; `--provider` remains the explicit override for
+operator-owned providers. Raygent TUI does not install provider SDK packages,
+discover endpoints, own account policy, bypass permission policy, or execute
+tools itself. Built-in optional factories lazily create SDK clients only when
+selected and only from explicit environment credentials. The working directory
+is required so project-context runs do not silently attach to whatever process
+cwd happened to launch the TUI.
 
-Provider profiles are TUI-side operator metadata:
+Provider profiles are TUI-side operator wiring metadata:
 
 - `--provider-profile custom` is the default and requires an explicit
-  `--model`.
-- `--provider-profile deepseek` supplies the default `deepseek-v4-flash` model
-  and renders DeepSeek-specific metadata in the inspector.
-- The DeepSeek profile does not install a DeepSeek SDK, read
-  `DEEPSEEK_API_KEY`, create a provider client, or make network calls. The
-  operator-owned provider import still controls all of that behavior.
+  `--model` and `--provider`.
+- `--provider-profile deepseek` supplies model `deepseek-v4-flash` and provider
+  `raygent_tui.providers.deepseek:build_provider`.
+- `--provider-profile openai` supplies model `gpt-5.5` and provider
+  `raygent_tui.providers.openai:build_provider`.
+- `--provider-profile anthropic` supplies model `claude-sonnet-4-6` and
+  provider `raygent_tui.providers.anthropic:build_provider`.
 
-Example DeepSeek-shaped launch:
+The optional factories use `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, or
+`ANTHROPIC_API_KEY` respectively. DeepSeek uses the Anthropic-compatible base
+URL `https://api.deepseek.com/anthropic` through the `anthropic` SDK package;
+OpenAI uses the `openai` SDK package; Anthropic uses the `anthropic` SDK
+package. Those SDK packages are intentionally outside the core install.
+
+Example profile-default launch:
+
+```sh
+raygent-tui live-sdk \
+  --provider-profile deepseek \
+  --prompt "Inspect this project" \
+  --cwd .
+```
+
+Example explicit override:
 
 ```sh
 raygent-tui live-sdk \
@@ -288,7 +308,7 @@ uv sync --group sdk-smoke --python .venv/bin/python
 
 `raygent_harness` is still optional for replay/demo workflows and required only
 when creating a real SDK session or running the optional SDK smoke tests. The
-TUI does not vendor Raygent, add real provider SDKs, or own credential
+TUI does not vendor Raygent, make provider SDKs core dependencies, or own credential
 configuration.
 
 V0 keeps the runtime boundary conservative:

@@ -268,6 +268,32 @@ class CliTests(unittest.TestCase):
         self.assertIn("--model is required", error_stream.getvalue())
         create_session.assert_not_called()
 
+    def test_live_sdk_requires_provider_for_custom_provider_profile(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch("raygent_tui.cli.create_live_sdk_session") as create_session,
+        ):
+            code = main(
+                [
+                    "live-sdk",
+                    "--model",
+                    "demo-model",
+                    "--prompt",
+                    "hello",
+                    "--cwd",
+                    "/work",
+                ]
+            )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertIn("--provider is required", error_stream.getvalue())
+        create_session.assert_not_called()
+
     def test_live_sdk_deepseek_profile_supplies_default_model(self) -> None:
         attached = object()
         with (
@@ -303,6 +329,56 @@ class CliTests(unittest.TestCase):
             run_live_sdk.call_args.kwargs["label"],
             "Raygent SDK: deepseek-v4-flash",
         )
+
+    def test_live_sdk_provider_profiles_supply_default_provider(self) -> None:
+        cases = (
+            (
+                "deepseek",
+                "raygent_tui.providers.deepseek:build_provider",
+                "deepseek-v4-flash",
+            ),
+            (
+                "openai",
+                "raygent_tui.providers.openai:build_provider",
+                "gpt-5.5",
+            ),
+            (
+                "anthropic",
+                "raygent_tui.providers.anthropic:build_provider",
+                "claude-sonnet-4-6",
+            ),
+        )
+        for profile, provider, model in cases:
+            with self.subTest(profile=profile):
+                attached = object()
+                with (
+                    redirect_stdout(io.StringIO()),
+                    redirect_stderr(io.StringIO()),
+                    patch("raygent_tui.cli._terminal_available", return_value=True),
+                    patch(
+                        "raygent_tui.cli.create_live_sdk_session",
+                        return_value=attached,
+                    ) as create_session,
+                    patch("raygent_tui.cli.run_live_sdk", return_value=0) as run_live_sdk,
+                ):
+                    code = main(
+                        [
+                            "live-sdk",
+                            "--provider-profile",
+                            profile,
+                            "--prompt",
+                            "hello",
+                            "--cwd",
+                            "/work",
+                        ]
+                    )
+
+                self.assertEqual(code, 0)
+                config = create_session.call_args.args[0]
+                self.assertEqual(config.provider, provider)
+                self.assertEqual(config.provider_profile, profile)
+                self.assertEqual(config.model, model)
+                run_live_sdk.assert_called_once()
 
     def test_live_sdk_does_not_expose_bypass_permissions_mode(self) -> None:
         stream = io.StringIO()

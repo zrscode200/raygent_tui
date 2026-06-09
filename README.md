@@ -26,6 +26,7 @@ boundary intentionally small:
 - a basic CLI and Textual-backed TUI entrypoint for the interactive surface;
 - a RaygentFactory-first runtime builder with `create_raygent(...)` fallback;
 - TUI-side runtime/provider profile metadata for operator display;
+- optional lazy provider factories for DeepSeek, OpenAI, and Anthropic;
 - runtime API and design notes for the real Raygent adapter.
 
 When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
@@ -39,7 +40,7 @@ review, live mission-control demo, and a conservative real SDK live console:
 .venv/bin/python -m raygent_tui tui path/to/.raygent/transcripts
 .venv/bin/python -m raygent_tui live
 .venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .
-.venv/bin/python -m raygent_tui live-sdk --provider my_deepseek:build_provider --provider-profile deepseek --prompt "Inspect this project" --cwd .
+.venv/bin/python -m raygent_tui live-sdk --provider-profile deepseek --prompt "Inspect this project" --cwd .
 ```
 
 The TUI shows a session list (workspace home) with keyboard navigation.
@@ -50,9 +51,10 @@ Escape returns to the home screen from review.
 streaming conversation, tool progress, task notifications, terminal
 results, and permission denials — all from Raygent-shaped event data.
 
-`raygent-tui live-sdk` opens a real Raygent SDK live console. The command
-requires an operator-supplied `module:factory` provider import path and starts
-one SDK session with an explicit initial prompt and working directory. Session
+`raygent-tui live-sdk` opens a real Raygent SDK live console. The command starts
+one SDK session with an explicit initial prompt and working directory. Provider
+profiles can supply a default optional factory path, or the operator can pass
+an explicit `module:factory` provider import path with `--provider`. Session
 creation prefers Raygent's `RaygentFactory.create_session(...)` grouped config
 surface and keeps a fallback for older `create_raygent(...)` SDK checkouts.
 After a turn finishes, the operator can submit follow-up prompts from the
@@ -65,17 +67,27 @@ persistence, memory/coordinator presence, observability, and task/decision
 counts without showing raw payloads by default. It defaults to `--tools none`;
 `--tools file` and `--tools project` forward Raygent SDK-owned tool profiles
 and route Raygent permission asks into modal operator dialogs. Bash remains off
-unless `--tools project --enable-bash` is passed. The TUI does not create
-provider clients, read credentials, install provider dependencies, bypass
-permissions, or execute tools itself.
+unless `--tools project --enable-bash` is passed. The TUI does not install
+provider dependencies, bypass permissions, or execute tools itself. Optional
+built-in provider factories lazily create SDK clients only when selected and
+only from explicit environment credentials.
 
 Provider imports must resolve to a Raygent `ModelProvider` instance, class, or
 zero-argument factory. `--provider-profile custom` requires an explicit
-`--model`. `--provider-profile deepseek` supplies the default
-`deepseek-v4-flash` model and only changes TUI-side metadata; the operator
-still owns the DeepSeek provider import, SDK package, credentials such as
-`DEEPSEEK_API_KEY`, and any network behavior. For a no-network local smoke run,
-install the optional local SDK group and use the copyable fake provider:
+`--model` and `--provider`. `--provider-profile deepseek`, `openai`, and
+`anthropic` supply default model and provider-factory imports:
+
+| Profile | Default provider | Credential | SDK package |
+| --- | --- | --- | --- |
+| `deepseek` | `raygent_tui.providers.deepseek:build_provider` | `DEEPSEEK_API_KEY` | `anthropic` |
+| `openai` | `raygent_tui.providers.openai:build_provider` | `OPENAI_API_KEY` | `openai` |
+| `anthropic` | `raygent_tui.providers.anthropic:build_provider` | `ANTHROPIC_API_KEY` | `anthropic` |
+
+The DeepSeek factory uses DeepSeek's Anthropic-compatible endpoint and default
+model `deepseek-v4-flash`. OpenAI defaults to `gpt-5.5`; Anthropic defaults to
+`claude-sonnet-4-6`. Pass `--provider` to override any profile's default
+factory with your own provider object/factory. For a no-network local smoke
+run, install the optional local SDK group and use the copyable fake provider:
 
 ```sh
 uv sync --group sdk-smoke --python .venv/bin/python
@@ -89,9 +101,9 @@ uv sync --group sdk-smoke --python .venv/bin/python
 ```
 
 `raygent_harness` remains an optional local SDK dependency for real attach and
-smoke tests. Raygent TUI does not vendor Raygent and does not add real provider
-SDKs; operators provide those in their own environment when moving beyond the
-fake provider.
+smoke tests. Raygent TUI does not vendor Raygent and does not make provider
+SDKs part of the core install; operators install `openai` and/or `anthropic` in
+their own environment when moving beyond the fake provider.
 
 `raygent-tui decisions` opens an operator decision demo where permission
 asks surface as interactive dialogs. Press `a` to allow, `d` to deny.

@@ -6,6 +6,7 @@ from raygent_tui.profiles import (
     RaygentRuntimeProfile,
     provider_profile_choices,
     resolve_model_for_profile,
+    resolve_provider_for_profile,
 )
 
 
@@ -23,6 +24,37 @@ class RuntimeProfileTests(unittest.TestCase):
             resolve_model_for_profile("deepseek", "deepseek-chat"),
             "deepseek-chat",
         )
+
+    def test_openai_and_anthropic_profiles_supply_default_models(self) -> None:
+        self.assertEqual(resolve_model_for_profile("openai", None), "gpt-5.5")
+        self.assertEqual(
+            resolve_model_for_profile("anthropic", None),
+            "claude-sonnet-4-6",
+        )
+
+    def test_provider_profiles_supply_default_providers(self) -> None:
+        self.assertEqual(
+            resolve_provider_for_profile("deepseek", None),
+            "raygent_tui.providers.deepseek:build_provider",
+        )
+        self.assertEqual(
+            resolve_provider_for_profile("openai", None),
+            "raygent_tui.providers.openai:build_provider",
+        )
+        self.assertEqual(
+            resolve_provider_for_profile("anthropic", None),
+            "raygent_tui.providers.anthropic:build_provider",
+        )
+
+    def test_explicit_provider_overrides_profile_default_provider(self) -> None:
+        self.assertEqual(
+            resolve_provider_for_profile("deepseek", "my_provider:build_provider"),
+            "my_provider:build_provider",
+        )
+
+    def test_custom_profile_requires_explicit_provider(self) -> None:
+        with self.assertRaisesRegex(ValueError, "--provider is required"):
+            resolve_provider_for_profile("custom", None)
 
     def test_runtime_profile_metadata_describes_operator_wiring(self) -> None:
         profile = RaygentRuntimeProfile(
@@ -54,7 +86,10 @@ class RuntimeProfileTests(unittest.TestCase):
         )
 
     def test_provider_profile_choices_are_stable(self) -> None:
-        self.assertEqual(provider_profile_choices(), ("custom", "deepseek"))
+        self.assertEqual(
+            provider_profile_choices(),
+            ("custom", "deepseek", "openai", "anthropic"),
+        )
 
 
 if __name__ == "__main__":
