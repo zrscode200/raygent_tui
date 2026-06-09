@@ -55,6 +55,7 @@ class LiveSDKScreen(Screen):
         yield Container(
             Static("Starting Raygent SDK session...", id="sdk-live-status"),
             Static(id="sdk-live-meta"),
+            Static(id="sdk-live-inspector"),
             ScrollableContainer(
                 DataTable(id="sdk-live-timeline"),
             ),
@@ -72,6 +73,7 @@ class LiveSDKScreen(Screen):
         table.cursor_type = "row"
         table.add_columns("Time", "Sev", "Kind", "Event")
         self._update_meta(None)
+        self._update_inspector(None)
         self._start_prompt(self._prompt)
         if self._permission_controller is not None:
             self._permission_task = asyncio.create_task(self._pump_permissions())
@@ -282,6 +284,7 @@ class LiveSDKScreen(Screen):
     def _render_session(self, session: OperatorSession, *, state: str) -> None:
         session = self._with_permission_session(session)
         self._update_meta(session)
+        self._update_inspector(session)
         table = self.query_one("#sdk-live-timeline", DataTable)
         table.clear(columns=False)
 
@@ -359,6 +362,23 @@ class LiveSDKScreen(Screen):
             meta_lines.append(f"Closed: {closed}")
         self.query_one("#sdk-live-meta", Static).update("\n".join(meta_lines))
 
+    def _update_inspector(self, session: OperatorSession | None) -> None:
+        task_count = len(session.tasks) if session is not None else 0
+        decision_count = len(session.decisions) if session is not None else 0
+        rows = (
+            ("Session", self._session_id),
+            ("Cwd", _runtime_value(self._attached, "cwd")),
+            ("Output", getattr(self._attached, "output_dir", None)),
+            ("Transcript", getattr(self._attached, "transcript_path", None)),
+            ("Closed", getattr(self._attached, "is_closed", None)),
+            ("Tools", _runtime_value(self._attached, "tool_profile")),
+            ("Context", _runtime_value(self._attached, "context_profile")),
+            ("Tasks", task_count),
+            ("Decisions", decision_count),
+        )
+        rendered = "  |  ".join(f"{label}: {_display(value)}" for label, value in rows)
+        self.query_one("#sdk-live-inspector", Static).update(rendered)
+
     def _update_status(self, message: str) -> None:
         self.query_one("#sdk-live-status", Static).update(message)
 
@@ -434,6 +454,12 @@ def _fmt(value: float | None) -> str:
 
 def _display(value: object) -> str:
     return str(value) if value not in (None, "") else "-"
+
+
+def _runtime_value(value: object, name: str) -> object | None:
+    with suppress(Exception):
+        return getattr(value, name, None)
+    return None
 
 
 def _shorten(value: str, limit: int) -> str:

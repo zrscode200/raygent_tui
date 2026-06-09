@@ -52,12 +52,14 @@ one SDK session with an explicit initial prompt and working directory. After a
 turn finishes, the operator can submit follow-up prompts from the Textual
 screen; timeline rows accumulate until the screen exits and closes the attached
 SDK session. Abort stops the active turn and leaves the attached SDK session
-clearly closed. It defaults to `--tools none`; `--tools file` and
-`--tools project` forward Raygent SDK-owned tool profiles and route Raygent
-permission asks into modal operator dialogs. Bash remains off unless
-`--tools project --enable-bash` is passed. The TUI does not create provider
-clients, read credentials, install provider dependencies, bypass permissions,
-or execute tools itself.
+clearly closed. A compact inspector shows safe Raygent-owned state such as cwd,
+output/transcript paths, closed state, tool/context profile, and task/decision
+counts without showing raw payloads by default. It defaults to `--tools none`;
+`--tools file` and `--tools project` forward Raygent SDK-owned tool profiles
+and route Raygent permission asks into modal operator dialogs. Bash remains off
+unless `--tools project --enable-bash` is passed. The TUI does not create
+provider clients, read credentials, install provider dependencies, bypass
+permissions, or execute tools itself.
 
 `raygent-tui decisions` opens an operator decision demo where permission
 asks surface as interactive dialogs. Press `a` to allow, `d` to deny.

@@ -124,10 +124,14 @@ class SDKAttachedSession:
         *,
         permission_handler: object | None = None,
         permission_flow: OperatorPermissionDecisionFlow | None = None,
+        tool_profile: str | None = None,
+        context_profile: str | None = None,
     ) -> None:
         self.session = session
         self.permission_handler = permission_handler
         self.permission_flow = permission_flow
+        self._tool_profile = tool_profile
+        self._context_profile = context_profile
 
     @property
     def session_id(self) -> str | None:
@@ -136,6 +140,14 @@ class SDKAttachedSession:
     @property
     def handles(self) -> object | None:
         return getattr(self.session, "handles", None)
+
+    @property
+    def cwd(self) -> str | None:
+        return _display_str(
+            _nested_attr(self.session, "handles", "cwd")
+            or _nested_attr(self.session, "config", "cwd")
+            or getattr(self.session, "cwd", None)
+        )
 
     @property
     def output_dir(self) -> object | None:
@@ -158,6 +170,20 @@ class SDKAttachedSession:
     def is_closed(self) -> bool | None:
         value = getattr(self.session, "is_closed", None)
         return value if isinstance(value, bool) else None
+
+    @property
+    def tool_profile(self) -> str | None:
+        return self._tool_profile or _display_str(
+            _nested_attr(self.session, "config", "tools")
+            or getattr(self.session, "tools", None)
+        )
+
+    @property
+    def context_profile(self) -> str | None:
+        return self._context_profile or _display_str(
+            _nested_attr(self.session, "config", "context")
+            or getattr(self.session, "context", None)
+        )
 
     async def run_prompt(
         self,
@@ -201,6 +227,8 @@ def create_raygent_sdk_session(
     permission_handler: object | None = None,
     permission_session_id: str | None = None,
     permission_label: str | None = None,
+    tool_profile: str | None = None,
+    context_profile: str | None = None,
     **factory_kwargs: object,
 ) -> SDKAttachedSession:
     """Create and wrap a Raygent SDK session through the public factory.
@@ -239,6 +267,8 @@ def create_raygent_sdk_session(
         session,  # type: ignore[arg-type]
         permission_handler=permission_handler,
         permission_flow=permission_flow,
+        tool_profile=tool_profile or _str(factory_kwargs.get("tools")),
+        context_profile=context_profile or _str(factory_kwargs.get("context")),
     )
 
 
@@ -334,3 +364,9 @@ def _nested_attr(value: object, *names: str) -> Any:
 
 def _str(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def _display_str(value: object) -> str | None:
+    if value in (None, ""):
+        return None
+    return str(value)

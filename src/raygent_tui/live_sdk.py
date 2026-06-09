@@ -141,7 +141,11 @@ def create_live_sdk_session(
         )
     if permission_responder is not None and config.tools != "none":
         factory_kwargs["permission_responder"] = permission_responder
-    return create_raygent_sdk_session(**factory_kwargs)
+    return create_raygent_sdk_session(
+        **factory_kwargs,
+        tool_profile=config.tools,
+        context_profile=config.context,
+    )
 
 
 def _load_import_target(spec: str) -> object:

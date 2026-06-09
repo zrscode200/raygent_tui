@@ -257,8 +257,12 @@ V0 keeps the runtime boundary conservative:
 - an aborted turn closes the attached SDK session clearly because Raygent's
   current abort signal is session-scoped.
 - screen exit closes the SDK session through `SDKAttachedSession.close(...)`;
+- the default inspector shows safe handles and counts only: session id, cwd
+  when available, output dir, transcript path, closed state, tool/context
+  profile, task count, and decision count.
 - the TUI still does not create provider clients, read credentials, bypass
-  permission policy, or execute tools directly.
+  permission policy, execute tools directly, or expose raw payloads in the
+  default inspector.
 
 ## Operator Decision Flow V0
 

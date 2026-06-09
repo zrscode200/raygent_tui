@@ -19,6 +19,8 @@ from raygent_tui.adapters.sdk import (
 @dataclass(frozen=True)
 class FakeConfig:
     model: str = "demo-model"
+    cwd: str = "/repo"
+    tools: tuple[str, ...] = ("Read", "Write")
 
 
 class FakeRaygentSession:
@@ -59,6 +61,7 @@ class FakeLifecycleSession(FakeRaygentSession):
     def __init__(self, events: list[object]) -> None:
         super().__init__(events)
         self.handles = SimpleNamespace(
+            cwd="/repo-from-handles",
             output_dir="/tmp/raygent-tasks",
             transcript_path="/tmp/raygent-transcript.jsonl",
         )
@@ -205,6 +208,8 @@ class SDKSessionAdapterTests(unittest.TestCase):
             provider=object(),
             model="demo-model",
             session_id="sdk-session",
+            tools="project",
+            context="environment",
             permission_responder=responder,
             permission_label="Operator permissions",
         )
@@ -215,9 +220,12 @@ class SDKSessionAdapterTests(unittest.TestCase):
         self.assertIs(captured_kwargs["permission_handler"], attached.permission_flow)
         self.assertIs(attached.permission_handler, attached.permission_flow)
         self.assertEqual(attached.session_id, "sdk-session")
+        self.assertEqual(attached.cwd, "/repo-from-handles")
         self.assertEqual(attached.output_dir, "/tmp/raygent-tasks")
         self.assertEqual(attached.transcript_path, "/tmp/raygent-transcript.jsonl")
         self.assertFalse(attached.is_closed)
+        self.assertEqual(attached.tool_profile, "project")
+        self.assertEqual(attached.context_profile, "environment")
 
         adapter = self.run_async(attached.run_prompt("hello"))
         self.assertEqual(session.prompts, ["hello"])

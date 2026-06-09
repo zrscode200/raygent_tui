@@ -59,11 +59,17 @@ class _FakeAttachedSession:
         delay: float = 0.0,
         permission_flow: object | None = None,
         events_by_prompt: dict[str, list[object]] | None = None,
+        cwd: str = "/repo",
+        tool_profile: str = "project",
+        context_profile: str = "project",
     ) -> None:
         self._events = events
         self._delay = delay
         self._events_by_prompt = events_by_prompt or {}
         self.permission_flow = permission_flow
+        self.cwd = cwd
+        self.tool_profile = tool_profile
+        self.context_profile = context_profile
         self.is_closed = False
         self.abort_called = False
         self.close_kwargs: dict[str, object] | None = None
@@ -145,6 +151,40 @@ def _untimed_events(reply: str) -> list[object]:
             "session_id": "live-sdk-test",
             "result": f"{reply} done",
             "usage": {"input_tokens": 3, "output_tokens": 2},
+        },
+    ]
+
+
+def _inspector_events() -> list[object]:
+    return [
+        *_events()[:2],
+        {
+            "type": "task_notifications",
+            "session_id": "live-sdk-test",
+            "message": {
+                "role": "user",
+                "content": (
+                    "[background task signals]\n"
+                    "task=task-review kind=completed\n"
+                    "review finished"
+                ),
+            },
+            "created_at": 2.5,
+        },
+        {
+            "type": "result",
+            "subtype": "success",
+            "session_id": "live-sdk-test",
+            "result": "done",
+            "permission_denials": [
+                {
+                    "tool_use_id": "tu-write",
+                    "tool_name": "Write",
+                    "tool_input": {"path": "secret.txt", "content": "raw"},
+                    "reason": "operator denied",
+                }
+            ],
+            "created_at": 3.0,
         },
     ]
 
@@ -280,6 +320,8 @@ class LiveSDKTests(unittest.TestCase):
         self.assertEqual(kwargs["session_id"], "session-1")
         self.assertEqual(kwargs["tools"], "none")
         self.assertEqual(kwargs["context"], "project")
+        self.assertEqual(kwargs["tool_profile"], "none")
+        self.assertEqual(kwargs["context_profile"], "project")
 
     def test_create_live_sdk_session_forwards_tool_profile_and_permissions(self) -> None:
         sentinel = object()
@@ -342,6 +384,9 @@ class LiveSDKTests(unittest.TestCase):
         permission_context_factory.assert_called_once_with(mode="acceptEdits")
         _, kwargs = create_session.call_args
         self.assertEqual(kwargs["tools"], "project")
+        self.assertEqual(kwargs["context"], "none")
+        self.assertEqual(kwargs["tool_profile"], "project")
+        self.assertEqual(kwargs["context_profile"], "none")
         self.assertIs(kwargs["tool_profile_options"], profile_options)
         self.assertIs(kwargs["permission_context"], permission_context)
         self.assertIs(kwargs["permission_responder"], permission_responder)
@@ -439,6 +484,42 @@ class LiveSDKTests(unittest.TestCase):
                 self.assertEqual(timeline.row_count, 6)
                 self.assertIn("first reply", str(timeline.get_row_at(1)))
                 self.assertIn("second reply", str(timeline.get_row_at(4)))
+
+        asyncio.run(_run())
+
+    def test_live_sdk_screen_renders_compact_runtime_inspector(self) -> None:
+        attached = _FakeAttachedSession(
+            _inspector_events(),
+            cwd="/repo",
+            tool_profile="project",
+            context_profile="environment",
+        )
+
+        async def _run() -> None:
+            app = LiveSDKApp(
+                attached,
+                "Say hello",
+                label="SDK Live Test",
+                session_id="live-sdk-test",
+            )
+            async with app.run_test(size=(140, 32)) as pilot:
+                await pilot.pause(0.5)
+                inspector = app.screen.query_one("#sdk-live-inspector", Static)
+                rendered = str(inspector.render())
+                self.assertIn("Session: live-sdk-test", rendered)
+                self.assertIn("Cwd: /repo", rendered)
+                self.assertIn("Output: /tmp/raygent-output", rendered)
+                self.assertIn(
+                    "Transcript: /tmp/raygent-transcript.jsonl",
+                    rendered,
+                )
+                self.assertIn("Closed: False", rendered)
+                self.assertIn("Tools: project", rendered)
+                self.assertIn("Context: environment", rendered)
+                self.assertIn("Tasks: 1", rendered)
+                self.assertIn("Decisions: 1", rendered)
+                self.assertNotIn("secret.txt", rendered)
+                self.assertNotIn("content", rendered)
 
         asyncio.run(_run())
 
