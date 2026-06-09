@@ -19,4 +19,7 @@ headless harness/runtime and keep UI assumptions out of the kernel.
   `.venv/bin/python -B -m unittest discover -s tests`.
 - If the environment needs refresh, run `uv sync --python .venv/bin/python`
   from the repo root.
+- For real local Raygent SDK smoke tests, run
+  `uv sync --group sdk-smoke --python .venv/bin/python` first, then
+  `.venv/bin/python -B -m unittest tests.test_sdk_integration`.
 - Keep demo/runtime fixtures deterministic so CLI output is testable.

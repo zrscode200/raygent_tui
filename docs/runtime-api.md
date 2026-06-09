@@ -207,6 +207,12 @@ objects; if `raygent_harness` is unavailable, it raises a clear optional SDK
 availability error. A future CLI/TUI attach command should only expose real
 operator control after provider/auth/dependency policy is explicit.
 
+The optional `sdk-smoke` dependency group points to the sibling stable Raygent
+checkout at `../raygent` for local integration checks. Those tests use a fake
+model provider, `tools="none"`, and `context="none"`; they prove the real SDK
+factory/session contract without network calls, credentials, daemon transport,
+or real tool execution.
+
 ## Operator Decision Flow V0
 
 `OperatorPermissionDecisionFlow` is a Raygent `PermissionHandler`-compatible

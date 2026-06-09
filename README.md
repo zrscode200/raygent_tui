@@ -76,6 +76,14 @@ uv sync --python .venv/bin/python
 .venv/bin/python -B -m unittest discover -s tests
 ```
 
+To run the real local Raygent SDK smoke tests, keep the sibling stable Raygent
+checkout at `../raygent` and include the optional smoke group:
+
+```sh
+uv sync --group sdk-smoke --python .venv/bin/python
+.venv/bin/python -B -m unittest tests.test_sdk_integration
+```
+
 ## Design Boundary
 
 Raygent owns the runtime:
