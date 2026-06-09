@@ -15,7 +15,8 @@ headless harness/runtime and keep UI assumptions out of the kernel.
 
 ## Verification
 
-- Run `python3 -B -m unittest discover -s tests` for the current no-dependency
-  foundation.
+- Use the repo-local Python 3.12 environment:
+  `.venv/bin/python -B -m unittest discover -s tests`.
+- If the environment needs refresh, run `uv sync --python .venv/bin/python`
+  from the repo root.
 - Keep demo/runtime fixtures deterministic so CLI output is testable.
-

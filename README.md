@@ -8,8 +8,8 @@ runtime for scripts, daemons, web UIs, evals, and tests.
 ## Current Wave
 
 The replay/discovery foundation, live in-process observation spike, and
-operator decision flow V0 are complete. This foundation has one dependency
-(`rich>=13`) and is intentionally small:
+operator decision flow V0 are complete. The project uses a repo-local Python
+3.12 virtual environment and keeps the runtime boundary intentionally small:
 
 - a typed runtime-client protocol;
 - a deterministic demo runtime;
@@ -22,7 +22,7 @@ operator decision flow V0 are complete. This foundation has one dependency
   seam;
 - text renderers for an operator console, session review, and discovered
   sessions;
-- a basic CLI and curses-backed TUI entrypoint for the remaining demo surface;
+- a basic CLI and Textual-backed TUI entrypoint for the interactive surface;
 - runtime API and design notes for the real Raygent adapter.
 
 When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
@@ -33,8 +33,8 @@ A Textual-based interactive TUI is available for workspace session browsing,
 review, and live mission-control demo:
 
 ```sh
-python3 -m raygent_tui tui path/to/.raygent/transcripts
-python3 -m raygent_tui live
+.venv/bin/python -m raygent_tui tui path/to/.raygent/transcripts
+.venv/bin/python -m raygent_tui live
 ```
 
 The TUI shows a session list (workspace home) with keyboard navigation.
@@ -52,19 +52,28 @@ Decisions route through `OperatorPermissionDecisionFlow` and are audited.
 The replay/discovery commands can run before a Raygent daemon/API exists:
 
 ```sh
-python3 -m raygent_tui status
-python3 -m raygent_tui events --json
-python3 -m raygent_tui review path/to/transcript.jsonl
-python3 -m raygent_tui sessions path/to/.raygent/transcripts
-python3 -m raygent_tui tui
+.venv/bin/python -m raygent_tui status
+.venv/bin/python -m raygent_tui events --json
+.venv/bin/python -m raygent_tui review path/to/transcript.jsonl
+.venv/bin/python -m raygent_tui sessions path/to/.raygent/transcripts
+.venv/bin/python -m raygent_tui tui
 ```
 
-From a checkout without installing the package:
+From a checkout before installing the package in editable mode:
 
 ```sh
-PYTHONPATH=src python3 -m raygent_tui status
-PYTHONPATH=src python3 -m raygent_tui review path/to/transcript.jsonl --debug
-PYTHONPATH=src python3 -m raygent_tui sessions path/to/.raygent/transcripts
+PYTHONPATH=src .venv/bin/python -m raygent_tui status
+PYTHONPATH=src .venv/bin/python -m raygent_tui review path/to/transcript.jsonl --debug
+PYTHONPATH=src .venv/bin/python -m raygent_tui sessions path/to/.raygent/transcripts
+```
+
+## Development Environment
+
+Use Python 3.12 through the repo-local virtual environment:
+
+```sh
+uv sync --python .venv/bin/python
+.venv/bin/python -B -m unittest discover -s tests
 ```
 
 ## Design Boundary

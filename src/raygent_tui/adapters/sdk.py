@@ -1,0 +1,336 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterable, Mapping, Sequence
+from dataclasses import is_dataclass, replace
+from importlib import import_module
+from inspect import isawaitable
+from typing import Any, Callable, Protocol
+
+from raygent_tui.adapters.live import LiveEventAdapter
+from raygent_tui.adapters.permissions import (
+    OperatorPermissionDecisionFlow,
+    PermissionDecisionResponder,
+)
+from raygent_tui.domain import (
+    DecisionSummary,
+    OperatorSession,
+    SessionSummary,
+    TaskOrWorkerSummary,
+    TimelineEvent,
+)
+
+
+RaygentCreateFactory = Callable[..., object]
+
+
+class RaygentSDKUnavailableError(RuntimeError):
+    """Raised when the optional `raygent_harness.sdk` factory is unavailable."""
+
+
+class RaygentSDKSession(Protocol):
+    """Dependency-light shape for `raygent_harness.sdk.RaygentSession`."""
+
+    def run(
+        self,
+        prompt: str,
+        *,
+        callbacks: object | None = None,
+    ) -> AsyncIterable[object]:
+        """Yield Raygent SDK messages for one submitted turn."""
+
+
+class RaygentSDKSubmitSession(Protocol):
+    """Fallback shape for sessions exposing only `submit_message(...)`."""
+
+    def submit_message(
+        self,
+        prompt: str,
+        *,
+        callbacks: object | None = None,
+    ) -> AsyncIterable[object]:
+        """Yield Raygent SDK messages for one submitted turn."""
+
+
+class SDKSessionAdapter:
+    """Collected operator view over one Raygent SDK session run.
+
+    Raygent owns the session and run lifecycle. This adapter consumes an
+    existing `RaygentSession`-shaped object, collects the yielded SDK messages,
+    and delegates message-to-read-model mapping to `LiveEventAdapter`.
+    """
+
+    def __init__(
+        self,
+        live_adapter: LiveEventAdapter,
+        *,
+        session: object,
+        prompt: str,
+        callbacks: object | None = None,
+    ) -> None:
+        self._live_adapter = live_adapter
+        self.session = session
+        self.prompt = prompt
+        self.callbacks = callbacks
+
+    @classmethod
+    async def run_prompt(
+        cls,
+        session: RaygentSDKSession | RaygentSDKSubmitSession,
+        prompt: str,
+        *,
+        callbacks: object | None = None,
+        session_id: str | None = None,
+        label: str | None = None,
+        warnings: Sequence[str] = (),
+    ) -> SDKSessionAdapter:
+        events = _run_stream(session, prompt, callbacks=callbacks)
+        live_adapter = await LiveEventAdapter.from_async_events(
+            events,
+            session_id=session_id or _session_id(session),
+            label=label or _session_label(session),
+            warnings=warnings,
+        )
+        return cls(live_adapter, session=session, prompt=prompt, callbacks=callbacks)
+
+    def list_sessions(self) -> tuple[SessionSummary, ...]:
+        return self._live_adapter.list_sessions()
+
+    def get_session(self, session_id: str) -> OperatorSession:
+        return self._live_adapter.get_session(session_id)
+
+    def timeline(self, session_id: str) -> tuple[TimelineEvent, ...]:
+        return self._live_adapter.timeline(session_id)
+
+    def tasks(self, session_id: str) -> tuple[TaskOrWorkerSummary, ...]:
+        return self._live_adapter.tasks(session_id)
+
+    def decisions(self, session_id: str) -> tuple[DecisionSummary, ...]:
+        return self._live_adapter.decisions(session_id)
+
+    def raw_entries(self, session_id: str) -> tuple[Mapping[str, object], ...]:
+        return self._live_adapter.raw_entries(session_id)
+
+
+class SDKAttachedSession:
+    """TUI-side handle for one factory-created Raygent SDK session.
+
+    The Raygent session remains the lifecycle owner. This wrapper only exposes
+    the small operator-facing delegation points the TUI needs.
+    """
+
+    def __init__(
+        self,
+        session: RaygentSDKSession | RaygentSDKSubmitSession,
+        *,
+        permission_handler: object | None = None,
+        permission_flow: OperatorPermissionDecisionFlow | None = None,
+    ) -> None:
+        self.session = session
+        self.permission_handler = permission_handler
+        self.permission_flow = permission_flow
+
+    @property
+    def session_id(self) -> str | None:
+        return _session_id(self.session)
+
+    @property
+    def handles(self) -> object | None:
+        return getattr(self.session, "handles", None)
+
+    @property
+    def output_dir(self) -> object | None:
+        return _nested_attr(self.session, "handles", "output_dir") or getattr(
+            self.session,
+            "output_dir",
+            None,
+        )
+
+    @property
+    def transcript_path(self) -> str | None:
+        value = _nested_attr(self.session, "handles", "transcript_path") or getattr(
+            self.session,
+            "transcript_path",
+            None,
+        )
+        return value if isinstance(value, str) and value else None
+
+    @property
+    def is_closed(self) -> bool | None:
+        value = getattr(self.session, "is_closed", None)
+        return value if isinstance(value, bool) else None
+
+    async def run_prompt(
+        self,
+        prompt: str,
+        *,
+        callbacks: object | None = None,
+        session_id: str | None = None,
+        label: str | None = None,
+        warnings: Sequence[str] = (),
+    ) -> SDKSessionAdapter:
+        return await SDKSessionAdapter.run_prompt(
+            self.session,
+            prompt,
+            callbacks=callbacks,
+            session_id=session_id,
+            label=label,
+            warnings=warnings,
+        )
+
+    def abort(self) -> None:
+        abort = getattr(self.session, "abort", None)
+        if not callable(abort):
+            raise AttributeError("Raygent SDK session does not expose abort()")
+        abort()
+
+    async def close(self, **kwargs: object) -> object:
+        close = getattr(self.session, "close", None)
+        if not callable(close):
+            raise AttributeError("Raygent SDK session does not expose close()")
+        result = close(**kwargs)
+        if isawaitable(result):
+            return await result
+        return result
+
+
+def create_raygent_sdk_session(
+    config: object | None = None,
+    *,
+    create_raygent: RaygentCreateFactory | None = None,
+    permission_responder: PermissionDecisionResponder | None = None,
+    permission_handler: object | None = None,
+    permission_session_id: str | None = None,
+    permission_label: str | None = None,
+    **factory_kwargs: object,
+) -> SDKAttachedSession:
+    """Create and wrap a Raygent SDK session through the public factory.
+
+    `raygent_harness.sdk` is imported lazily so replay/decision-only TUI
+    features do not require the harness package. Tests can inject
+    `create_raygent` to avoid real providers, tools, credentials, or network.
+    """
+
+    if permission_responder is not None and permission_handler is not None:
+        raise ValueError(
+            "Pass either permission_responder or permission_handler, not both."
+        )
+
+    permission_flow: OperatorPermissionDecisionFlow | None = None
+    if permission_responder is not None:
+        permission_flow = OperatorPermissionDecisionFlow(
+            permission_responder,
+            session_id=permission_session_id
+            or _str(factory_kwargs.get("session_id"))
+            or _config_session_id(config),
+            label=permission_label,
+        )
+        permission_handler = permission_flow
+
+    config, factory_kwargs = _factory_inputs_with_permission_handler(
+        config,
+        factory_kwargs,
+        permission_handler=permission_handler,
+    )
+    factory = create_raygent or _load_create_raygent()
+    session = factory(config, **factory_kwargs) if config is not None else factory(
+        **factory_kwargs
+    )
+    return SDKAttachedSession(
+        session,  # type: ignore[arg-type]
+        permission_handler=permission_handler,
+        permission_flow=permission_flow,
+    )
+
+
+async def _run_stream(
+    session: object,
+    prompt: str,
+    *,
+    callbacks: object | None,
+) -> AsyncIterable[object]:
+    run = getattr(session, "run", None)
+    submit_message = getattr(session, "submit_message", None)
+    method = run if callable(run) else submit_message
+    if not callable(method):
+        raise TypeError("Raygent SDK session must expose run(...) or submit_message(...)")
+
+    async for event in method(prompt, callbacks=callbacks):
+        yield event
+
+
+def _session_id(session: object) -> str | None:
+    value = getattr(session, "session_id", None)
+    return value if isinstance(value, str) and value else None
+
+
+def _session_label(session: object) -> str | None:
+    model = _nested_attr(session, "config", "model")
+    if isinstance(model, str) and model:
+        return f"Raygent SDK: {model}"
+    return None
+
+
+def _load_create_raygent() -> RaygentCreateFactory:
+    try:
+        sdk_module = import_module("raygent_harness.sdk")
+    except ModuleNotFoundError as exc:
+        message = str(exc)
+        if exc.name == "raygent_harness" or (
+            exc.name is not None and exc.name.startswith("raygent_harness.")
+        ) or "raygent_harness" in message:
+            raise RaygentSDKUnavailableError(
+                "raygent_harness.sdk is required for SDK factory attach. "
+                "Install or expose Raygent before creating a live SDK session."
+            ) from exc
+        raise
+    factory = getattr(sdk_module, "create_raygent", None)
+    if not callable(factory):
+        raise RaygentSDKUnavailableError(
+            "raygent_harness.sdk does not expose callable create_raygent(...)."
+        )
+    return factory
+
+
+def _factory_inputs_with_permission_handler(
+    config: object | None,
+    factory_kwargs: Mapping[str, object],
+    *,
+    permission_handler: object | None,
+) -> tuple[object | None, dict[str, object]]:
+    kwargs = dict(factory_kwargs)
+    if permission_handler is None:
+        return config, kwargs
+    if config is None:
+        kwargs["permission_handler"] = permission_handler
+        return None, kwargs
+    if kwargs:
+        raise ValueError(
+            "Pass either RaygentFactoryConfig or keyword factory options, not both."
+        )
+    if getattr(config, "permission_handler", None) is not None:
+        raise ValueError("RaygentFactoryConfig already has a permission_handler.")
+    if not is_dataclass(config) or not hasattr(config, "permission_handler"):
+        raise TypeError(
+            "permission_responder with config requires a RaygentFactoryConfig-like "
+            "dataclass exposing permission_handler."
+        )
+    return replace(config, permission_handler=permission_handler), kwargs
+
+
+def _config_session_id(config: object | None) -> str | None:
+    if config is None:
+        return None
+    return _str(getattr(config, "session_id", None))
+
+
+def _nested_attr(value: object, *names: str) -> Any:
+    current = value
+    for name in names:
+        current = getattr(current, name, None)
+        if current is None:
+            return None
+    return current
+
+
+def _str(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None

@@ -154,6 +154,59 @@ This is intentionally observation-only. It does not start Raygent, call
 `submit_message()` itself, choose a daemon/socket transport, or route operator
 permission decisions back to Raygent.
 
+## Raygent SDK Session Attach V0
+
+`SDKSessionAdapter` is the first narrow attach adapter over the stable Raygent
+SDK surface. It consumes an existing `raygent_harness.sdk.RaygentSession`-
+shaped object, runs one prompt through `run(...)` or `submit_message(...)`, and
+collects the yielded SDK messages into the same operator read models through
+`LiveEventAdapter`.
+
+The adapter is dependency-light by design when wrapping an existing session:
+
+- it does not import `raygent_harness` directly;
+- it accepts any object with Raygent's `run(prompt, callbacks=...)` shape;
+- it falls back to `submit_message(prompt, callbacks=...)` for lower-level
+  session-like objects;
+- it passes optional SDK callback objects through to Raygent without owning
+  their concrete type.
+
+For embedders that want the TUI side to create the Raygent session,
+`create_raygent_sdk_session(...)` is the explicit factory boundary. It lazy
+imports `raygent_harness.sdk.create_raygent(...)`, forwards factory config or
+keyword options unchanged, and returns an `SDKAttachedSession` wrapper with
+operator-facing access to:
+
+- `session_id`;
+- runtime handles such as `output_dir` and `transcript_path` when Raygent
+  exposes them;
+- `abort()` and `close(...)` delegation;
+- `run_prompt(...)`, which returns an `SDKSessionAdapter`.
+
+When passed a `permission_responder`, `create_raygent_sdk_session(...)` builds
+an `OperatorPermissionDecisionFlow` and installs it as Raygent's
+`permission_handler`. The permission flow still returns Raygent-shaped
+allow/deny decisions unchanged; the TUI does not manufacture permission policy
+or execute tools. A prebuilt `permission_handler` may also be passed directly,
+but callers cannot pass both forms at once.
+
+This makes the attach seam testable with fake providers and fake SDK messages
+while still matching Raygent's stable SDK contract:
+
+- `RaygentSession.run(...)` / `submit_message(...)` remain the primary stream;
+- `RaygentRunCallbacks` and kernel-event callback helpers are adapter
+  conveniences, not a TUI-owned product event schema;
+- `RaygentRuntimeHandles`, transcript/output paths, `abort()`, and `close()`
+  remain Raygent-owned lifecycle surfaces.
+
+`SDKSessionAdapter` still does not create a provider, read credentials, select
+models, run network calls, start a daemon, execute tools itself, or bypass
+Raygent permission policy. `create_raygent_sdk_session(...)` can assemble a
+session only when the caller supplies Raygent-compatible provider/config
+objects; if `raygent_harness` is unavailable, it raises a clear optional SDK
+availability error. A future CLI/TUI attach command should only expose real
+operator control after provider/auth/dependency policy is explicit.
+
 ## Operator Decision Flow V0
 
 `OperatorPermissionDecisionFlow` is a Raygent `PermissionHandler`-compatible
