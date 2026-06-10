@@ -5,6 +5,7 @@ import sys
 from textual.app import App
 
 from .live_sdk import LivePermissionController
+from .views.control import ControlScreen, LiveSessionFactory
 from .views.decisions import DecisionScreen
 from .views.home import HomeScreen
 from .views.live import LiveScreen
@@ -33,6 +34,32 @@ class LiveDemoApp(App):
     def on_mount(self) -> None:
         events = _fake_live_events()
         self.push_screen(LiveScreen(events, label="Live Demo"))
+
+
+class ControlApp(App):
+    TITLE = "Raygent TUI"
+    SUB_TITLE = "Control Console"
+
+    def __init__(
+        self,
+        base_dir: str = ".raygent/transcripts",
+        *,
+        state_path: str | None = None,
+        live_session_factory: LiveSessionFactory | None = None,
+    ) -> None:
+        super().__init__()
+        self._base_dir = base_dir
+        self._state_path = state_path
+        self._live_session_factory = live_session_factory
+
+    def on_mount(self) -> None:
+        self.push_screen(
+            ControlScreen(
+                self._base_dir,
+                state_path=self._state_path,
+                live_session_factory=self._live_session_factory,
+            )
+        )
 
 
 class LiveSDKApp(App):
@@ -81,6 +108,19 @@ def run_live() -> int:
         print("The TUI requires a terminal.", file=sys.stderr)
         return 2
     app = LiveDemoApp()
+    app.run()
+    return 0
+
+
+def run_control(
+    base_dir: str = ".raygent/transcripts",
+    *,
+    state_path: str | None = None,
+) -> int:
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print("The TUI requires a terminal.", file=sys.stderr)
+        return 2
+    app = ControlApp(base_dir, state_path=state_path)
     app.run()
     return 0
 

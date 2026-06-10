@@ -84,6 +84,67 @@ class CliTests(unittest.TestCase):
         self.assertIn("The TUI requires a terminal.", error_stream.getvalue())
         create_session.assert_not_called()
 
+    def test_control_requires_terminal_before_opening_tui(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli.run_control") as run_control,
+        ):
+            code = main(["control"])
+
+        self.assertEqual(code, 2)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertIn("The TUI requires a terminal.", error_stream.getvalue())
+        run_control.assert_not_called()
+
+    def test_control_routes_to_control_tui(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch("raygent_tui.cli.run_control", return_value=0) as run_control,
+        ):
+            code = main(["control"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertEqual(error_stream.getvalue(), "")
+        run_control.assert_called_once_with(
+            ".raygent/transcripts",
+            state_path=None,
+        )
+
+    def test_control_accepts_session_base_and_state_path(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch("raygent_tui.cli.run_control", return_value=0) as run_control,
+        ):
+            code = main(
+                [
+                    "control",
+                    "--base-dir",
+                    "/work/.raygent/transcripts",
+                    "--state-path",
+                    "/tmp/raygent-state.json",
+                ]
+            )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertEqual(error_stream.getvalue(), "")
+        run_control.assert_called_once_with(
+            "/work/.raygent/transcripts",
+            state_path="/tmp/raygent-state.json",
+        )
+
     def test_live_sdk_reports_sdk_unavailable(self) -> None:
         stream = io.StringIO()
         error_stream = io.StringIO()

@@ -22,7 +22,7 @@ from .profiles import (
 )
 from .render import render_session_list, render_session_review, render_snapshot
 from .runtime import RuntimeCommand
-from .tui import run_decisions, run_live, run_live_sdk, run_tui
+from .tui import run_control, run_decisions, run_live, run_live_sdk, run_tui
 
 
 def _use_rich() -> bool:
@@ -83,6 +83,20 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--target-id")
 
     live = subparsers.add_parser("live", help="open a live mission-control demo")
+
+    control = subparsers.add_parser(
+        "control",
+        help="open the experimental Raygent control console",
+    )
+    control.add_argument(
+        "--base-dir",
+        default=".raygent/transcripts",
+        help="Raygent transcript base directory for session discovery",
+    )
+    control.add_argument(
+        "--state-path",
+        help="local JSON path for control-console UI state",
+    )
 
     live_sdk = subparsers.add_parser(
         "live-sdk",
@@ -199,6 +213,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if command == "live":
         return run_live()
+
+    if command == "control":
+        if not _terminal_available():
+            print("The TUI requires a terminal.", file=sys.stderr)
+            return 2
+        return run_control(args.base_dir, state_path=args.state_path)
 
     if command == "live-sdk":
         if not _terminal_available():
