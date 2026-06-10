@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterable, Iterable, Mapping, Sequence
-from dataclasses import asdict, is_dataclass
+from dataclasses import fields, is_dataclass
 from typing import Any
 
 from raygent_tui.domain import (
@@ -692,26 +692,59 @@ def _stream_detail(event: Mapping[str, object]) -> str:
 
 def _raw_mapping(event: object) -> Mapping[str, object]:
     if isinstance(event, Mapping):
-        return dict(event)
-    if is_dataclass(event):
-        value = asdict(event)
-        return value if isinstance(value, Mapping) else {}
+        return _plain_mapping(event)
+    if _is_dataclass_instance(event):
+        return _dataclass_mapping(event)
     attrs = getattr(event, "__dict__", None)
     if isinstance(attrs, Mapping):
-        return {key: value for key, value in attrs.items() if not key.startswith("_")}
+        return {
+            str(key): _plain_value(value)
+            for key, value in attrs.items()
+            if not str(key).startswith("_")
+        }
     return {"repr": repr(event)}
 
 
 def _mapping(value: object) -> Mapping[str, object]:
     if isinstance(value, Mapping):
-        return value
-    if is_dataclass(value):
-        mapped = asdict(value)
-        return mapped if isinstance(mapped, Mapping) else {}
+        return _plain_mapping(value)
+    if _is_dataclass_instance(value):
+        return _dataclass_mapping(value)
     attrs = getattr(value, "__dict__", None)
     if isinstance(attrs, Mapping):
-        return {key: item for key, item in attrs.items() if not key.startswith("_")}
+        return {
+            str(key): _plain_value(item)
+            for key, item in attrs.items()
+            if not str(key).startswith("_")
+        }
     return {}
+
+
+def _is_dataclass_instance(value: object) -> bool:
+    return is_dataclass(value) and not isinstance(value, type)
+
+
+def _dataclass_mapping(value: object) -> Mapping[str, object]:
+    return {
+        field.name: _plain_value(getattr(value, field.name))
+        for field in fields(value)
+    }
+
+
+def _plain_mapping(value: Mapping[object, object]) -> Mapping[str, object]:
+    return {str(key): _plain_value(item) for key, item in value.items()}
+
+
+def _plain_value(value: object) -> object:
+    if value is None or isinstance(value, str | int | float | bool):
+        return value
+    if isinstance(value, Mapping):
+        return _plain_mapping(value)
+    if _is_dataclass_instance(value):
+        return _dataclass_mapping(value)
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return [_plain_value(item) for item in value]
+    return value
 
 
 def _sequence(value: object) -> tuple[object, ...]:

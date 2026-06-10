@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Literal
 
 from raygent_tui.adapters.permissions import OperatorPermissionDecisionFlow
@@ -228,6 +229,30 @@ class OperatorPermissionDecisionFlowTests(unittest.TestCase):
         self.assertEqual(session.timeline[-1].title, "Permission denied: Write")
         self.assertEqual(session.timeline[-1].severity, "warning")
         self.assertEqual(session.timeline[-1].debug["response"]["behavior"], "deny")
+
+    def test_permission_debug_accepts_frozen_raygent_json(self) -> None:
+        request = _request()
+        frozen_request = FakePermissionRequest(
+            tool=request.tool,
+            input=MappingProxyType({"path": "README.md", "content": "updated"}),
+            tool_use_context=request.tool_use_context,
+            permission_context=request.permission_context,
+            decision=request.decision,
+            description=request.description,
+            tool_use_id=request.tool_use_id,
+        )
+
+        async def responder(_summary, _request):
+            return FakeAllowDecision()
+
+        flow = OperatorPermissionDecisionFlow(responder, session_id="sess-live")
+        asyncio.run(flow.ask(frozen_request))
+
+        session = flow.get_session("sess-live")
+        self.assertEqual(
+            session.timeline[0].debug["request"]["input"]["path"],
+            "README.md",
+        )
 
     def test_responder_must_return_raygent_allow_or_deny_decision_shape(self) -> None:
         async def responder(_summary, _request):

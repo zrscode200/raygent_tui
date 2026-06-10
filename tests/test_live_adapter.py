@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Literal
 
 from raygent_tui.adapters.live import LiveEventAdapter
@@ -36,6 +37,14 @@ class FakeTerminalEvent:
     type: Literal["terminal"] = "terminal"
     session_id: str = "sess-live"
     terminal: FakeTerminal = FakeTerminal(reason="completed")
+    created_at: float = 0.0
+
+
+@dataclass(frozen=True)
+class FrozenStreamEvent:
+    event: object
+    type: Literal["model_stream_event"] = "model_stream_event"
+    session_id: str = "sess-live"
     created_at: float = 0.0
 
 
@@ -219,6 +228,26 @@ class LiveEventAdapterTests(unittest.TestCase):
         self.assertEqual(session.summary.message_count, 1)
         self.assertEqual(session.timeline[-1].kind, "runtime.terminal")
         self.assertEqual(session.timeline[-1].debug["usage"]["input_tokens"], 1)
+
+    def test_dataclass_events_accept_frozen_raygent_json(self) -> None:
+        adapter = LiveEventAdapter(
+            [
+                FrozenStreamEvent(
+                    event=MappingProxyType(
+                        {
+                            "type": "message_delta",
+                            "delta": MappingProxyType({"text": "hello"}),
+                        }
+                    )
+                )
+            ]
+        )
+
+        session = adapter.get_session("sess-live")
+
+        self.assertEqual(session.timeline[0].kind, "stream_event")
+        self.assertEqual(session.timeline[0].title, "Stream message_delta")
+        self.assertEqual(session.timeline[0].debug["event"]["delta"]["text"], "hello")
 
     def test_unsupported_events_are_warning_timeline_entries(self) -> None:
         session = LiveEventAdapter([{"type": "surprise", "session_id": "sess-live"}]).get_session(
