@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -78,13 +80,20 @@ from raygent_tui.views.control_formatters import (
     model_settings_text as _model_settings_text,
     palette_action_label as _palette_action_label,
     permission_summary_id as _permission_summary_id,
-    permission_summary_label as _permission_summary_label,
     selected_provider_profile as _selected_provider_profile,
     session_row_classes as _session_row_classes,
     session_row_text as _session_row_text,
     update_inspector_target as _update_inspector_target,
 )
 from raygent_tui.views.decisions import PermissionDecisionDialog
+
+
+@dataclass(frozen=True)
+class LivePermissionQueueEntry:
+    summary_id: str
+    summary: object
+    queue_state: str
+    decision: str = "pending"
 
 
 class LiveSessionFactory(Protocol):
@@ -126,8 +135,9 @@ class ControlScreen(Screen):
         self._live_permission_task: asyncio.Task[None] | None = None
         self._live_render_generation = 0
         self._live_provider_model: str | None = None
-        self._live_pending_permissions: dict[str, object] = {}
-        self._live_permission_history: list[str] = []
+        self._live_pending_permissions: dict[str, LivePermissionQueueEntry] = {}
+        self._live_permission_history: list[LivePermissionQueueEntry] = []
+        self._live_permission_rows: dict[str, LivePermissionQueueEntry] = {}
         self._session_rows_by_index: dict[int, ControlSessionRow] = {}
         self._settings_open = False
         self._commands_open = False
@@ -315,6 +325,14 @@ class ControlScreen(Screen):
             return
         if widget.id == "control-settings-button":
             self._toggle_settings_drawer()
+            event.stop()
+            return
+        permission_row_id = widget.id
+        if widget.has_class("control-permission-row") and permission_row_id is not None:
+            entry = self._live_permission_rows.get(permission_row_id)
+            if entry is None:
+                return
+            self._select_live_permission_entry(entry)
             event.stop()
             return
         activity_id = widget.id
@@ -741,7 +759,12 @@ class ControlScreen(Screen):
         self._update_live_pulse(status=snapshot.status)
 
     def _track_live_permission_ask(self, summary: object) -> None:
-        self._live_pending_permissions[_permission_summary_id(summary)] = summary
+        summary_id = _permission_summary_id(summary)
+        self._live_pending_permissions[summary_id] = LivePermissionQueueEntry(
+            summary_id=summary_id,
+            summary=summary,
+            queue_state="pending",
+        )
 
     def _resolve_live_permission_ask(
         self,
@@ -749,26 +772,34 @@ class ControlScreen(Screen):
         decision: object | None,
     ) -> None:
         summary_id = _permission_summary_id(summary)
-        self._live_pending_permissions.pop(summary_id, None)
+        pending = self._live_pending_permissions.pop(summary_id, None)
         behavior = getattr(decision, "behavior", None) or "deny"
         self._live_permission_history.insert(
             0,
-            f"{_permission_summary_label(summary)}: {behavior}",
+            LivePermissionQueueEntry(
+                summary_id=summary_id,
+                summary=pending.summary if pending is not None else summary,
+                queue_state="recent",
+                decision=str(behavior),
+            ),
         )
         del self._live_permission_history[5:]
 
     def _render_live_permission_status(self) -> None:
+        pending_entries = tuple(self._live_pending_permissions.values())
+        recent_entries = tuple(self._live_permission_history)
+        self._render_live_permission_queue(pending_entries, recent_entries)
         if self._live_pending_permissions:
             self._set_inspector_open(True)
-            lines = ["Pending live permissions"]
-            lines.extend(
-                _permission_summary_label(summary)
-                for summary in self._live_pending_permissions.values()
+            rendered = self._permission_status_text(
+                pending_entries,
+                recent_entries,
             )
-            rendered = "\n".join(lines)
             self.query_one("#control-inspector-permissions", Static).update(rendered)
             self.query_one("#control-command-palette-status", Static).update(
-                lines[1] if len(lines) > 1 else "Permission pending."
+                self._permission_queue_row_text(pending_entries[0])
+                if pending_entries
+                else "Permission pending."
             )
             self.query_one("#control-live-position", Static).update(
                 "Permission pending"
@@ -777,10 +808,162 @@ class ControlScreen(Screen):
             return
         if self._live_permission_history:
             self.query_one("#control-inspector-permissions", Static).update(
-                "Recent permission decisions\n"
-                + "\n".join(self._live_permission_history)
+                self._permission_status_text(pending_entries, recent_entries)
             )
         self._update_live_pulse()
+
+    def _render_live_permission_queue(
+        self,
+        pending_entries: tuple[LivePermissionQueueEntry, ...],
+        recent_entries: tuple[LivePermissionQueueEntry, ...],
+    ) -> None:
+        queue = self.query_one("#control-permission-queue", Vertical)
+        queue.remove_children()
+        self._live_permission_rows = {}
+        if not pending_entries and not recent_entries:
+            queue.mount(
+                Static(
+                    "No live permission queue.",
+                    id="control-permission-queue-empty",
+                    classes="control-permission-empty",
+                )
+            )
+            return
+        if pending_entries:
+            queue.mount(
+                Static("Pending", classes="control-permission-queue-title")
+            )
+            for entry in pending_entries:
+                self._mount_live_permission_row(queue, entry)
+        if recent_entries:
+            queue.mount(
+                Static("Recent", classes="control-permission-queue-title")
+            )
+            for entry in recent_entries:
+                self._mount_live_permission_row(queue, entry)
+
+    def _mount_live_permission_row(
+        self,
+        queue: Vertical,
+        entry: LivePermissionQueueEntry,
+    ) -> None:
+        row_id = self._permission_queue_row_id(entry)
+        self._live_permission_rows[row_id] = entry
+        queue.mount(
+            Static(
+                self._permission_queue_row_text(entry),
+                id=row_id,
+                classes=(
+                    "control-permission-row "
+                    f"control-permission-{entry.queue_state} "
+                    f"control-permission-{_css_safe_fragment(entry.decision)}"
+                ),
+            )
+        )
+
+    def _select_live_permission_entry(self, entry: LivePermissionQueueEntry) -> None:
+        ref = self._permission_ref_for_entry(entry)
+        self._selected_activity_id = None
+        self._selected_object_ref = ref
+        self._set_inspector_open(True)
+        self.query_one("#control-inspector-permissions", Static).update(
+            self._live_permission_detail(entry, ref)
+        )
+        self.query_one("#control-command-palette-status", Static).update(
+            f"Selected permission: {self._permission_queue_row_text(entry)}"
+        )
+
+    def _permission_ref_for_entry(
+        self,
+        entry: LivePermissionQueueEntry,
+    ) -> ControlObjectRef:
+        if self._selected_detail is not None:
+            prefix = f"{entry.summary_id}:"
+            candidates = tuple(
+                permission
+                for permission in self._selected_detail.spine.permissions
+                if permission.ref.id.startswith(prefix)
+            )
+            preferred = _preferred_permission_ref(candidates, entry)
+            if preferred is not None:
+                return preferred
+        return ControlObjectRef(
+            "permission",
+            f"live:{entry.summary_id}",
+            _permission_tool_name(entry.summary),
+        )
+
+    def _live_permission_detail(
+        self,
+        entry: LivePermissionQueueEntry,
+        ref: ControlObjectRef,
+    ) -> str:
+        detail_text = ""
+        if self._selected_detail is not None:
+            detail = control_inspector_detail_for_ref(
+                self._selected_detail.spine,
+                ref,
+            )
+            detail_text = detail.text
+        if "Object: permission" not in detail_text:
+            detail_text = "\n".join(
+                (
+                    "Type: permission",
+                    "Object: permission",
+                    "Title: Live permission",
+                    f"Permission: {_permission_state_label(entry.decision)}",
+                )
+            )
+        lines = detail_text.splitlines()
+        lines.append(f"Queue: {entry.queue_state}")
+        if entry.decision != "pending":
+            lines.append(f"Decision: {entry.decision}")
+        input_summary = _safe_permission_input_summary(entry.summary)
+        if input_summary and not any(line.startswith("Input:") for line in lines):
+            lines.append(f"Input: {input_summary}")
+        return "\n".join(lines)
+
+    def _permission_status_text(
+        self,
+        pending_entries: tuple[LivePermissionQueueEntry, ...],
+        recent_entries: tuple[LivePermissionQueueEntry, ...],
+    ) -> str:
+        lines: list[str] = []
+        if pending_entries:
+            lines.append("Pending live permissions")
+            lines.extend(
+                self._permission_queue_row_text(entry) for entry in pending_entries
+            )
+        if recent_entries:
+            if lines:
+                lines.append("")
+            lines.append("Recent permission decisions")
+            lines.extend(
+                self._permission_queue_row_text(entry) for entry in recent_entries
+            )
+        return "\n".join(lines) if lines else "No permission selected."
+
+    def _permission_queue_row_id(self, entry: LivePermissionQueueEntry) -> str:
+        return (
+            "control-permission-row-"
+            f"{_css_safe_fragment(entry.summary_id)}-"
+            f"{_css_safe_fragment(entry.queue_state)}"
+        )
+
+    def _permission_queue_row_text(self, entry: LivePermissionQueueEntry) -> str:
+        parts = [
+            "Pending" if entry.queue_state == "pending" else "Recent",
+            _permission_tool_name(entry.summary),
+        ]
+        scope = _permission_scope(entry.summary)
+        if scope:
+            parts.append(f"scope={scope}")
+        input_summary = _safe_permission_input_summary(entry.summary)
+        if input_summary:
+            parts.append(f"input {input_summary}")
+        if entry.decision != "pending":
+            parts.append(f"decision={entry.decision}")
+        return " | ".join(parts)
 
     def _jump_to_live(self) -> None:
         if self._state.at_live_bottom:
@@ -878,6 +1061,89 @@ class ControlScreen(Screen):
                 permission_count=len(self._live_pending_permissions),
             )
         )
+
+
+def _preferred_permission_ref(
+    candidates: tuple[object, ...],
+    entry: LivePermissionQueueEntry,
+) -> ControlObjectRef | None:
+    if not candidates:
+        return None
+    if entry.queue_state == "pending":
+        for permission in candidates:
+            if getattr(permission, "decision", None) == "pending":
+                return getattr(permission, "ref")
+    else:
+        for permission in reversed(candidates):
+            if getattr(permission, "decision", None) != "pending":
+                return getattr(permission, "ref")
+    return getattr(candidates[-1], "ref")
+
+
+def _permission_tool_name(summary: object) -> str:
+    tool_name = getattr(summary, "tool_name", None)
+    return str(tool_name) if tool_name else "tool"
+
+
+def _permission_scope(summary: object) -> str:
+    scope = getattr(summary, "affected_scope", None)
+    return str(scope) if scope else ""
+
+
+def _permission_state_label(decision: str) -> str:
+    if decision == "allow":
+        return "allowed"
+    if decision == "deny":
+        return "denied"
+    return decision or "pending"
+
+
+def _safe_permission_input_summary(summary: object) -> str:
+    tool_input = getattr(summary, "tool_input", None)
+    if not isinstance(tool_input, Mapping):
+        return ""
+    safe_keys = (
+        "path",
+        "file_path",
+        "filepath",
+        "cwd",
+        "name",
+    )
+    for key in safe_keys:
+        value = tool_input.get(key)
+        if value is not None:
+            return f"{key}={_short_permission_value(value)}"
+    visible_keys = [
+        str(key)
+        for key in sorted(tool_input.keys(), key=str)
+        if str(key).lower()
+        not in {
+            "body",
+            "content",
+            "message",
+            "prompt",
+            "repr",
+            "text",
+            "updated_input",
+            "value",
+        }
+    ]
+    if visible_keys:
+        return f"fields={', '.join(visible_keys[:4])}"
+    if tool_input:
+        return "fields redacted"
+    return ""
+
+
+def _short_permission_value(value: object) -> str:
+    if isinstance(value, str):
+        text = value
+    elif isinstance(value, int | float | bool):
+        text = str(value)
+    else:
+        text = type(value).__name__
+    text = " ".join(text.split())
+    return text if len(text) <= 72 else f"{text[:69]}..."
 
 
 def _select_value(select: Select, *, default: str) -> str:

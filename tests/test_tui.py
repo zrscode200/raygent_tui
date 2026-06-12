@@ -7,6 +7,7 @@ import unittest
 from dataclasses import dataclass
 from pathlib import Path
 
+from textual.containers import Vertical
 from textual.widgets import DataTable, Input, ListView, Select, Static
 
 from raygent_tui.adapters.permissions import OperatorPermissionDecisionFlow
@@ -22,7 +23,7 @@ from raygent_tui.control import (
 from raygent_tui.live_sdk import LiveSDKLaunchConfig
 from raygent_tui.tui import ControlApp, RaygentTuiApp
 from raygent_tui.views.decisions import PermissionDecisionDialog
-from raygent_tui.views.control import ControlScreen
+from raygent_tui.views.control import ControlScreen, _safe_permission_input_summary
 from raygent_tui.views.home import HomeScreen
 from raygent_tui.views.review import ReviewScreen
 
@@ -250,6 +251,24 @@ class _ControlPermissionRequest:
 
 
 class TuiAppTests(unittest.TestCase):
+    def test_live_permission_input_summary_redacts_command_values(self) -> None:
+        @dataclass(frozen=True)
+        class _Summary:
+            tool_input: object
+
+        self.assertEqual(
+            _safe_permission_input_summary(
+                _Summary({"command": "echo $DEEPSEEK_API_KEY"})
+            ),
+            "fields=command",
+        )
+        self.assertNotIn(
+            "DEEPSEEK",
+            _safe_permission_input_summary(
+                _Summary({"command": "echo $DEEPSEEK_API_KEY", "cwd": "/repo"})
+            ),
+        )
+
     def test_app_creates_home_screen_with_sessions(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             transcript_path = Path(tmpdir) / "session.jsonl"
@@ -1691,6 +1710,9 @@ class TuiAppTests(unittest.TestCase):
                     permissions_panel = screen.query_one(
                         "#control-inspector-permissions", Static
                     )
+                    permission_queue = screen.query_one(
+                        "#control-permission-queue", Vertical
+                    )
 
                     tools.value = "project"
                     context.value = "project"
@@ -1707,6 +1729,17 @@ class TuiAppTests(unittest.TestCase):
                     self.assertIn("Write", str(permissions_panel.render()))
                     self.assertIn("scope=README.md", str(permissions_panel.render()))
                     self.assertNotIn("content=updated", str(permissions_panel.render()))
+                    pending_rows = list(permission_queue.query(".control-permission-row"))
+                    self.assertEqual(len(pending_rows), 1)
+                    self.assertIn("Pending", str(pending_rows[0].render()))
+                    self.assertIn("Write", str(pending_rows[0].render()))
+                    self.assertIn("scope=README.md", str(pending_rows[0].render()))
+                    self.assertIn("input path=README.md", str(pending_rows[0].render()))
+                    self.assertNotIn("content=updated", str(pending_rows[0].render()))
+                    self.assertIn(
+                        "1 permission wait",
+                        str(screen.query_one("#control-live-pulse", Static).render()),
+                    )
 
                     await pilot.press("a")
                     await pilot.pause(0.5)
@@ -1718,6 +1751,20 @@ class TuiAppTests(unittest.TestCase):
                         str(permissions_panel.render()),
                     )
                     self.assertIn("allow", str(permissions_panel.render()))
+                    recent_rows = list(permission_queue.query(".control-permission-row"))
+                    self.assertEqual(len(recent_rows), 1)
+                    self.assertIn("Recent", str(recent_rows[0].render()))
+                    self.assertIn("decision=allow", str(recent_rows[0].render()))
+                    self.assertNotIn("content=updated", str(recent_rows[0].render()))
+                    row_id = recent_rows[0].id
+                    assert row_id is not None
+                    self.assertTrue(await pilot.click(f"#{row_id}"))
+                    self.assertEqual(screen._selected_object_ref.kind, "permission")
+                    self.assertIn("Type: permission", str(permissions_panel.render()))
+                    self.assertIn("Object: permission", str(permissions_panel.render()))
+                    self.assertIn("Decision: allow", str(permissions_panel.render()))
+                    self.assertIn("Input: path=README.md", str(permissions_panel.render()))
+                    self.assertNotIn("content=updated", str(permissions_panel.render()))
                     permission_session = attached.permission_flow.get_session(
                         "control-live-test"
                     )

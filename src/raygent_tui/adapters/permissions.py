@@ -17,6 +17,8 @@ class OperatorAllowDecision:
     message: str = "operator allowed"
     decision_reason: str = "operator"
     updated_input: object = None
+    tool_use_id: str | None = None
+    accept_feedback: str | None = None
 
 
 @dataclass(frozen=True)
@@ -315,7 +317,7 @@ def _permission_choices(decision: object) -> tuple[str, ...]:
     choices = ["allow", "deny"]
     for suggestion in _sequence(_get(decision, "suggestions")):
         text = _permission_choice_label(suggestion)
-        if text:
+        if text and not _is_bypass_permission_choice(text):
             choices.append(text)
     return tuple(dict.fromkeys(choices))
 
@@ -332,11 +334,11 @@ def _permission_choice_label(suggestion: object) -> str:
     suggestion_type = _str(_get(suggestion, "type"))
     destination = _str(_get(suggestion, "destination"))
     if suggestion_type == "addRules":
-        return _rule_update_label("allow rule", suggestion, destination)
+        return _rule_update_label("add", suggestion, destination)
     if suggestion_type == "replaceRules":
-        return _rule_update_label("replace rule", suggestion, destination)
+        return _rule_update_label("replace", suggestion, destination)
     if suggestion_type == "removeRules":
-        return _rule_update_label("remove rule", suggestion, destination)
+        return _rule_update_label("remove", suggestion, destination)
     if suggestion_type == "setMode":
         mode = _str(_get(suggestion, "mode")) or "unknown"
         return _with_destination(f"set mode {mode}", destination)
@@ -347,14 +349,17 @@ def _permission_choice_label(suggestion: object) -> str:
     return _squash(str(suggestion))
 
 
+def _is_bypass_permission_choice(label: str) -> bool:
+    return "bypasspermissions" in label.replace("_", "").lower()
+
+
 def _rule_update_label(action: str, suggestion: object, destination: str | None) -> str:
     behavior = _str(_get(suggestion, "behavior"))
-    if behavior:
-        action = f"{behavior} rule"
+    rule_action = f"{action} {behavior} rule" if behavior else f"{action} rule"
     rules = tuple(_rule_value_label(rule) for rule in _sequence(_get(suggestion, "rules")))
     detail = ", ".join(rule for rule in rules if rule)
     return _with_destination(
-        f"{action}: {detail}" if detail else action,
+        f"{rule_action}: {detail}" if detail else rule_action,
         destination,
     )
 

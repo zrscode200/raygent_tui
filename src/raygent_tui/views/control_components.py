@@ -220,6 +220,34 @@ CONTROL_SCREEN_CSS = """
     margin-top: 1;
 }
 
+#control-permission-queue {
+    height: auto;
+    margin-bottom: 1;
+}
+
+.control-permission-queue-title {
+    color: $text-muted;
+    text-style: bold;
+    padding: 0 1;
+}
+
+.control-permission-row {
+    height: auto;
+    padding: 0 1;
+    border-left: solid $warning;
+    color: $warning;
+}
+
+.control-permission-recent {
+    border-left: solid $surface;
+    color: $text-muted;
+}
+
+.control-permission-empty {
+    color: $text-muted;
+    padding: 0 1;
+}
+
 #control-conversation {
     height: 1fr;
     border: solid $surface;
@@ -492,6 +520,15 @@ def build_inspector(state: ControlUiState) -> Vertical:
             classes="control-inspector-section",
         ),
         Static("Permissions", classes="control-inspector-tab control-inspector-section"),
+        Vertical(
+            Static(
+                "No live permission queue.",
+                id="control-permission-queue-empty",
+                classes="control-permission-empty",
+            ),
+            id="control-permission-queue",
+            classes="control-inspector-section",
+        ),
         Static(
             "No permission selected.",
             id="control-inspector-permissions",

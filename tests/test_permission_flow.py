@@ -85,10 +85,33 @@ class FakeAddPermissionRules:
 
 
 @dataclass(frozen=True)
+class FakeReplacePermissionRules:
+    destination: str
+    rules: tuple[FakePermissionRuleValue, ...]
+    behavior: str
+    type: Literal["replaceRules"] = "replaceRules"
+
+
+@dataclass(frozen=True)
+class FakeRemovePermissionRules:
+    destination: str
+    rules: tuple[FakePermissionRuleValue, ...]
+    behavior: str
+    type: Literal["removeRules"] = "removeRules"
+
+
+@dataclass(frozen=True)
 class FakeAddWorkingDirectories:
     destination: str
     directories: tuple[str, ...]
     type: Literal["addDirectories"] = "addDirectories"
+
+
+@dataclass(frozen=True)
+class FakeRemoveWorkingDirectories:
+    destination: str
+    directories: tuple[str, ...]
+    type: Literal["removeDirectories"] = "removeDirectories"
 
 
 @dataclass(frozen=True)
@@ -186,11 +209,29 @@ class OperatorPermissionDecisionFlowTests(unittest.TestCase):
                         rules=(FakePermissionRuleValue("Write", "README.md"),),
                         behavior="allow",
                     ),
+                    FakeReplacePermissionRules(
+                        destination="projectSettings",
+                        rules=(FakePermissionRuleValue("Read", "/repo"),),
+                        behavior="ask",
+                    ),
+                    FakeRemovePermissionRules(
+                        destination="localSettings",
+                        rules=(FakePermissionRuleValue("Bash", "npm test"),),
+                        behavior="deny",
+                    ),
                     FakeAddWorkingDirectories(
                         destination="localSettings",
                         directories=("/repo",),
                     ),
+                    FakeRemoveWorkingDirectories(
+                        destination="session",
+                        directories=("/tmp/old",),
+                    ),
                     FakeSetPermissionMode(destination="session", mode="acceptEdits"),
+                    FakeSetPermissionMode(
+                        destination="session",
+                        mode="bypassPermissions",
+                    ),
                 )
             ),
             description=request.description,
@@ -203,11 +244,15 @@ class OperatorPermissionDecisionFlowTests(unittest.TestCase):
                 (
                     "allow",
                     "deny",
-                    "allow rule: Write(README.md) [session]",
+                    "add allow rule: Write(README.md) [session]",
+                    "replace ask rule: Read(/repo) [projectSettings]",
+                    "remove deny rule: Bash(npm test) [localSettings]",
                     "add directory: /repo [localSettings]",
+                    "remove directory: /tmp/old [session]",
                     "set mode acceptEdits [session]",
                 ),
             )
+            self.assertNotIn("bypassPermissions", " ".join(summary.choices))
             return FakeAllowDecision()
 
         flow = OperatorPermissionDecisionFlow(responder, session_id="sess-live")

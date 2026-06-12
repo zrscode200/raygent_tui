@@ -4,7 +4,7 @@ import asyncio
 import unittest
 from dataclasses import dataclass
 
-from textual.widgets import DataTable
+from textual.widgets import Button, DataTable, Static
 
 from raygent_tui.tui import DecisionsDemoApp
 from raygent_tui.views.decisions import DecisionScreen, PermissionDecisionDialog
@@ -119,6 +119,86 @@ class DecisionScreenTests(unittest.TestCase):
                 self.assertIs(app.screen, screen)
                 audit = screen.query_one("#dec-audit", DataTable)
                 self.assertTrue(audit.row_count > 0)
+
+        asyncio.run(_run())
+
+    def test_permission_dialog_renders_safe_suggestion_choices(self) -> None:
+        @dataclass(frozen=True)
+        class _Summary:
+            source_id: str = "tu-write"
+            tool_name: str = "Write"
+            reason: str = "test reason"
+            prompt: str = "Permission required."
+            tool_input: object = None
+            affected_scope: str = "README.md"
+            choices: tuple[str, ...] = ()
+
+        summary = _Summary(
+            tool_input={
+                "path": "README.md",
+                "content": "secret draft",
+                "command": "echo $DEEPSEEK_API_KEY",
+            },
+            choices=(
+                "allow",
+                "deny",
+                "add allow rule: Write(README.md) [session]",
+                "allow once",
+                "set mode bypassPermissions [session]",
+            ),
+        )
+
+        async def _run() -> None:
+            app = DecisionsDemoApp()
+            async with app.run_test(size=(120, 30)) as pilot:
+                loop = asyncio.get_running_loop()
+                decision_future: asyncio.Future[object] = loop.create_future()
+
+                def _resolve(decision: object | None) -> None:
+                    if not decision_future.done():
+                        decision_future.set_result(decision)
+
+                await app.push_screen(
+                    PermissionDecisionDialog(summary),
+                    callback=_resolve,
+                )
+                await pilot.pause()
+
+                detail = app.screen.query_one("#dec-dialog-detail", Static)
+                rendered_detail = str(detail.render())
+                self.assertIn("Input: path=README.md", rendered_detail)
+                self.assertNotIn("secret draft", rendered_detail)
+                self.assertNotIn("DEEPSEEK", rendered_detail)
+
+                supported = app.screen.query_one(
+                    "#dec-dialog-choice-suggestion-0",
+                    Button,
+                )
+                staged = app.screen.query_one(
+                    "#dec-dialog-choice-suggestion-1",
+                    Button,
+                )
+                self.assertFalse(supported.disabled)
+                self.assertTrue(staged.disabled)
+                choice_text = "\n".join(
+                    str(button.render())
+                    for button in app.screen.query(".dec-dialog-choice")
+                )
+                self.assertIn("add allow rule", choice_text)
+                self.assertIn("Staged: allow once", choice_text)
+                self.assertNotIn("bypassPermissions", choice_text)
+
+                self.assertTrue(await pilot.click("#dec-dialog-choice-suggestion-0"))
+                decision = await asyncio.wait_for(decision_future, timeout=1.0)
+                self.assertEqual(getattr(decision, "behavior", None), "allow")
+                self.assertEqual(
+                    getattr(decision, "accept_feedback", None),
+                    "add allow rule: Write(README.md) [session]",
+                )
+                self.assertEqual(
+                    getattr(decision, "decision_reason", None),
+                    "operator selected permission suggestion",
+                )
 
         asyncio.run(_run())
 
