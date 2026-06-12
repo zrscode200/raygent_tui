@@ -31,11 +31,16 @@ operator decision flow V0 are complete:
 - `RaygentRuntimeProfile` records TUI-side operator metadata for provider
   profile, model, tools, context, permissions, persistence, memory/coordinator
   presence, and observability without owning those runtime services.
+- `raygent-tui control` now exposes a permission/autonomy center over those
+  seams: pending and recent permission asks become selectable inspector queue
+  rows, Raygent-shaped suggestions become safe modal choices, live attention
+  state is summarized in the cockpit pulse, and goal lifecycle facts render in
+  a status-only Goals inspector.
 
 This foundation does not attach to a daemon, mutate Raygent state, execute real
-tools, bypass permission policy, or choose a TUI framework. Rich has been
-adopted for enhanced CLI rendering and Textual for the interactive TUI surface
-(workspace home, session review, keyboard navigation via `raygent-tui tui`).
+tools, or bypass permission policy. Rich has been adopted for enhanced CLI
+rendering and Textual for the interactive TUI surface, including workspace
+home, session review, live SDK screens, and the control cockpit.
 
 ## First Adapter Mode: Replay
 
@@ -354,7 +359,7 @@ sorts recent work first, and renders a chat-first operator cockpit with:
 - compact activity timelines under assistant answers for tool calls, permission
   waits, agent-loop/reasoning summaries, artifacts, and runtime status events;
 - a collapsed-by-default selected-object inspector wedge with sections for
-  Events, Reasoning / Agent Loop, Permissions, Tools, and Artifacts;
+  Events, Reasoning / Agent Loop, Goals, Permissions, Tools, and Artifacts;
 - a quiet command deck that expands only when opened, while the composer
   remains prompt-first and still supports slash commands plus metadata-only
   model profile selection;
@@ -378,7 +383,12 @@ available while the run is active:
   attached session wrapper;
 - pending permission asks open the permission inspector/status before the
   allow/deny modal is answered;
-- recent permission decisions remain visible after resolution.
+- pending asks and recent decisions render as selectable inspector queue rows
+  with safe tool name, scope, input-summary, and decision/status copy;
+- recent permission decisions remain visible after resolution;
+- Raygent goal events route to a Goals inspector section with status,
+  continuation, terminal state, token usage/budget, blocked counts, latest
+  event, artifact refs, and safe metadata where available.
 
 The control workspace still does not own runtime policy. Provider profiles are
 metadata and factory defaults; provider construction still happens only through
@@ -387,9 +397,28 @@ and `/model` command update the same persisted profile metadata and
 model-settings summary; neither path reads credentials, creates SDK clients, or
 changes account policy inside the TUI. Tools, context, permission modes, abort,
 close, transcript/output handles, and yielded SDK events remain Raygent-owned.
-The TUI only renders state, asks the operator for supported allow/deny
-decisions, and returns those Raygent-shaped decisions through the
-installed permission handler.
+The TUI only renders state, asks the operator for supported permission
+decisions, and returns Raygent-shaped decisions through the installed permission
+handler.
+
+The cockpit live pulse uses one attention model for permission waits, failed
+runs, abort requested/aborted runs, completed runs, running state, ready state,
+and stale-scroll Jump to live state. It is an in-workspace status surface only:
+it does not send OS/global notifications, start background daemons, or create
+external alert channels.
+
+Raygent-provided permission suggestions are exposed conservatively. Allow and
+deny remain baseline choices. Supported suggestions can carry rule updates,
+permission-mode changes, or working-directory updates back as
+Raygent-compatible accept feedback; unsupported suggestions are displayed as
+staged/disabled options instead of being treated as allow. Any suggestion that
+would expose `bypassPermissions` is filtered out before operator rendering.
+
+Goal actions are explicitly staged. `/goal` and selected-goal action status
+copy report that pause/resume/cancel are disabled until the attached TUI
+session exposes a stable Raygent-owned `GoalRuntime` handle. The control
+workspace does not create a shadow goal runtime, parse product goal commands,
+or decide continuation policy.
 
 The control inspector deliberately avoids raw payload display by default.
 Structured tool input/output and permission debug payload values are summarized
@@ -402,8 +431,10 @@ raw artifact content remains outside the default inspector text.
 Known current limits:
 
 - the control workspace is local-process SDK attach, not a daemon/socket client;
-- search, export, and goal action commands are still staged until their backing
+- search and export commands are still staged until their backing
   runtime/product surfaces are wired;
+- goal action commands are status-only until a stable attached `GoalRuntime`
+  handle is available;
 - the raw `raygent-tui live-sdk` command remains the fallback for inspecting the
   lower-level live SDK screen directly.
 
@@ -426,7 +457,15 @@ not execute real tools and do not import `raygent_harness`. The adapter rejects
 non-`PermissionDecision`-shaped responses instead of manufacturing allow/deny
 objects, so the UI cannot silently bypass Raygent policy.
 
-The next product step after this slice is deciding the richer TUI framework and
-operator workspace layout. Daemon or socket transport should wait until replay,
-in-process observation, and decision flow prove what must cross a process
-boundary.
+Suggestion choices are a presentation layer over Raygent's ask data. The TUI
+can label add/replace/remove rule suggestions, set-mode suggestions, and
+add/remove directory suggestions. Selecting a supported suggestion returns an
+allow-shaped decision with the original tool-use id and `accept_feedback`
+label. The adapter does not persist permission rules, mutate permission modes,
+or execute tools; Raygent decides what the returned feedback means.
+
+The next product steps are wiring more Raygent-owned runtime handles into the
+operator cockpit, especially a stable attached `GoalRuntime` handle, plus
+search/export surfaces for long-running work review. Daemon or socket transport
+should still wait until the local control workspace proves which facts and
+actions must cross a process boundary.

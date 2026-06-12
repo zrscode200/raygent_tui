@@ -31,6 +31,9 @@ boundary intentionally small:
   rail, live pulse, chat-forward conversation center, mini activity timelines,
   selected-object inspector, composer command center, and in-place live SDK
   runs;
+- a permission/autonomy center inside the control cockpit with pending/recent
+  permission queue rows, safe Raygent-shaped suggestion choices, unified live
+  attention states, and staged goal-status affordances;
 - runtime API and design notes for the real Raygent adapter.
 
 When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
@@ -63,7 +66,9 @@ workspace. The center stays chat-forward: `You` and `Raygent` messages remain
 primary, while tool calls, permission waits, compaction or agent-loop updates,
 and artifact/status events appear as compact activity timeline chips under the
 assistant answer. Selecting a chip opens the right inspector wedge and routes
-details to Events, Agent Loop, Permissions, Tools, or Artifacts.
+details to Events, Agent Loop, Goals, Permissions, Tools, or Artifacts.
+Goal events route to a Goals inspector section when Raygent transcripts expose
+goal lifecycle data.
 
 The inspector is collapsed by default so the chat remains the workspace. It
 opens when the operator selects an activity chip, asks for details, opens the
@@ -84,8 +89,24 @@ follow-up prompts reuse the attached session, `/abort` delegates to Raygent's
 session abort, the live pulse shows repo/session/provider/run state, and the
 mouse-selectable Jump to live affordance clears stale live-position state.
 Pending permission asks are visible in the permission inspector before the
-allow/deny modal is answered. Structured tool, artifact, and permission payloads
-are summarized by shape rather than raw values in the control inspector.
+allow/deny modal is answered. The inspector keeps pending asks and recent
+decisions as selectable queue rows, and the live pulse gives permission waits
+priority over lower-urgency states. When Raygent supplies permission
+suggestions, the modal renders supported choices for rule updates, mode
+changes, and working-directory updates while keeping allow/deny as the baseline;
+unsupported suggestions are staged and `bypassPermissions` is never exposed.
+Structured tool, artifact, and permission payloads are summarized by shape
+rather than raw values in the control inspector.
+
+The live pulse is the cockpit attention surface for permission waits, failed
+runs, abort requested/aborted runs, completed runs, running state, ready state,
+and stale-scroll Jump to live state. It does not send OS/global notifications.
+
+The Goals inspector is status-only for now. It can show Raygent goal status,
+continuation, terminal state, token usage/budget, blocked counts, latest event,
+artifact refs, and safe metadata when those facts appear in the transcript or
+live read model. `/goal` and selected-goal actions remain staged until the
+attached session exposes a stable Raygent-owned `GoalRuntime` handle.
 
 `raygent-tui live-sdk` opens a real Raygent SDK live console. The command starts
 one SDK session with an explicit initial prompt and working directory. Provider
