@@ -23,6 +23,7 @@ from raygent_tui.live_sdk import (
     load_provider,
     runtime_profile_from_launch,
 )
+from raygent_tui.live_control import LiveSDKController
 from raygent_tui.tui import LiveSDKApp
 from raygent_tui.views.decisions import PermissionDecisionDialog
 from raygent_tui.views.live_sdk import LiveSDKScreen
@@ -65,6 +66,7 @@ class _FakeAttachedSession:
         context_profile: str = "project",
         runtime_metadata: dict[str, object] | None = None,
         factory_mode: str = "RaygentFactory",
+        close_error: Exception | None = None,
     ) -> None:
         self._events = events
         self._delay = delay
@@ -78,6 +80,7 @@ class _FakeAttachedSession:
         self.is_closed = False
         self.abort_called = False
         self.close_kwargs: dict[str, object] | None = None
+        self.close_error = close_error
         self.run_prompts: list[str] = []
 
     async def run_prompt(
@@ -105,6 +108,8 @@ class _FakeAttachedSession:
 
     async def close(self, **kwargs: object) -> bool:
         self.close_kwargs = kwargs
+        if self.close_error is not None:
+            raise self.close_error
         self.is_closed = True
         return True
 
@@ -520,6 +525,126 @@ class LiveSDKTests(unittest.TestCase):
         self.assertIs(kwargs["permission_context"], permission_context)
         self.assertIs(kwargs["permission_responder"], permission_responder)
 
+    def test_live_sdk_controller_runs_prompt_and_emits_snapshot(self) -> None:
+        attached = _FakeAttachedSession(_events())
+        controller = LiveSDKController(
+            attached,
+            "Say hello",
+            label="SDK Live Test",
+            session_id="live-sdk-test",
+        )
+        recorded: list[object] = []
+
+        async def _run() -> None:
+            turn_number = controller.begin_turn("Say hello")
+            self.assertEqual(turn_number, 1)
+
+            snapshot = await controller.run_turn(
+                "Say hello",
+                on_recorded=recorded.append,
+            )
+
+            self.assertEqual(attached.run_prompts, ["Say hello"])
+            self.assertEqual(len(recorded), 3)
+            self.assertEqual(snapshot.session_id, "live-sdk-test")
+            self.assertEqual(snapshot.state, "ready")
+            self.assertEqual(snapshot.event_count, 3)
+            self.assertEqual(snapshot.session.summary.message_count, 1)
+            self.assertIn("SDK Live Test ready - 3 events", snapshot.status)
+            self.assertIn("Turn: 1", snapshot.meta_lines)
+            self.assertIn("Session: live-sdk-test", snapshot.inspector)
+
+        asyncio.run(_run())
+
+    def test_live_sdk_controller_abort_and_close_delegate_to_session(self) -> None:
+        attached = _FakeAttachedSession(_events())
+        controller = LiveSDKController(
+            attached,
+            "Say hello",
+            label="SDK Live Test",
+            session_id="live-sdk-test",
+        )
+
+        async def _run() -> None:
+            controller.request_abort()
+            self.assertTrue(controller.turn_aborted)
+            self.assertTrue(attached.abort_called)
+
+            error = await controller.close_after_abort()
+
+            self.assertIsNone(error)
+            self.assertFalse(controller.accepting_prompts)
+            self.assertTrue(controller.attached_closed)
+            self.assertTrue(attached.is_closed)
+            self.assertEqual(
+                attached.close_kwargs,
+                {"drain_memory_extractions_timeout_s": 0.1},
+            )
+
+        asyncio.run(_run())
+
+    def test_live_sdk_controller_run_turn_reports_abort_before_close(self) -> None:
+        attached = _FakeAttachedSession(_events())
+        controller = LiveSDKController(
+            attached,
+            "Say hello",
+            label="SDK Live Test",
+            session_id="live-sdk-test",
+        )
+
+        async def _run() -> None:
+            controller.begin_turn("Say hello")
+
+            def _request_abort(_message: object) -> None:
+                if not controller.turn_aborted:
+                    controller.request_abort()
+
+            snapshot = await controller.run_turn(
+                "Say hello",
+                on_recorded=_request_abort,
+            )
+
+            self.assertEqual(snapshot.state, "aborted")
+            self.assertFalse(snapshot.attached_closed)
+            self.assertTrue(snapshot.accepting_prompts)
+            self.assertFalse(attached.is_closed)
+            self.assertTrue(attached.abort_called)
+
+            close_error = await controller.close_after_abort()
+            self.assertIsNone(close_error)
+            closed_snapshot = controller.snapshot(state="aborted_closed")
+            self.assertEqual(closed_snapshot.state, "aborted_closed")
+            self.assertTrue(closed_snapshot.attached_closed)
+            self.assertFalse(closed_snapshot.accepting_prompts)
+            self.assertTrue(attached.is_closed)
+
+        asyncio.run(_run())
+
+    def test_live_sdk_controller_resolves_permission_asks(self) -> None:
+        permission_controller = LivePermissionController()
+        attached = _FakeAttachedSession(_events())
+        controller = LiveSDKController(
+            attached,
+            "Say hello",
+            label="SDK Live Test",
+            session_id="live-sdk-test",
+            permission_controller=permission_controller,
+        )
+        expected_decision = object()
+
+        async def _run() -> None:
+            response_task = asyncio.create_task(
+                permission_controller.respond("Allow write?", object())
+            )
+            ask = await asyncio.wait_for(controller.next_permission_ask(), timeout=1.0)
+            self.assertIsNotNone(ask)
+            controller.resolve_permission_ask(ask, expected_decision)
+
+            decision = await asyncio.wait_for(response_task, timeout=1.0)
+            self.assertIs(decision, expected_decision)
+
+        asyncio.run(_run())
+
     def test_live_sdk_app_runs_prompt_and_renders_timeline(self) -> None:
         attached = _FakeAttachedSession(_events())
 
@@ -691,6 +816,34 @@ class LiveSDKTests(unittest.TestCase):
                 self.assertIn("aborted and closed", str(status.render()))
                 self.assertTrue(prompt_input.disabled)
                 self.assertTrue(attached.is_closed)
+
+        asyncio.run(_run())
+
+        self.assertTrue(attached.abort_called)
+
+    def test_live_sdk_screen_abort_reports_close_failure(self) -> None:
+        attached = _FakeAttachedSession(
+            _events(),
+            delay=0.05,
+            close_error=RuntimeError("close exploded"),
+        )
+
+        async def _run() -> None:
+            app = LiveSDKApp(
+                attached,
+                "Say hello",
+                label="SDK Live Test",
+                session_id="live-sdk-test",
+            )
+            async with app.run_test(size=(120, 30)) as pilot:
+                await pilot.press("a")
+                await pilot.pause(0.4)
+                status = app.screen.query_one("#sdk-live-status", Static)
+                prompt_input = app.screen.query_one("#sdk-live-input", Input)
+                self.assertIn("close exploded", str(status.render()))
+                self.assertNotIn("aborted and closed", str(status.render()))
+                self.assertTrue(prompt_input.disabled)
+                self.assertFalse(attached.is_closed)
 
         asyncio.run(_run())
 

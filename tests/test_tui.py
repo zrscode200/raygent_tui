@@ -4,17 +4,26 @@ import asyncio
 import json
 import tempfile
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 
 from textual.widgets import DataTable, Input, ListView, Static
 
+from raygent_tui.adapters.permissions import OperatorPermissionDecisionFlow
 from raygent_tui.adapters.sdk import SDKSessionAdapter
 from raygent_tui.adapters.sdk import RaygentSDKUnavailableError
+from raygent_tui.control import (
+    ControlSessionRow,
+    control_goal_snapshot_from_event,
+    control_inspector_detail_for_ref,
+    control_messages_from_spine,
+    session_detail_for_row,
+)
 from raygent_tui.live_sdk import LiveSDKLaunchConfig
 from raygent_tui.tui import ControlApp, RaygentTuiApp
+from raygent_tui.views.decisions import PermissionDecisionDialog
 from raygent_tui.views.control import ControlScreen
 from raygent_tui.views.home import HomeScreen
-from raygent_tui.views.live_sdk import LiveSDKScreen
 from raygent_tui.views.review import ReviewScreen
 
 
@@ -28,8 +37,13 @@ def _write_jsonl(path: Path, entries: tuple[dict[str, object], ...]) -> None:
 class _ControlFakeSDKSession:
     session_id = "control-live-test"
 
+    def __init__(self, *, delay: float = 0.0) -> None:
+        self.delay = delay
+        self.permission_flow: object | None = None
+        self.permission_request: object | None = None
+
     async def run(self, prompt: str, *, callbacks: object | None = None):
-        for event in (
+        events = (
             {
                 "type": "assistant",
                 "session_id": self.session_id,
@@ -43,11 +57,18 @@ class _ControlFakeSDKSession:
                 "result": "done",
                 "created_at": 2.0,
             },
-        ):
+        )
+        for index, event in enumerate(events):
+            if self.delay:
+                await asyncio.sleep(self.delay)
             on_message = getattr(callbacks, "on_message", None)
             if callable(on_message):
                 on_message(event)
             yield event
+            if index == 0 and self.permission_flow is not None:
+                ask = getattr(self.permission_flow, "ask", None)
+                if callable(ask) and self.permission_request is not None:
+                    await ask(self.permission_request)
 
 
 class _ControlFakeAttachedSession:
@@ -60,8 +81,23 @@ class _ControlFakeAttachedSession:
     factory_mode = "RaygentFactory"
     is_closed = False
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        delay: float = 0.0,
+        provider_profile: str = "deepseek",
+        model: str = "deepseek-v4-flash",
+        close_error: Exception | None = None,
+    ) -> None:
         self.run_prompts: list[str] = []
+        self.abort_called = False
+        self.close_kwargs: dict[str, object] | None = None
+        self._delay = delay
+        self.provider_profile = provider_profile
+        self.model = model
+        self.close_error = close_error
+        self.permission_flow: object | None = None
+        self.permission_request: object | None = None
 
     async def run_prompt(
         self,
@@ -73,8 +109,11 @@ class _ControlFakeAttachedSession:
         warnings: tuple[str, ...] = (),
     ) -> SDKSessionAdapter:
         self.run_prompts.append(prompt)
+        session = _ControlFakeSDKSession(delay=self._delay)
+        session.permission_flow = self.permission_flow
+        session.permission_request = self.permission_request
         return await SDKSessionAdapter.run_prompt(
-            _ControlFakeSDKSession(),
+            session,
             prompt,
             callbacks=callbacks,
             session_id=session_id or self.session_id,
@@ -82,9 +121,60 @@ class _ControlFakeAttachedSession:
             warnings=warnings,
         )
 
+    def abort(self) -> None:
+        self.abort_called = True
+
     async def close(self, **kwargs: object) -> bool:
+        self.close_kwargs = kwargs
+        if self.close_error is not None:
+            raise self.close_error
         self.is_closed = True
         return True
+
+
+@dataclass(frozen=True)
+class _ControlPermissionTool:
+    name: str = "Write"
+
+
+@dataclass(frozen=True)
+class _ControlPermissionInput:
+    path: str = "README.md"
+    content: str = "updated"
+
+    def model_dump(self):
+        return {"path": self.path, "content": self.content}
+
+
+@dataclass(frozen=True)
+class _ControlPermissionContext:
+    mode: str = "plan"
+
+
+@dataclass(frozen=True)
+class _ControlToolUseContext:
+    session_id: str = "control-live-test"
+    agent_id: str | None = "agent-main"
+    cwd: str = "/workspace/repo"
+
+
+@dataclass(frozen=True)
+class _ControlAskDecision:
+    behavior: str = "ask"
+    message: str = "Permission required."
+    decision_reason: str = "test reason"
+    suggestions: tuple[object, ...] = ()
+
+
+@dataclass(frozen=True)
+class _ControlPermissionRequest:
+    tool: object = _ControlPermissionTool()
+    input: object = _ControlPermissionInput()
+    tool_use_context: object = _ControlToolUseContext()
+    permission_context: object = _ControlPermissionContext()
+    decision: object = _ControlAskDecision()
+    description: str = "Write README.md"
+    tool_use_id: str = "tu-control-write"
 
 
 class TuiAppTests(unittest.TestCase):
@@ -527,11 +617,13 @@ class TuiAppTests(unittest.TestCase):
                         command_labels,
                         [
                             "Model",
+                            "Details",
                             "Event Log",
                             "Sessions",
                             "Search",
                             "Export",
                             "Abort",
+                            "Goal",
                             "Settings",
                         ],
                     )
@@ -539,7 +631,9 @@ class TuiAppTests(unittest.TestCase):
                     palette_status = screen.query_one(
                         "#control-command-palette-status", Static
                     )
-                    self.assertIn("Selected command: Sessions", str(palette_status.render()))
+                    self.assertIn("Sessions are available", str(palette_status.render()))
+                    self.assertTrue(await pilot.click("#control-command-search"))
+                    self.assertIn("Search is not available yet.", str(palette_status.render()))
                     self.assertTrue(await pilot.click("#control-model-button"))
                     self.assertIn("Provider factory: operator supplied", str(model_settings.render()))
                     self.assertTrue(await pilot.click("#control-command-event-log"))
@@ -589,6 +683,11 @@ class TuiAppTests(unittest.TestCase):
                     )
                     self.assertIn("Credential: DEEPSEEK_API_KEY", rendered_settings)
 
+                    composer.value = "/abort"
+                    screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    status = screen.query_one("#control-command-palette-status", Static)
+                    self.assertIn("No active live Raygent run", str(status.render()))
+
             asyncio.run(_run())
             saved = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertEqual(saved["preferred_provider"], "deepseek")
@@ -635,6 +734,11 @@ class TuiAppTests(unittest.TestCase):
                         "Model: Custom provider (custom)",
                         str(model_settings.render()),
                     )
+                    composer.value = "/model unknown-provider"
+                    screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    status = screen.query_one("#control-command-palette-status", Static)
+                    self.assertIn("Unknown provider profile", str(status.render()))
+                    self.assertNotIn("Selected command: Model", str(status.render()))
 
             asyncio.run(_run())
             saved = json.loads(state_path.read_text(encoding="utf-8"))
@@ -729,7 +833,7 @@ class TuiAppTests(unittest.TestCase):
 
             asyncio.run(_run())
 
-    def test_control_shell_starts_live_sdk_screen_from_prompt(self) -> None:
+    def test_control_shell_embeds_live_sdk_run_from_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             _write_jsonl(
@@ -783,7 +887,7 @@ class TuiAppTests(unittest.TestCase):
                     screen.on_input_submitted(Input.Submitted(composer, composer.value))
                     await pilot.pause(0.5)
 
-                    self.assertIsInstance(app.screen, LiveSDKScreen)
+                    self.assertIsInstance(app.screen, ControlScreen)
                     self.assertEqual(composer.value, "")
                     self.assertEqual(len(created), 1)
                     config = created[0]
@@ -795,6 +899,296 @@ class TuiAppTests(unittest.TestCase):
                     self.assertEqual(config.tools, "none")
                     self.assertEqual(config.context, "none")
                     self.assertEqual(attached.run_prompts, ["run the agent"])
+                    messages = [
+                        str(item.render())
+                        for item in screen.query(".control-message")
+                    ]
+                    self.assertIn("User: run the agent", messages)
+                    self.assertIn("Agent: reply to run the agent", messages)
+                    status = screen.query_one(
+                        "#control-command-palette-status", Static
+                    )
+                    self.assertIn("Raygent Control ready", str(status.render()))
+
+            asyncio.run(_run())
+
+    def test_control_shell_embedded_live_follow_up_preserves_prompt_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _write_jsonl(
+                root / "session.jsonl",
+                (
+                    {
+                        "type": "session_metadata",
+                        "entry_id": "meta",
+                        "session_id": "sess-live-follow-up",
+                        "created_at": 1.0,
+                        "label": "Live Follow",
+                        "cwd": "/workspace/repo",
+                        "mode": "custom",
+                    },
+                ),
+            )
+            state_path = root / "state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "selected_repo": "/workspace/repo",
+                        "selected_session_id": "sess-live-follow-up",
+                        "preferred_provider": "deepseek",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            created: list[LiveSDKLaunchConfig] = []
+            attached = _ControlFakeAttachedSession()
+
+            def _factory(
+                config: LiveSDKLaunchConfig,
+                *,
+                permission_responder: object | None = None,
+            ) -> object:
+                created.append(config)
+                return attached
+
+            async def _run() -> None:
+                app = ControlApp(
+                    str(root),
+                    state_path=str(state_path),
+                    live_session_factory=_factory,
+                )
+                async with app.run_test(size=(140, 36)) as pilot:
+                    await pilot.pause()
+                    screen = app.screen
+                    composer = screen.query_one("#control-composer", Input)
+
+                    composer.value = "first prompt"
+                    screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    await pilot.pause(0.5)
+                    composer.value = "second prompt"
+                    screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    await pilot.pause(0.5)
+
+                    self.assertIsInstance(app.screen, ControlScreen)
+                    self.assertEqual(len(created), 1)
+                    self.assertEqual(attached.run_prompts, ["first prompt", "second prompt"])
+                    messages = [
+                        str(item.render())
+                        for item in screen.query(".control-message")
+                    ]
+                    self.assertEqual(
+                        messages,
+                        [
+                            "User: first prompt",
+                            "Agent: reply to first prompt",
+                            "User: second prompt",
+                            "Agent: reply to second prompt",
+                        ],
+                    )
+
+            asyncio.run(_run())
+
+    def test_control_shell_keeps_attached_provider_model_after_model_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _write_jsonl(
+                root / "session.jsonl",
+                (
+                    {
+                        "type": "session_metadata",
+                        "entry_id": "meta",
+                        "session_id": "sess-live-model-sticky",
+                        "created_at": 1.0,
+                        "label": "Live Model",
+                        "cwd": "/workspace/repo",
+                        "mode": "custom",
+                    },
+                ),
+            )
+            state_path = root / "state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "selected_repo": "/workspace/repo",
+                        "selected_session_id": "sess-live-model-sticky",
+                        "preferred_provider": "deepseek",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            attached = _ControlFakeAttachedSession(
+                provider_profile="deepseek",
+                model="deepseek-v4-flash",
+            )
+
+            def _factory(
+                config: LiveSDKLaunchConfig,
+                *,
+                permission_responder: object | None = None,
+            ) -> object:
+                return attached
+
+            async def _run() -> None:
+                app = ControlApp(
+                    str(root),
+                    state_path=str(state_path),
+                    live_session_factory=_factory,
+                )
+                async with app.run_test(size=(140, 36)) as pilot:
+                    await pilot.pause()
+                    screen = app.screen
+                    composer = screen.query_one("#control-composer", Input)
+
+                    composer.value = "first prompt"
+                    screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    await pilot.pause(0.5)
+                    self.assertEqual(
+                        screen._selected_detail.spine.session.provider_model,
+                        "deepseek/deepseek-v4-flash",
+                    )
+
+                    composer.value = "/model openai"
+                    screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    composer.value = "second prompt"
+                    screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    await pilot.pause(0.5)
+
+                    self.assertEqual(attached.run_prompts, ["first prompt", "second prompt"])
+                    self.assertEqual(
+                        screen._selected_detail.spine.session.provider_model,
+                        "deepseek/deepseek-v4-flash",
+                    )
+
+            asyncio.run(_run())
+
+    def test_control_shell_abort_stops_embedded_live_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _write_jsonl(
+                root / "session.jsonl",
+                (
+                    {
+                        "type": "session_metadata",
+                        "entry_id": "meta",
+                        "session_id": "sess-live-abort",
+                        "created_at": 1.0,
+                        "label": "Live Abort",
+                        "cwd": "/workspace/repo",
+                        "mode": "custom",
+                    },
+                ),
+            )
+            state_path = root / "state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "selected_repo": "/workspace/repo",
+                        "selected_session_id": "sess-live-abort",
+                        "preferred_provider": "deepseek",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            attached = _ControlFakeAttachedSession(delay=0.05)
+
+            def _factory(
+                config: LiveSDKLaunchConfig,
+                *,
+                permission_responder: object | None = None,
+            ) -> object:
+                return attached
+
+            async def _run() -> None:
+                app = ControlApp(
+                    str(root),
+                    state_path=str(state_path),
+                    live_session_factory=_factory,
+                )
+                async with app.run_test(size=(140, 36)) as pilot:
+                    await pilot.pause()
+                    screen = app.screen
+                    composer = screen.query_one("#control-composer", Input)
+                    status = screen.query_one(
+                        "#control-command-palette-status", Static
+                    )
+
+                    composer.value = "run and stop"
+                    screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    await pilot.pause()
+                    screen.on_input_submitted(Input.Submitted(composer, "/abort"))
+                    await pilot.pause(0.3)
+
+                    self.assertIsInstance(app.screen, ControlScreen)
+                    self.assertTrue(attached.abort_called)
+                    self.assertTrue(attached.is_closed)
+                    self.assertIn("aborted and closed", str(status.render()))
+
+            asyncio.run(_run())
+
+    def test_control_shell_abort_reports_close_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _write_jsonl(
+                root / "session.jsonl",
+                (
+                    {
+                        "type": "session_metadata",
+                        "entry_id": "meta",
+                        "session_id": "sess-live-close-fail",
+                        "created_at": 1.0,
+                        "label": "Live Close Fail",
+                        "cwd": "/workspace/repo",
+                        "mode": "custom",
+                    },
+                ),
+            )
+            state_path = root / "state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "selected_repo": "/workspace/repo",
+                        "selected_session_id": "sess-live-close-fail",
+                        "preferred_provider": "deepseek",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            attached = _ControlFakeAttachedSession(
+                delay=0.05,
+                close_error=RuntimeError("close exploded"),
+            )
+
+            def _factory(
+                config: LiveSDKLaunchConfig,
+                *,
+                permission_responder: object | None = None,
+            ) -> object:
+                return attached
+
+            async def _run() -> None:
+                app = ControlApp(
+                    str(root),
+                    state_path=str(state_path),
+                    live_session_factory=_factory,
+                )
+                async with app.run_test(size=(140, 36)) as pilot:
+                    await pilot.pause()
+                    screen = app.screen
+                    composer = screen.query_one("#control-composer", Input)
+                    status = screen.query_one(
+                        "#control-command-palette-status", Static
+                    )
+
+                    composer.value = "run and fail close"
+                    screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    await pilot.pause()
+                    screen.on_input_submitted(Input.Submitted(composer, "/abort"))
+                    await pilot.pause(0.3)
+
+                    self.assertTrue(attached.abort_called)
+                    self.assertFalse(attached.is_closed)
+                    self.assertIn("close exploded", str(status.render()))
+                    self.assertNotIn("aborted and closed", str(status.render()))
 
             asyncio.run(_run())
 
@@ -917,13 +1311,360 @@ class TuiAppTests(unittest.TestCase):
                     screen.on_input_submitted(Input.Submitted(composer, composer.value))
                     await pilot.pause(0.5)
 
-                    self.assertIsInstance(app.screen, LiveSDKScreen)
+                    self.assertIsInstance(app.screen, ControlScreen)
                     self.assertEqual(created[0].tools, "project")
                     self.assertEqual(created[0].context, "project")
                     self.assertEqual(created[0].permission_mode, "plan")
                     self.assertIsNotNone(responders[0])
+                    self.assertEqual(attached.run_prompts, ["run with tools"])
 
             asyncio.run(_run())
+
+    def test_control_shell_embedded_permission_ask_is_visible_and_resolved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _write_jsonl(
+                root / "session.jsonl",
+                (
+                    {
+                        "type": "session_metadata",
+                        "entry_id": "meta",
+                        "session_id": "sess-permission",
+                        "created_at": 1.0,
+                        "label": "Permission",
+                        "cwd": "/workspace/repo",
+                        "mode": "custom",
+                    },
+                ),
+            )
+            state_path = root / "state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "selected_repo": "/workspace/repo",
+                        "selected_session_id": "sess-permission",
+                        "preferred_provider": "deepseek",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            attached = _ControlFakeAttachedSession()
+
+            def _factory(
+                config: LiveSDKLaunchConfig,
+                *,
+                permission_responder: object | None = None,
+            ) -> object:
+                assert callable(permission_responder)
+                attached.permission_flow = OperatorPermissionDecisionFlow(
+                    permission_responder,
+                    session_id="control-live-test",
+                    label="Raygent Control",
+                )
+                attached.permission_request = _ControlPermissionRequest()
+                return attached
+
+            async def _run() -> None:
+                app = ControlApp(
+                    str(root),
+                    state_path=str(state_path),
+                    live_session_factory=_factory,
+                )
+                async with app.run_test(size=(140, 36)) as pilot:
+                    await pilot.pause()
+                    screen = app.screen
+                    composer = screen.query_one("#control-composer", Input)
+                    tools = screen.query_one("#control-tools")
+                    context = screen.query_one("#control-context")
+                    permission_mode = screen.query_one("#control-permission-mode")
+                    permissions_panel = screen.query_one(
+                        "#control-inspector-permissions", Static
+                    )
+
+                    tools.value = "project"
+                    context.value = "project"
+                    permission_mode.value = "plan"
+                    composer.value = "run with permission"
+                    screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    await pilot.pause()
+
+                    self.assertIsInstance(app.screen, PermissionDecisionDialog)
+                    self.assertIn(
+                        "Pending live permissions",
+                        str(permissions_panel.render()),
+                    )
+                    self.assertIn("Write", str(permissions_panel.render()))
+                    self.assertIn("scope=README.md", str(permissions_panel.render()))
+                    self.assertNotIn("content=updated", str(permissions_panel.render()))
+
+                    await pilot.press("a")
+                    await pilot.pause(0.5)
+
+                    self.assertIsInstance(app.screen, ControlScreen)
+                    self.assertEqual(attached.run_prompts, ["run with permission"])
+                    self.assertIn(
+                        "Recent permission decisions",
+                        str(permissions_panel.render()),
+                    )
+                    self.assertIn("allow", str(permissions_panel.render()))
+                    permission_session = attached.permission_flow.get_session(
+                        "control-live-test"
+                    )
+                    self.assertEqual(permission_session.decisions[0].state, "allowed")
+                    permission_detail = control_inspector_detail_for_ref(
+                        screen._selected_detail.spine,
+                        screen._selected_detail.spine.permissions[0].ref,
+                    )
+                    self.assertIn("Permission: allowed", permission_detail.text)
+                    self.assertNotIn("content", permission_detail.text)
+                    self.assertNotIn("updated", permission_detail.text)
+
+            asyncio.run(_run())
+
+    def test_control_session_detail_builds_runtime_object_spine(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            transcript_path = root / "session.jsonl"
+            _write_jsonl(
+                transcript_path,
+                (
+                    {
+                        "type": "session_metadata",
+                        "entry_id": "meta",
+                        "session_id": "sess-spine",
+                        "created_at": 1.0,
+                        "label": "Spine",
+                        "cwd": "/workspace/repo",
+                        "mode": "deepseek/deepseek-v4-flash",
+                    },
+                    {
+                        "type": "message",
+                        "entry_id": "user",
+                        "session_id": "sess-spine",
+                        "created_at": 2.0,
+                        "message": {"role": "user", "content": "inspect state"},
+                    },
+                    {
+                        "type": "message",
+                        "entry_id": "assistant",
+                        "session_id": "sess-spine",
+                        "created_at": 3.0,
+                        "message": {"role": "assistant", "content": "Checking."},
+                    },
+                    {
+                        "type": "stream_event",
+                        "entry_id": "tool",
+                        "session_id": "sess-spine",
+                        "created_at": 4.0,
+                        "event": {
+                            "type": "tool_call",
+                            "name": "Read",
+                            "input": {
+                                "path": "README.md",
+                                "content": "raw input secret",
+                            },
+                            "output": {
+                                "summary": "summary",
+                                "content": "raw output secret",
+                            },
+                            "permission_decision": "allowed",
+                            "duration": "5ms",
+                        },
+                    },
+                    {
+                        "type": "stream_event",
+                        "entry_id": "permission",
+                        "session_id": "sess-spine",
+                        "created_at": 5.0,
+                        "event": {
+                            "type": "permission_request",
+                            "decision": "denied",
+                            "tool_name": "Write",
+                            "scope": "repo",
+                        },
+                    },
+                    {
+                        "type": "stream_event",
+                        "entry_id": "thinking",
+                        "session_id": "sess-spine",
+                        "created_at": 5.5,
+                        "event": {
+                            "type": "thinking_delta",
+                            "thinking": "hidden chain-of-thought",
+                            "reasoning": "secret reasoning",
+                            "cot": "secret cot",
+                            "status": "internal",
+                        },
+                    },
+                    {
+                        "type": "stream_event",
+                        "entry_id": "goal",
+                        "session_id": "sess-spine",
+                        "created_at": 6.0,
+                        "event": {
+                            "type": "goal_turn_started",
+                            "id": "goal-event-1",
+                            "sequence": 1,
+                            "goal_id": "goal-1",
+                            "session_id": "sess-spine",
+                            "status": "active",
+                            "version": 1,
+                            "data": {
+                                "goal_id": "goal-1",
+                                "session_id": "sess-spine",
+                                "status": "active",
+                                "turn_count": 2,
+                                "tokens_used": 44,
+                                "objective_char_count": 12,
+                                "prompt": "raw prompt must not be surfaced",
+                                "file_path": "/secret/source.py",
+                                "provider_payload": {"raw": True},
+                                "artifacts": [
+                                    {
+                                        "artifact_id": "artifact-1",
+                                        "kind": "diff",
+                                        "description": "planned diff",
+                                        "uri": "raygent://artifact/1",
+                                        "metadata": {
+                                            "line_count": 3,
+                                            "content": "raw file payload",
+                                        },
+                                    }
+                                ],
+                            },
+                        },
+                    },
+                ),
+            )
+            row = ControlSessionRow(
+                repo="/workspace/repo",
+                repo_label="repo (/workspace/repo)",
+                session_id="sess-spine",
+                title="Spine",
+                last_prompt="inspect state",
+                status="replay",
+                provider_model="deepseek/deepseek-v4-flash",
+                last_used="6",
+                updated_at=6.0,
+                transcript_path=transcript_path,
+            )
+
+            detail = session_detail_for_row(row)
+
+            self.assertEqual(detail.messages, control_messages_from_spine(detail.spine))
+            self.assertEqual(detail.spine.repo.path, "/workspace/repo")
+            self.assertEqual(detail.spine.session.session_id, "sess-spine")
+            self.assertEqual(detail.spine.session.model_profile_ref.id, "model-profile:deepseek")
+            self.assertEqual(detail.spine.run.status, "replay")
+            self.assertEqual([turn.role for turn in detail.spine.turns], ["user", "agent"])
+            self.assertEqual(detail.spine.tool_calls[0].name, "Read")
+            self.assertEqual(
+                detail.spine.tool_calls[0].input_summary,
+                "[mapping: content, path]",
+            )
+            self.assertEqual(
+                detail.spine.tool_calls[0].output_summary,
+                "[mapping: content, summary]",
+            )
+            self.assertNotIn("raw input secret", detail.spine.tool_calls[0].input_summary)
+            self.assertNotIn("raw output secret", detail.spine.tool_calls[0].output_summary)
+            self.assertEqual(detail.spine.permissions[0].decision, "denied")
+            self.assertEqual(detail.spine.permissions[0].tool_name, "Write")
+            self.assertEqual(detail.spine.goals[0].goal_id, "goal-1")
+            self.assertEqual(detail.spine.goals[0].turn_count, 2)
+            self.assertEqual(detail.spine.goals[0].tokens_used, 44)
+            self.assertEqual(detail.spine.artifacts[0].kind, "diff")
+            self.assertEqual(detail.spine.artifacts[0].metadata["line_count"], 3)
+            self.assertNotIn("prompt", detail.spine.goals[0].metadata)
+            self.assertNotIn("file_path", detail.spine.goals[0].metadata)
+            self.assertNotIn("provider_payload", detail.spine.goals[0].metadata)
+            self.assertNotIn("content", detail.spine.artifacts[0].metadata)
+            self.assertIn(
+                "deepseek",
+                {profile.profile for profile in detail.spine.model_profiles},
+            )
+            self.assertIn(
+                "goal",
+                {item.kind for item in detail.spine.activities},
+            )
+            session_detail = control_inspector_detail_for_ref(
+                detail.spine,
+                detail.spine.session.ref,
+            )
+            run_detail = control_inspector_detail_for_ref(
+                detail.spine,
+                detail.spine.run.ref,
+            )
+            model_detail = control_inspector_detail_for_ref(
+                detail.spine,
+                detail.spine.session.model_profile_ref,
+            )
+            goal_detail = control_inspector_detail_for_ref(
+                detail.spine,
+                detail.spine.goals[0].ref,
+            )
+            artifact_detail = control_inspector_detail_for_ref(
+                detail.spine,
+                detail.spine.artifacts[0].ref,
+            )
+            reasoning_event = next(
+                event
+                for event in detail.spine.events
+                if event.event_type == "thinking_delta"
+            )
+            reasoning_detail = control_inspector_detail_for_ref(
+                detail.spine,
+                reasoning_event.ref,
+            )
+            runtime_event_detail = control_inspector_detail_for_ref(
+                detail.spine,
+                detail.spine.events[-1].ref,
+            )
+            self.assertEqual(session_detail.section, "events")
+            self.assertIn("Type: session", session_detail.text)
+            self.assertIn("Type: run", run_detail.text)
+            self.assertIn("Type: model_profile", model_detail.text)
+            self.assertIn("Type: goal", goal_detail.text)
+            self.assertIn("objective_char_count=12", goal_detail.text)
+            self.assertIn("Type: artifact", artifact_detail.text)
+            self.assertIn("line_count=3", artifact_detail.text)
+            self.assertIn("Event: thinking_delta", reasoning_detail.text)
+            self.assertNotIn("hidden chain-of-thought", reasoning_detail.text)
+            self.assertNotIn("secret reasoning", reasoning_detail.text)
+            self.assertNotIn("secret cot", reasoning_detail.text)
+            self.assertNotIn("thinking=", reasoning_detail.text)
+            self.assertNotIn("reasoning=", reasoning_detail.text)
+            self.assertNotIn("cot=", reasoning_detail.text)
+            self.assertIn("Type: runtime_event", runtime_event_detail.text)
+
+    def test_control_goal_snapshot_from_event_rejects_raw_goal_payload_fields(self) -> None:
+        snapshot = control_goal_snapshot_from_event(
+            {
+                "type": "goal_updated",
+                "sequence": 3,
+                "goal_id": "goal-safe",
+                "session_id": "sess-safe",
+                "status": "blocked",
+                "created_at": 7.0,
+                "data": {
+                    "goal_id": "goal-safe",
+                    "session_id": "sess-safe",
+                    "status": "blocked",
+                    "blocked_turn_count": 2,
+                    "checkpoint_count": 1,
+                    "tool_input": {"path": "secret.py"},
+                    "request": "raw request",
+                },
+            }
+        )
+
+        self.assertIsNotNone(snapshot)
+        assert snapshot is not None
+        self.assertEqual(snapshot.status, "blocked")
+        self.assertEqual(snapshot.blocked_turn_count, 2)
+        self.assertEqual(snapshot.metadata["checkpoint_count"], 1)
+        self.assertNotIn("tool_input", snapshot.metadata)
+        self.assertNotIn("request", snapshot.metadata)
 
     def test_control_shell_renders_conversation_and_activity_stream(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1034,6 +1775,10 @@ class TuiAppTests(unittest.TestCase):
                     permissions_panel = screen.query_one(
                         "#control-inspector-permissions", Static
                     )
+                    composer = screen.query_one("#control-composer", Input)
+                    palette_status = screen.query_one(
+                        "#control-command-palette-status", Static
+                    )
 
                     self.assertIn("User: build the UI", conversation)
                     self.assertIn("Agent: I will plan first.", conversation)
@@ -1050,18 +1795,33 @@ class TuiAppTests(unittest.TestCase):
                     self.assertIn("Agent Loop", str(tabs.render()))
                     self.assertIn("Permissions", str(tabs.render()))
                     self.assertIn("Type: tool", str(inspector.render()))
+                    self.assertIn("Object: tool_call", str(inspector.render()))
                     self.assertIn("Tool: Read", str(inspector.render()))
                     self.assertIn("Input: README.md", str(inspector.render()))
                     self.assertIn("Permission: allowed", str(inspector.render()))
                     self.assertIn("Duration: 12ms", str(inspector.render()))
+                    self.assertEqual(screen._selected_object_ref.kind, "tool_call")
+                    screen._selected_object_ref = screen._selected_detail.spine.session.ref
+                    composer.value = "/details"
+                    screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    self.assertIn("Selected command: Details", str(palette_status.render()))
+                    self.assertIn("Type: session", str(inspector.render()))
+                    self.assertIn("Session: sess-activity", str(inspector.render()))
+                    composer.value = "/details"
+                    screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    self.assertIn("Selected command: Details", str(palette_status.render()))
+                    self.assertIn("Type: session", str(inspector.render()))
                     self.assertIn("Jump to live", str(live_position.render()))
                     self.assertTrue(await pilot.click("#control-activity-1"))
+                    self.assertEqual(screen._selected_object_ref.kind, "activity")
                     self.assertIn("Type: agent-loop", str(agent_loop_panel.render()))
                     self.assertIn(
                         "Title: Compaction boundary", str(agent_loop_panel.render())
                     )
                     await pilot.click("#control-activity-2")
+                    self.assertEqual(screen._selected_object_ref.kind, "permission")
                     self.assertIn("Type: permission", str(permissions_panel.render()))
+                    self.assertIn("Object: permission", str(permissions_panel.render()))
                     self.assertIn(
                         "Permission: denied", str(permissions_panel.render())
                     )

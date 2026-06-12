@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
 from pathlib import Path
 from typing import Protocol
 
@@ -24,8 +26,19 @@ from raygent_tui.adapters.sdk import RaygentSDKUnavailableError
 from raygent_tui.adapters.discovery import discover_transcript_sessions
 from raygent_tui.control import (
     ControlActivityItem,
+    ControlAction,
     ControlRepoGroup,
+    ControlSessionRow,
+    ControlSessionDetail,
     ControlUiState,
+    ControlObjectRef,
+    control_session_detail_from_operator_session,
+    control_action_for_command,
+    control_action_for_id,
+    control_action_status,
+    control_actions,
+    control_inspector_detail_for_ref,
+    control_inspector_detail_for_activity,
     control_model_option,
     control_model_options,
     control_state_path,
@@ -33,13 +46,18 @@ from raygent_tui.control import (
     parse_control_composer_command,
     session_detail_for_row,
 )
+from raygent_tui.live_control import (
+    LiveControlSnapshot,
+    LiveRunState,
+    LiveSDKController,
+)
 from raygent_tui.live_sdk import (
     LivePermissionController,
     LiveSDKLaunchConfig,
     ProviderLoadError,
     create_live_sdk_session,
 )
-from raygent_tui.views.live_sdk import LiveSDKScreen
+from raygent_tui.views.decisions import PermissionDecisionDialog
 
 class LiveSessionFactory(Protocol):
     def __call__(
@@ -108,7 +126,16 @@ class ControlScreen(Screen):
         self._state = ControlUiState.load(self._state_path)
         self._activity_items: dict[str, ControlActivityItem] = {}
         self._selected_activity_id: str | None = None
+        self._selected_detail: ControlSessionDetail | None = None
+        self._selected_object_ref: ControlObjectRef | None = None
         self._live_session_factory = live_session_factory or create_live_sdk_session
+        self._live_controller: LiveSDKController | None = None
+        self._live_run_task: asyncio.Task[None] | None = None
+        self._live_permission_task: asyncio.Task[None] | None = None
+        self._live_render_generation = 0
+        self._live_provider_model: str | None = None
+        self._live_pending_permissions: dict[str, object] = {}
+        self._live_permission_history: list[str] = []
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -170,13 +197,14 @@ class ControlScreen(Screen):
                 Vertical(
                     Static("Command palette closed.", id="control-command-palette-status"),
                     Horizontal(
-                        Button("Model", id="control-command-model", compact=True),
-                        Button("Event Log", id="control-command-event-log", compact=True),
-                        Button("Sessions", id="control-command-sessions", compact=True),
-                        Button("Search", id="control-command-search", compact=True),
-                        Button("Export", id="control-command-export", compact=True),
-                        Button("Abort", id="control-command-abort", compact=True),
-                        Button("Settings", id="control-command-settings", compact=True),
+                        *(
+                            Button(
+                                action.label,
+                                id=f"control-command-{action.id}",
+                                compact=True,
+                            )
+                            for action in control_actions()
+                        ),
                     ),
                     id="control-command-palette",
                 ),
@@ -269,8 +297,35 @@ class ControlScreen(Screen):
             self._state.save(self._state_path)
             self._render_selected_session(selected_row)
 
+    async def on_unmount(self) -> None:
+        if self._live_run_task is not None and not self._live_run_task.done():
+            self._live_run_task.cancel()
+            if self._live_controller is not None:
+                self._live_controller.abort_attached()
+            with suppress(asyncio.CancelledError):
+                await self._live_run_task
+        if self._live_controller is not None:
+            self._live_controller.close_permission_controller()
+        if (
+            self._live_permission_task is not None
+            and not self._live_permission_task.done()
+        ):
+            self._live_permission_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._live_permission_task
+        if self._live_controller is not None:
+            await self._live_controller.close_attached()
+
     def _render_selected_session(self, selected_row: object) -> None:
         detail = session_detail_for_row(selected_row)
+        self._render_session_detail(detail)
+
+    def _render_session_detail(
+        self,
+        detail: ControlSessionDetail,
+        *,
+        activity_id_prefix: str = "control-activity",
+    ) -> None:
         conversation = self.query_one("#control-conversation", Vertical)
         live_position = self.query_one("#control-live-position", Static)
         events_panel = self.query_one("#control-inspector-events", Static)
@@ -286,8 +341,12 @@ class ControlScreen(Screen):
         )
 
         conversation.remove_children()
+        self._selected_detail = detail
         self._activity_items = {}
         self._selected_activity_id = None
+        self._selected_object_ref = (
+            detail.spine.session.ref if detail.spine.session is not None else None
+        )
         activity_index = 0
         for message in detail.messages:
             conversation.mount(
@@ -299,7 +358,7 @@ class ControlScreen(Screen):
             if message.role == "agent" and message.activity:
                 conversation.mount(Static("Activity", classes="control-activity-title"))
                 for item in message.activity:
-                    activity_id = f"control-activity-{activity_index}"
+                    activity_id = f"{activity_id_prefix}-{activity_index}"
                     activity_index += 1
                     self._activity_items[activity_id] = item
                     if self._selected_activity_id is None and item == detail.selected_activity:
@@ -314,8 +373,10 @@ class ControlScreen(Screen):
                     )
 
         if self._selected_activity_id is not None:
+            selected = self._activity_items[self._selected_activity_id]
+            self._selected_object_ref = selected.object_ref
             self._route_activity_to_inspector(
-                self._activity_items[self._selected_activity_id],
+                selected,
                 events_panel=events_panel,
                 agent_loop_panel=agent_loop_panel,
                 permissions_panel=permissions_panel,
@@ -371,7 +432,11 @@ class ControlScreen(Screen):
                 event.stop()
             return
         if command.name == "model":
-            self._open_model_settings(command.argument or None)
+            action = control_action_for_command(command.name)
+        else:
+            action = control_action_for_command(command.name)
+        if action is not None:
+            self._run_control_action(action, argument=command.argument or None)
             event.input.value = ""
             event.stop()
             return
@@ -388,15 +453,25 @@ class ControlScreen(Screen):
         agent_loop_panel: Static | None,
         permissions_panel: Static | None,
     ) -> None:
-        inspector_text = _inspector_detail(selected)
-        if selected.kind == "permission" and permissions_panel is not None:
+        self._selected_object_ref = selected.object_ref
+        if self._selected_detail is None:
+            inspector_text = _inspector_detail(selected)
+            section = "permissions" if selected.kind == "permission" else selected.kind
+        else:
+            detail = control_inspector_detail_for_activity(
+                self._selected_detail.spine,
+                selected,
+            )
+            inspector_text = detail.text
+            section = detail.section
+        if section == "permissions" and permissions_panel is not None:
             permissions_panel.update(inspector_text)
-        elif selected.kind == "agent-loop" and agent_loop_panel is not None:
+        elif section == "agent-loop" and agent_loop_panel is not None:
             agent_loop_panel.update(inspector_text)
         else:
             events_panel.update(inspector_text)
 
-    def _open_model_settings(self, profile_id: str | None = None) -> None:
+    def _open_model_settings(self, profile_id: str | None = None) -> bool:
         if profile_id:
             known_profiles = {option.profile for option in control_model_options()}
             if profile_id not in known_profiles:
@@ -406,7 +481,10 @@ class ControlScreen(Screen):
                         note=f"Unknown provider profile: {profile_id}",
                     )
                 )
-                return
+                self.query_one("#control-command-palette-status", Static).update(
+                    f"Unknown provider profile: {profile_id}"
+                )
+                return False
             self._state = ControlUiState(
                 selected_repo=self._state.selected_repo,
                 selected_session_id=self._state.selected_session_id,
@@ -421,6 +499,7 @@ class ControlScreen(Screen):
         self.query_one("#control-model-settings", Static).update(
             _model_settings_text(self._state.preferred_provider)
         )
+        return True
 
     def _show_command_palette(self) -> None:
         self.query_one("#control-command-palette-status", Static).update(
@@ -428,18 +507,73 @@ class ControlScreen(Screen):
         )
 
     def _run_palette_action(self, action: str) -> None:
-        if action in {"model", "settings"}:
-            self._open_model_settings()
-        elif action == "event-log":
+        control_action = control_action_for_id(action)
+        if control_action is None:
+            self.query_one("#control-command-palette-status", Static).update(
+                f"Unknown command: {_palette_action_label(action)}"
+            )
+            return
+        self._run_control_action(control_action)
+
+    def _run_control_action(
+        self,
+        action: ControlAction,
+        *,
+        argument: str | None = None,
+    ) -> None:
+        if action.id in {"model", "settings"}:
+            if self._open_model_settings(argument):
+                self.query_one("#control-command-palette-status", Static).update(
+                    f"Selected command: {action.label}"
+                )
+        elif action.id == "event-log":
             self.query_one("#control-inspector-events", Static).update(
                 "Event log selected."
             )
+            self.query_one("#control-command-palette-status", Static).update(
+                f"Selected command: {action.label}"
+            )
+        elif action.id == "details":
+            self._show_selected_object_details()
+        elif action.id == "abort":
+            self._abort_live_run()
         else:
             self.query_one("#control-command-palette-status", Static).update(
-                f"Selected command: {_palette_action_label(action)}"
+                control_action_status(action, selected_ref=self._selected_object_ref)
             )
 
+    def _show_selected_object_details(self) -> None:
+        if self._selected_detail is None or self._selected_object_ref is None:
+            self.query_one("#control-command-palette-status", Static).update(
+                "Select an object before opening details."
+            )
+            return
+        detail = control_inspector_detail_for_ref(
+            self._selected_detail.spine,
+            self._selected_object_ref,
+        )
+        if detail.section == "permissions" and self._state.inspector_open:
+            self.query_one("#control-inspector-permissions", Static).update(detail.text)
+        elif detail.section == "agent-loop" and self._state.inspector_open:
+            self.query_one("#control-inspector-agent-loop", Static).update(detail.text)
+        else:
+            self.query_one("#control-inspector-events", Static).update(detail.text)
+        self.query_one("#control-command-palette-status", Static).update(
+            "Selected command: Details"
+        )
+
     def _start_live_session(self, prompt: str) -> None:
+        if self._live_run_task is not None and not self._live_run_task.done():
+            self.query_one("#control-command-palette-status", Static).update(
+                "Raygent control run is still running."
+            )
+            return
+        if (
+            self._live_controller is not None
+            and self._live_controller.accepting_prompts
+        ):
+            self._start_live_turn(prompt)
+            return
         provider_profile = self._state.preferred_provider
         if provider_profile is None or provider_profile == "custom":
             self.query_one("#control-command-palette-status", Static).update(
@@ -483,15 +617,255 @@ class ControlScreen(Screen):
                 f"Could not start live Raygent session: {exc}"
             )
             return
-        self.app.push_screen(
-            LiveSDKScreen(
-                attached,
-                prompt,
-                label="Raygent Control",
-                session_id=getattr(attached, "session_id", None),
-                permission_controller=permission_controller,
-            )
+        self._live_controller = LiveSDKController(
+            attached,  # type: ignore[arg-type]
+            prompt,
+            label="Raygent Control",
+            session_id=getattr(attached, "session_id", None),
+            permission_controller=permission_controller,
         )
+        self._live_provider_model = _live_provider_model(
+            provider_profile,
+            attached=attached,
+        )
+        if permission_controller is not None:
+            self._live_permission_task = asyncio.create_task(
+                self._pump_live_permissions()
+            )
+        self._start_live_turn(prompt)
+
+    def _start_live_turn(self, prompt: str) -> None:
+        if self._live_controller is None:
+            return
+        turn_number = self._live_controller.begin_turn(prompt)
+        self.query_one("#control-command-palette-status", Static).update(
+            self._live_controller.running_status(turn_number)
+        )
+        self._render_live_snapshot(self._live_controller.snapshot(state="running"))
+        self._live_run_task = asyncio.create_task(
+            self._run_live_prompt(prompt, turn_number)
+        )
+
+    async def _run_live_prompt(self, prompt: str, turn_number: int) -> None:
+        if self._live_controller is None:
+            return
+        controller = self._live_controller
+        try:
+            self.query_one("#control-command-palette-status", Static).update(
+                controller.running_status(turn_number)
+            )
+            snapshot = await controller.run_turn(
+                prompt,
+                on_recorded=lambda _message: self._render_live_snapshot(
+                    controller.snapshot(state="running")
+                ),
+            )
+            if controller.turn_aborted:
+                close_error = await controller.close_after_abort()
+                if close_error is None:
+                    snapshot = controller.snapshot(state="aborted_closed")
+                else:
+                    snapshot = controller.snapshot(state="aborted")
+            self._render_live_snapshot(snapshot)
+            if controller.turn_aborted and close_error is not None:
+                self.query_one("#control-command-palette-status", Static).update(
+                    close_error
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # pragma: no cover - exercised through UI tests indirectly
+            state: LiveRunState = "failed"
+            close_error = None
+            controller.capture_active_events_as_completed()
+            if controller.turn_aborted:
+                close_error = await controller.close_after_abort()
+                if close_error is None:
+                    state = "aborted_closed"
+                else:
+                    state = "aborted"
+            self._render_live_snapshot(controller.snapshot(state=state))
+            if close_error is not None:
+                self.query_one("#control-command-palette-status", Static).update(
+                    close_error
+                )
+            elif state != "aborted_closed":
+                self.query_one("#control-command-palette-status", Static).update(
+                    f"Raygent control run failed: {exc}"
+                )
+        finally:
+            if asyncio.current_task() is self._live_run_task:
+                self._live_run_task = None
+
+    async def _pump_live_permissions(self) -> None:
+        if self._live_controller is None:
+            return
+        controller = self._live_controller
+        while True:
+            ask = await controller.next_permission_ask()
+            if ask is None:
+                return
+            self._track_live_permission_ask(ask.summary)
+            self._render_live_snapshot(controller.snapshot(state="running"))
+            self._render_live_permission_status()
+            loop = asyncio.get_running_loop()
+            decision_future: asyncio.Future[object | None] = loop.create_future()
+
+            def _resolve(decision: object | None) -> None:
+                if not decision_future.done():
+                    decision_future.set_result(decision)
+
+            await self.app.push_screen(
+                PermissionDecisionDialog(ask.summary),
+                callback=_resolve,
+            )
+            decision = await decision_future
+            controller.resolve_permission_ask(ask, decision)
+            self._resolve_live_permission_ask(ask.summary, decision)
+            await asyncio.sleep(0)
+            self._render_live_snapshot(controller.snapshot(state="running"))
+            self._render_live_permission_status()
+
+    def _abort_live_run(self) -> None:
+        if (
+            self._live_controller is None
+            or self._live_run_task is None
+            or self._live_run_task.done()
+        ):
+            self.query_one("#control-command-palette-status", Static).update(
+                "No active live Raygent run to abort."
+            )
+            return
+        self._live_controller.request_abort()
+        self.query_one("#control-command-palette-status", Static).update(
+            "Abort requested - waiting for Raygent to stop."
+        )
+
+    def _render_live_snapshot(self, snapshot: LiveControlSnapshot) -> None:
+        attached = self._live_controller.attached if self._live_controller else None
+        detail = control_session_detail_from_operator_session(
+            _live_session_row(
+                snapshot,
+                repo=self._state.selected_repo or "",
+                attached=attached,
+                provider_model=self._live_provider_model,
+            ),
+            snapshot.session,
+            prompts=snapshot.submitted_prompts,
+        )
+        self._live_render_generation += 1
+        self._render_session_detail(
+            detail,
+            activity_id_prefix=f"control-live-{self._live_render_generation}-activity",
+        )
+        self.query_one("#control-command-palette-status", Static).update(snapshot.status)
+        self.query_one("#control-live-position", Static).update(snapshot.status)
+
+    def _track_live_permission_ask(self, summary: object) -> None:
+        self._live_pending_permissions[_permission_summary_id(summary)] = summary
+
+    def _resolve_live_permission_ask(
+        self,
+        summary: object,
+        decision: object | None,
+    ) -> None:
+        summary_id = _permission_summary_id(summary)
+        self._live_pending_permissions.pop(summary_id, None)
+        behavior = getattr(decision, "behavior", None) or "deny"
+        self._live_permission_history.insert(
+            0,
+            f"{_permission_summary_label(summary)}: {behavior}",
+        )
+        del self._live_permission_history[5:]
+
+    def _render_live_permission_status(self) -> None:
+        if self._live_pending_permissions:
+            lines = ["Pending live permissions"]
+            lines.extend(
+                _permission_summary_label(summary)
+                for summary in self._live_pending_permissions.values()
+            )
+            rendered = "\n".join(lines)
+            if self._state.inspector_open:
+                self.query_one("#control-inspector-permissions", Static).update(
+                    rendered
+                )
+            self.query_one("#control-command-palette-status", Static).update(
+                lines[1] if len(lines) > 1 else "Permission pending."
+            )
+            self.query_one("#control-live-position", Static).update(
+                "Permission pending"
+            )
+            return
+        if self._state.inspector_open and self._live_permission_history:
+            self.query_one("#control-inspector-permissions", Static).update(
+                "Recent permission decisions\n"
+                + "\n".join(self._live_permission_history)
+            )
+
+
+def _live_session_row(
+    snapshot: LiveControlSnapshot,
+    *,
+    repo: str,
+    attached: object | None,
+    provider_model: str | None,
+) -> ControlSessionRow:
+    repo_label = Path(repo).name if repo else "live"
+    transcript_path = getattr(attached, "transcript_path", None)
+    return ControlSessionRow(
+        repo=repo,
+        repo_label=repo_label,
+        session_id=snapshot.session_id,
+        title=snapshot.label,
+        last_prompt=snapshot.active_prompt,
+        status=snapshot.state,
+        provider_model=provider_model or _live_provider_model(None, attached=attached),
+        last_used=_live_last_used(snapshot),
+        updated_at=snapshot.session.summary.updated_at,
+        transcript_path=Path(str(transcript_path or "")),
+    )
+
+
+def _live_provider_model(
+    preferred_provider: str | None,
+    *,
+    attached: object | None,
+) -> str:
+    attached_model = getattr(attached, "model", None)
+    if isinstance(attached_model, str) and attached_model:
+        provider = getattr(attached, "provider_profile", None)
+        if isinstance(provider, str) and provider and provider != "custom":
+            return f"{provider}/{attached_model}"
+        return attached_model
+    selected = control_model_option(preferred_provider)
+    if selected.profile == "custom":
+        return selected.default_model
+    return f"{selected.profile}/{selected.default_model}"
+
+
+def _live_last_used(snapshot: LiveControlSnapshot) -> str:
+    updated_at = snapshot.session.summary.updated_at
+    if updated_at is None:
+        return "live"
+    return str(updated_at)
+
+
+def _permission_summary_id(summary: object) -> str:
+    value = getattr(summary, "id", None)
+    return str(value) if value else f"permission:{id(summary)}"
+
+
+def _permission_summary_label(summary: object) -> str:
+    tool_name = getattr(summary, "tool_name", None) or "tool"
+    state = getattr(summary, "state", None) or "pending"
+    scope = getattr(summary, "affected_scope", None) or ""
+    choices = getattr(summary, "choices", ()) or ()
+    parts = [f"Permission {state}: {tool_name}"]
+    if scope:
+        parts.append(f"scope={scope}")
+    if choices:
+        parts.append(f"choices={', '.join(str(choice) for choice in choices)}")
+    return " | ".join(parts)
 
 
 def _composer_placeholder(preferred_provider: str | None) -> str:

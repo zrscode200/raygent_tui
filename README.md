@@ -27,6 +27,9 @@ boundary intentionally small:
 - a RaygentFactory-first runtime builder with `create_raygent(...)` fallback;
 - TUI-side runtime/provider profile metadata for operator display;
 - optional lazy provider factories for DeepSeek, OpenAI, and Anthropic;
+- an embedded `raygent-tui control` workspace that can run live SDK sessions
+  without leaving the session rail, conversation, inspector, composer, and
+  command controls;
 - runtime API and design notes for the real Raygent adapter.
 
 When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
@@ -38,6 +41,7 @@ review, live mission-control demo, and a conservative real SDK live console:
 
 ```sh
 .venv/bin/python -m raygent_tui tui path/to/.raygent/transcripts
+.venv/bin/python -m raygent_tui control --base-dir path/to/.raygent/transcripts
 .venv/bin/python -m raygent_tui live
 .venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .
 .venv/bin/python -m raygent_tui live-sdk --provider-profile deepseek --prompt "Inspect this project" --cwd .
@@ -50,6 +54,18 @@ Escape returns to the home screen from review.
 `raygent-tui live` opens a fake-backed live mission-control demo with
 streaming conversation, tool progress, task notifications, terminal
 results, and permission denials — all from Raygent-shaped event data.
+
+`raygent-tui control` opens the power control console. It groups discovered
+sessions by repo, keeps event logs and reasoning/runtime traces in the
+inspector instead of the main chat, and can start a live Raygent SDK run inside
+the same workspace. Select a provider profile with `/model deepseek`, `/model
+openai`, or `/model anthropic`, choose tools/context/permission mode in the
+controls, then submit a normal prompt in the composer. The live run stays in
+the control workspace: follow-up prompts reuse the attached session, `/abort`
+delegates to Raygent's session abort, live status is shown in the workspace,
+and pending permission asks are visible in the permission inspector before the
+allow/deny modal is answered. Structured tool and permission payloads are
+summarized by shape rather than raw values in the control inspector.
 
 `raygent-tui live-sdk` opens a real Raygent SDK live console. The command starts
 one SDK session with an explicit initial prompt and working directory. Provider
@@ -117,6 +133,7 @@ The replay/discovery commands can run before a Raygent daemon/API exists:
 .venv/bin/python -m raygent_tui review path/to/transcript.jsonl
 .venv/bin/python -m raygent_tui sessions path/to/.raygent/transcripts
 .venv/bin/python -m raygent_tui tui path/to/.raygent/transcripts
+.venv/bin/python -m raygent_tui control --base-dir path/to/.raygent/transcripts
 ```
 
 From a checkout before installing the package in editable mode:
@@ -125,6 +142,7 @@ From a checkout before installing the package in editable mode:
 PYTHONPATH=src .venv/bin/python -m raygent_tui status
 PYTHONPATH=src .venv/bin/python -m raygent_tui review path/to/transcript.jsonl --debug
 PYTHONPATH=src .venv/bin/python -m raygent_tui sessions path/to/.raygent/transcripts
+PYTHONPATH=src .venv/bin/python -m raygent_tui control --base-dir path/to/.raygent/transcripts
 ```
 
 ## Development Environment
@@ -177,7 +195,10 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
    session review).
 5. Replace the demo runtime with local/daemon attach modes only when Raygent has
    a stable service boundary. A conservative RaygentFactory-backed local SDK
-   live-console V0 is now available through `live-sdk`.
+   live-console V0 is available through `live-sdk`, and the `control` workspace
+   can host live SDK runs in-place.
 6. Add richer TUI navigation for objectives, tasks, decisions, artifacts, and
-   long-running workers. Live mission-control demo added (fake-backed).
+   long-running workers. The control workspace now has object-spine navigation,
+   inspector-backed runtime details, live status, abort, and permission queue
+   visibility.
 7. Add exports and replay tools for long-term work review.

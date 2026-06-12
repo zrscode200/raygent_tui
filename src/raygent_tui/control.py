@@ -1,14 +1,168 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from raygent_tui.adapters.discovery import DiscoveredSession, SessionDiscovery
 from raygent_tui.adapters.replay import ReplayAdapter
-from raygent_tui.domain import TimelineEvent
+from raygent_tui.domain import OperatorSession, TimelineEvent
 from raygent_tui.profiles import PROVIDER_PROFILES
+
+
+ControlObjectKind = Literal[
+    "repo",
+    "session",
+    "goal",
+    "run",
+    "turn",
+    "message",
+    "activity",
+    "tool_call",
+    "permission",
+    "artifact",
+    "model_profile",
+    "runtime_event",
+]
+
+
+@dataclass(frozen=True)
+class ControlObjectRef:
+    kind: ControlObjectKind
+    id: str
+    label: str = ""
+    parent_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ControlRepoObject:
+    ref: ControlObjectRef
+    path: str
+    label: str
+    updated_at: float | None = None
+
+
+@dataclass(frozen=True)
+class ControlSessionObject:
+    ref: ControlObjectRef
+    repo_ref: ControlObjectRef
+    session_id: str
+    title: str
+    status: str
+    provider_model: str
+    transcript_path: Path
+    updated_at: float | None = None
+    model_profile_ref: ControlObjectRef | None = None
+
+
+@dataclass(frozen=True)
+class ControlRuntimeEvent:
+    ref: ControlObjectRef
+    event_type: str
+    title: str
+    detail: str = ""
+    severity: str = "info"
+    created_at: float | None = None
+    source_type: str = ""
+    source_id: str | None = None
+    metadata: Mapping[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ControlArtifact:
+    ref: ControlObjectRef
+    kind: str
+    description: str = ""
+    uri: str = ""
+    metadata: Mapping[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ControlGoalSnapshot:
+    ref: ControlObjectRef
+    goal_id: str
+    session_id: str
+    status: str
+    updated_at: float | None = None
+    turn_count: int | None = None
+    tokens_used: int | None = None
+    token_budget: int | None = None
+    time_used_s: float | None = None
+    blocked_turn_count: int | None = None
+    summary: str = ""
+    events: tuple[ControlRuntimeEvent, ...] = ()
+    artifacts: tuple[ControlArtifact, ...] = ()
+    metadata: Mapping[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ControlToolCall:
+    ref: ControlObjectRef
+    name: str
+    input_summary: str = ""
+    output_summary: str = ""
+    permission_decision: str = ""
+    duration: str = ""
+    runtime_event_ref: ControlObjectRef | None = None
+
+
+@dataclass(frozen=True)
+class ControlPermission:
+    ref: ControlObjectRef
+    title: str
+    decision: str = "pending"
+    tool_name: str | None = None
+    scope: str = ""
+    runtime_event_ref: ControlObjectRef | None = None
+
+
+@dataclass(frozen=True)
+class ControlTurnObject:
+    ref: ControlObjectRef
+    role: str
+    text: str
+    message_ref: ControlObjectRef | None = None
+    activity_refs: tuple[ControlObjectRef, ...] = ()
+
+
+@dataclass(frozen=True)
+class ControlRunObject:
+    ref: ControlObjectRef
+    session_ref: ControlObjectRef
+    status: str
+    turns: tuple[ControlTurnObject, ...] = ()
+    events: tuple[ControlRuntimeEvent, ...] = ()
+    goal_refs: tuple[ControlObjectRef, ...] = ()
+    started_at: float | None = None
+    updated_at: float | None = None
+
+
+@dataclass(frozen=True)
+class ControlModelProfile:
+    ref: ControlObjectRef
+    profile: str
+    label: str
+    default_model: str
+    provider_import: str
+    credential_hint: str
+    sdk_policy: str
+
+
+@dataclass(frozen=True)
+class ControlObjectSpine:
+    repo: ControlRepoObject | None = None
+    session: ControlSessionObject | None = None
+    run: ControlRunObject | None = None
+    turns: tuple[ControlTurnObject, ...] = ()
+    activities: tuple[ControlActivityItem, ...] = ()
+    tool_calls: tuple[ControlToolCall, ...] = ()
+    permissions: tuple[ControlPermission, ...] = ()
+    goals: tuple[ControlGoalSnapshot, ...] = ()
+    artifacts: tuple[ControlArtifact, ...] = ()
+    events: tuple[ControlRuntimeEvent, ...] = ()
+    model_profiles: tuple[ControlModelProfile, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -37,6 +191,7 @@ class ControlConversationMessage:
     role: str
     text: str
     activity: tuple[ControlActivityItem, ...] = ()
+    object_ref: ControlObjectRef | None = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +204,11 @@ class ControlActivityItem:
     output_summary: str = ""
     permission_decision: str = ""
     duration: str = ""
+    object_ref: ControlObjectRef | None = None
+    runtime_event: ControlRuntimeEvent | None = None
+    tool_call: ControlToolCall | None = None
+    permission: ControlPermission | None = None
+    goal: ControlGoalSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -68,10 +228,28 @@ class ControlComposerCommand:
 
 
 @dataclass(frozen=True)
+class ControlAction:
+    id: str
+    label: str
+    description: str
+    slash_names: tuple[str, ...] = ()
+    object_kinds: tuple[ControlObjectKind, ...] = ()
+    staged: bool = False
+
+
+@dataclass(frozen=True)
 class ControlSessionDetail:
     messages: tuple[ControlConversationMessage, ...] = ()
     selected_activity: ControlActivityItem | None = None
     at_live_bottom: bool = True
+    spine: ControlObjectSpine = field(default_factory=ControlObjectSpine)
+
+
+@dataclass(frozen=True)
+class ControlInspectorDetail:
+    section: Literal["events", "agent-loop", "permissions"]
+    text: str
+    object_ref: ControlObjectRef | None = None
 
 
 @dataclass(frozen=True)
@@ -133,6 +311,25 @@ def control_state_path() -> Path:
 def control_model_options() -> tuple[ControlModelOption, ...]:
     return tuple(
         ControlModelOption(
+            profile=profile.profile,
+            label=profile.label,
+            default_model=profile.default_model,
+            provider_import=profile.provider_import,
+            credential_hint=profile.credential_hint,
+            sdk_policy=profile.sdk_policy,
+        )
+        for profile in control_model_profiles()
+    )
+
+
+def control_model_profiles() -> tuple[ControlModelProfile, ...]:
+    return tuple(
+        ControlModelProfile(
+            ref=ControlObjectRef(
+                "model_profile",
+                f"model-profile:{profile.id}",
+                profile.label,
+            ),
             profile=profile.id,
             label=profile.label,
             default_model=profile.default_model or "operator supplied",
@@ -155,6 +352,150 @@ def parse_control_composer_command(text: str) -> ControlComposerCommand | None:
         return None
     command, _, argument = stripped[1:].partition(" ")
     return ControlComposerCommand(command.lower(), argument.strip())
+
+
+def control_actions() -> tuple[ControlAction, ...]:
+    return _CONTROL_ACTIONS
+
+
+def control_action_for_id(action_id: str) -> ControlAction | None:
+    return _CONTROL_ACTIONS_BY_ID.get(action_id)
+
+
+def control_action_for_command(command_name: str) -> ControlAction | None:
+    return _CONTROL_ACTIONS_BY_COMMAND.get(command_name.lower())
+
+
+def control_action_status(
+    action: ControlAction,
+    *,
+    selected_ref: ControlObjectRef | None,
+) -> str:
+    if action.id == "sessions":
+        return "Sessions are available in the left rail."
+    if action.id == "search":
+        return "Search is not available yet."
+    if action.id == "export":
+        return "Export is staged until artifact/export support is wired."
+    if action.id == "abort":
+        return "No active live Raygent run to abort."
+    if action.id == "goal":
+        if selected_ref is not None and selected_ref.kind == "goal":
+            return "Goal actions are staged until Raygent goal controls are wired."
+        return "Select a goal object before running goal actions."
+    if action.object_kinds and (
+        selected_ref is None or selected_ref.kind not in action.object_kinds
+    ):
+        return f"Select a supported object before running {action.label}."
+    return f"Selected command: {action.label}"
+
+
+def control_goal_snapshot_from_event(
+    event_data: Mapping[str, object],
+    *,
+    runtime_event: ControlRuntimeEvent | None = None,
+) -> ControlGoalSnapshot | None:
+    event_type = _optional_str(event_data.get("type")) or ""
+    if not _is_goal_event_type(event_type):
+        return None
+
+    data = _mapping_value(event_data.get("data"))
+    goal_id = _optional_str(event_data.get("goal_id")) or _optional_str(
+        data.get("goal_id")
+    )
+    session_id = _optional_str(event_data.get("session_id")) or _optional_str(
+        data.get("session_id")
+    )
+    if not goal_id or not session_id:
+        return None
+
+    status = (
+        _optional_str(event_data.get("status"))
+        or _optional_str(data.get("status"))
+        or "active"
+    )
+    metadata = {
+        **_safe_goal_metadata(data),
+        **_safe_goal_metadata(
+            {
+                "event_type": event_type,
+                "sequence": event_data.get("sequence"),
+                "version": event_data.get("version"),
+            }
+        ),
+    }
+    artifacts = _goal_artifacts_from_payload(data.get("artifacts"), goal_id=goal_id)
+    return ControlGoalSnapshot(
+        ref=ControlObjectRef("goal", goal_id, f"Goal {goal_id}"),
+        goal_id=goal_id,
+        session_id=session_id,
+        status=status,
+        updated_at=_optional_float(event_data.get("created_at")),
+        turn_count=_optional_int(data.get("turn_count")),
+        tokens_used=_optional_int(data.get("tokens_used")),
+        token_budget=_optional_int(data.get("token_budget")),
+        time_used_s=_optional_float(data.get("time_used_s")),
+        blocked_turn_count=_optional_int(data.get("blocked_turn_count")),
+        events=(runtime_event,) if runtime_event is not None else (),
+        artifacts=artifacts,
+        metadata=metadata,
+    )
+
+
+def control_messages_from_spine(
+    spine: ControlObjectSpine,
+) -> tuple[ControlConversationMessage, ...]:
+    activities_by_id = {
+        item.object_ref.id: item
+        for item in spine.activities
+        if item.object_ref is not None
+    }
+    messages: list[ControlConversationMessage] = []
+    for turn in spine.turns:
+        activities = tuple(
+            activities_by_id[activity_ref.id]
+            for activity_ref in turn.activity_refs
+            if activity_ref.id in activities_by_id
+        )
+        messages.append(
+            ControlConversationMessage(
+                role=turn.role,
+                text=turn.text,
+                activity=activities,
+                object_ref=turn.message_ref,
+            )
+        )
+    return tuple(messages) or (
+        ControlConversationMessage("system", "No conversation yet."),
+    )
+
+
+def control_inspector_detail_for_activity(
+    spine: ControlObjectSpine,
+    activity: ControlActivityItem,
+) -> ControlInspectorDetail:
+    ref = activity.object_ref
+    if ref is None:
+        return ControlInspectorDetail(
+            section=_section_for_activity(activity),
+            text=_activity_inspector_text(activity),
+        )
+    return control_inspector_detail_for_ref(
+        spine,
+        ref,
+        fallback_activity=activity,
+    )
+
+
+def control_inspector_detail_for_ref(
+    spine: ControlObjectSpine,
+    ref: ControlObjectRef,
+    *,
+    fallback_activity: ControlActivityItem | None = None,
+) -> ControlInspectorDetail:
+    section = _section_for_ref(ref, fallback_activity=fallback_activity)
+    text = _object_inspector_text(spine, ref, fallback_activity=fallback_activity)
+    return ControlInspectorDetail(section=section, text=text, object_ref=ref)
 
 
 def group_discovered_sessions(
@@ -180,63 +521,180 @@ def session_detail_for_row(row: ControlSessionRow) -> ControlSessionDetail:
     try:
         session = ReplayAdapter.from_path(row.transcript_path).get_session(row.session_id)
     except (OSError, UnicodeDecodeError):
+        spine = _control_spine_for_row(
+            row,
+            messages=(ControlConversationMessage("system", "Session could not be loaded."),),
+            runtime_events=(),
+            activities=(),
+            tool_calls=(),
+            permissions=(),
+            goals=(),
+            artifacts=(),
+        )
         return ControlSessionDetail(
             messages=(ControlConversationMessage("system", "Session could not be loaded."),),
             selected_activity=ControlActivityItem("error", "Session load failed"),
+            spine=spine,
         )
+    return control_session_detail_from_operator_session(row, session)
+
+
+def control_session_detail_from_operator_session(
+    row: ControlSessionRow,
+    session: OperatorSession,
+    *,
+    prompt: str | None = None,
+    prompts: tuple[str, ...] = (),
+) -> ControlSessionDetail:
+    """Build a control-console read model from an in-memory operator session."""
 
     messages: list[ControlConversationMessage] = []
-    pending_activity: list[ControlActivityItem] = []
+    runtime_events: list[ControlRuntimeEvent] = []
+    activities: list[ControlActivityItem] = []
+    tool_calls: list[ControlToolCall] = []
+    permissions: list[ControlPermission] = []
+    goals_by_id: dict[str, ControlGoalSnapshot] = {}
+    artifacts_by_id: dict[str, ControlArtifact] = {}
+    injected_prompts = tuple(prompts) or ((prompt,) if prompt else ())
+    prompt_index = 0
     for event in session.timeline:
-        if event.kind in ("message.user", "message.assistant"):
-            if event.kind == "message.user":
-                pending_activity = []
+        runtime_event = _runtime_event_from_timeline_event(event)
+        runtime_events.append(runtime_event)
+        if event.kind == "message.user":
             messages.append(
                 ControlConversationMessage(
-                    role="user" if event.kind == "message.user" else "agent",
+                    role="user",
                     text=_event_preview(event) or event.title,
-                    activity=tuple(pending_activity)
-                    if event.kind == "message.assistant"
-                    else (),
+                    object_ref=ControlObjectRef(
+                        "message",
+                        event.id,
+                        event.title,
+                    ),
                 )
             )
-            if event.kind == "message.assistant":
-                pending_activity = []
+            prompt_index += 1
+        elif event.kind == "message.assistant":
+            if prompt_index < len(injected_prompts):
+                messages.append(
+                    _injected_prompt_message(
+                        row.session_id,
+                        prompt_index,
+                        injected_prompts[prompt_index],
+                    )
+                )
+                prompt_index += 1
+            messages.append(
+                ControlConversationMessage(
+                    role="agent",
+                    text=_event_preview(event) or event.title,
+                    object_ref=ControlObjectRef(
+                        "message",
+                        event.id,
+                        event.title,
+                    ),
+                )
+            )
         elif event.kind == "message.system":
-            messages = _append_activity(
-                messages,
-                ControlActivityItem("agent-loop", "System message"),
+            item = ControlActivityItem(
+                "agent-loop",
+                "System message",
+                object_ref=_activity_ref(event, "agent-loop"),
+                runtime_event=runtime_event,
             )
+            messages = _append_activity(messages, item)
+            activities.append(item)
         elif event.kind == "compact_boundary":
-            messages = _append_activity(
-                messages,
-                ControlActivityItem("agent-loop", event.title, _safe_summary(event.detail)),
+            item = ControlActivityItem(
+                "agent-loop",
+                event.title,
+                _safe_summary(event.detail),
+                object_ref=_activity_ref(event, "agent-loop"),
+                runtime_event=runtime_event,
             )
+            messages = _append_activity(messages, item)
+            activities.append(item)
         elif event.kind == "stream_event":
-            item = _stream_activity_item(event)
+            item = _stream_activity_item(event, runtime_event=runtime_event)
             if item is not None:
                 messages = _append_activity(messages, item)
+                _collect_activity_objects(
+                    item,
+                    activities=activities,
+                    tool_calls=tool_calls,
+                    permissions=permissions,
+                    goals_by_id=goals_by_id,
+                    artifacts_by_id=artifacts_by_id,
+                )
         elif event.kind == "runtime.tool_progress":
-            messages = _append_activity(messages, ControlActivityItem("tool", event.title))
+            item = _tool_activity_item(event, runtime_event=runtime_event)
+            messages = _append_activity(messages, item)
+            _collect_activity_objects(
+                item,
+                activities=activities,
+                tool_calls=tool_calls,
+                permissions=permissions,
+                goals_by_id=goals_by_id,
+                artifacts_by_id=artifacts_by_id,
+            )
         elif event.kind == "runtime.permission":
-            messages = _append_activity(messages, ControlActivityItem("permission", event.title))
+            item = _permission_activity_item(event, runtime_event=runtime_event)
+            messages = _append_activity(messages, item)
+            _collect_activity_objects(
+                item,
+                activities=activities,
+                tool_calls=tool_calls,
+                permissions=permissions,
+                goals_by_id=goals_by_id,
+                artifacts_by_id=artifacts_by_id,
+            )
         elif event.kind == "runtime.terminal":
-            messages = _append_activity(messages, ControlActivityItem("finalization", event.title))
+            item = ControlActivityItem(
+                "finalization",
+                event.title,
+                object_ref=_activity_ref(event, "finalization"),
+                runtime_event=runtime_event,
+            )
+            messages = _append_activity(messages, item)
+            activities.append(item)
         elif event.kind in ("content_replacement", "tombstone"):
-            messages = _append_activity(messages, ControlActivityItem("retry", event.title))
+            item = ControlActivityItem(
+                "retry",
+                event.title,
+                object_ref=_activity_ref(event, "retry"),
+                runtime_event=runtime_event,
+            )
+            messages = _append_activity(messages, item)
+            activities.append(item)
 
-    selected_activity = next(
-        (
-            item
-            for message in reversed(messages)
-            if message.role == "agent"
-            for item in message.activity[:1]
-        ),
-        None,
+    while prompt_index < len(injected_prompts):
+        messages.append(
+            _injected_prompt_message(
+                row.session_id,
+                prompt_index,
+                injected_prompts[prompt_index],
+            )
+        )
+        prompt_index += 1
+
+    normalized_messages = tuple(messages) or (
+        ControlConversationMessage("system", "No conversation yet."),
     )
+    spine = _control_spine_for_row(
+        row,
+        messages=normalized_messages,
+        runtime_events=tuple(runtime_events),
+        activities=tuple(activities),
+        tool_calls=tuple(tool_calls),
+        permissions=tuple(permissions),
+        goals=tuple(goals_by_id.values()),
+        artifacts=tuple(artifacts_by_id.values()),
+    )
+    rendered_messages = control_messages_from_spine(spine)
+    selected_activity = _selected_activity_from_messages(rendered_messages)
     return ControlSessionDetail(
-        messages=tuple(messages) or (ControlConversationMessage("system", "No conversation yet."),),
+        messages=rendered_messages,
         selected_activity=selected_activity,
+        spine=spine,
     )
 
 
@@ -253,10 +711,509 @@ def _append_activity(
                 role=message.role,
                 text=message.text,
                 activity=(*message.activity, item),
+                object_ref=message.object_ref,
             )
             return messages
     messages.append(ControlConversationMessage("agent", "Activity", activity=(item,)))
     return messages
+
+
+def _injected_prompt_message(
+    session_id: str,
+    prompt_index: int,
+    prompt: str,
+) -> ControlConversationMessage:
+    return ControlConversationMessage(
+        role="user",
+        text=prompt,
+        object_ref=ControlObjectRef(
+            "message",
+            f"{session_id}:prompt:{prompt_index + 1}",
+            "Prompt",
+        ),
+    )
+
+
+def _selected_activity_from_messages(
+    messages: tuple[ControlConversationMessage, ...],
+) -> ControlActivityItem | None:
+    return next(
+        (
+            item
+            for message in reversed(messages)
+            if message.role == "agent"
+            for item in message.activity[:1]
+        ),
+        None,
+    )
+
+
+def _control_spine_for_row(
+    row: ControlSessionRow,
+    *,
+    messages: tuple[ControlConversationMessage, ...],
+    runtime_events: tuple[ControlRuntimeEvent, ...],
+    activities: tuple[ControlActivityItem, ...],
+    tool_calls: tuple[ControlToolCall, ...],
+    permissions: tuple[ControlPermission, ...],
+    goals: tuple[ControlGoalSnapshot, ...],
+    artifacts: tuple[ControlArtifact, ...],
+) -> ControlObjectSpine:
+    repo = ControlRepoObject(
+        ref=ControlObjectRef("repo", row.repo, row.repo_label or row.repo),
+        path=row.repo,
+        label=row.repo_label,
+        updated_at=row.updated_at,
+    )
+    model_profile_ref = _model_profile_ref_for(row.provider_model)
+    session = ControlSessionObject(
+        ref=ControlObjectRef(
+            "session",
+            row.session_id,
+            row.title,
+            parent_id=repo.ref.id,
+        ),
+        repo_ref=repo.ref,
+        session_id=row.session_id,
+        title=row.title,
+        status=row.status,
+        provider_model=row.provider_model,
+        transcript_path=row.transcript_path,
+        updated_at=row.updated_at,
+        model_profile_ref=model_profile_ref,
+    )
+    turns = _turns_from_messages(row.session_id, messages)
+    run = ControlRunObject(
+        ref=ControlObjectRef(
+            "run",
+            f"{row.session_id}:run",
+            row.title,
+            parent_id=session.ref.id,
+        ),
+        session_ref=session.ref,
+        status=row.status,
+        turns=turns,
+        events=runtime_events,
+        goal_refs=tuple(goal.ref for goal in goals),
+        started_at=_first_created_at(runtime_events),
+        updated_at=row.updated_at,
+    )
+    return ControlObjectSpine(
+        repo=repo,
+        session=session,
+        run=run,
+        turns=turns,
+        activities=activities,
+        tool_calls=tool_calls,
+        permissions=permissions,
+        goals=goals,
+        artifacts=artifacts,
+        events=runtime_events,
+        model_profiles=control_model_profiles(),
+    )
+
+
+def _turns_from_messages(
+    session_id: str,
+    messages: tuple[ControlConversationMessage, ...],
+) -> tuple[ControlTurnObject, ...]:
+    turns: list[ControlTurnObject] = []
+    for index, message in enumerate(messages, start=1):
+        activity_refs = tuple(
+            item.object_ref for item in message.activity if item.object_ref is not None
+        )
+        turns.append(
+            ControlTurnObject(
+                ref=ControlObjectRef(
+                    "turn",
+                    f"{session_id}:turn:{index}",
+                    message.role,
+                    parent_id=session_id,
+                ),
+                role=message.role,
+                text=message.text,
+                message_ref=message.object_ref,
+                activity_refs=activity_refs,
+            )
+        )
+    return tuple(turns)
+
+
+def _runtime_event_from_timeline_event(event: TimelineEvent) -> ControlRuntimeEvent:
+    event_type = _event_field(event, "type") if event.kind == "stream_event" else ""
+    event_type = event_type or event.kind
+    metadata = _safe_runtime_metadata(event)
+    if event.kind == "stream_event":
+        metadata = {**metadata, "stream_type": event_type}
+    return ControlRuntimeEvent(
+        ref=ControlObjectRef(
+            "runtime_event",
+            event.id,
+            event.title,
+        ),
+        event_type=event_type,
+        title=event.title,
+        detail=_safe_summary(event.detail),
+        severity=event.severity,
+        created_at=event.created_at,
+        source_type=event.source_type,
+        source_id=event.source_id,
+        metadata=metadata,
+    )
+
+
+def _activity_ref(event: TimelineEvent, kind: str) -> ControlObjectRef:
+    return ControlObjectRef(
+        "activity",
+        f"{event.id}:activity:{kind}",
+        event.title,
+        parent_id=event.id,
+    )
+
+
+def _tool_activity_item(
+    event: TimelineEvent,
+    *,
+    runtime_event: ControlRuntimeEvent,
+) -> ControlActivityItem:
+    tool_name = _event_field(event, "name") or _event_field(event, "tool_name")
+    tool_call = ControlToolCall(
+        ref=ControlObjectRef(
+            "tool_call",
+            f"{event.id}:tool",
+            tool_name or "Tool activity",
+            parent_id=runtime_event.ref.id,
+        ),
+        name=tool_name or "tool",
+        input_summary=_safe_summary(_redacted_event_field(event, "input") or ""),
+        output_summary=_safe_summary(_redacted_event_field(event, "output") or ""),
+        permission_decision=_event_field(event, "permission_decision") or "",
+        duration=_event_field(event, "duration") or "",
+        runtime_event_ref=runtime_event.ref,
+    )
+    return ControlActivityItem(
+        "tool",
+        "Tool activity",
+        tool_name=tool_name,
+        input_summary=tool_call.input_summary,
+        output_summary=tool_call.output_summary,
+        permission_decision=tool_call.permission_decision,
+        duration=tool_call.duration,
+        object_ref=tool_call.ref,
+        runtime_event=runtime_event,
+        tool_call=tool_call,
+    )
+
+
+def _permission_activity_item(
+    event: TimelineEvent,
+    *,
+    runtime_event: ControlRuntimeEvent,
+) -> ControlActivityItem:
+    decision = _permission_decision_state(event)
+    tool_name = _event_field(event, "tool_name") or _event_field(event, "name")
+    permission = ControlPermission(
+        ref=ControlObjectRef(
+            "permission",
+            f"{event.id}:permission",
+            event.title,
+            parent_id=runtime_event.ref.id,
+        ),
+        title="Permission update",
+        decision=decision,
+        tool_name=tool_name or None,
+        scope=_redacted_event_field(event, "scope") or "",
+        runtime_event_ref=runtime_event.ref,
+    )
+    return ControlActivityItem(
+        "permission",
+        "Permission update",
+        tool_name=permission.tool_name,
+        permission_decision=permission.decision,
+        object_ref=permission.ref,
+        runtime_event=runtime_event,
+        permission=permission,
+    )
+
+
+def _collect_activity_objects(
+    item: ControlActivityItem,
+    *,
+    activities: list[ControlActivityItem],
+    tool_calls: list[ControlToolCall],
+    permissions: list[ControlPermission],
+    goals_by_id: dict[str, ControlGoalSnapshot],
+    artifacts_by_id: dict[str, ControlArtifact],
+) -> None:
+    activities.append(item)
+    if item.tool_call is not None:
+        tool_calls.append(item.tool_call)
+    if item.permission is not None:
+        permissions.append(item.permission)
+    if item.goal is not None:
+        goals_by_id[item.goal.goal_id] = _merge_goal_snapshot(
+            goals_by_id.get(item.goal.goal_id),
+            item.goal,
+        )
+        for artifact in item.goal.artifacts:
+            artifacts_by_id[artifact.ref.id] = artifact
+
+
+def _section_for_activity(
+    activity: ControlActivityItem,
+) -> Literal["events", "agent-loop", "permissions"]:
+    if activity.kind == "permission":
+        return "permissions"
+    if activity.kind == "agent-loop":
+        return "agent-loop"
+    return "events"
+
+
+def _section_for_ref(
+    ref: ControlObjectRef,
+    *,
+    fallback_activity: ControlActivityItem | None = None,
+) -> Literal["events", "agent-loop", "permissions"]:
+    if ref.kind == "permission":
+        return "permissions"
+    if fallback_activity is not None:
+        return _section_for_activity(fallback_activity)
+    if ref.kind == "activity":
+        return "agent-loop"
+    return "events"
+
+
+def _object_inspector_text(
+    spine: ControlObjectSpine,
+    ref: ControlObjectRef,
+    *,
+    fallback_activity: ControlActivityItem | None = None,
+) -> str:
+    if ref.kind == "repo" and spine.repo is not None and spine.repo.ref.id == ref.id:
+        return "\n".join(
+            (
+                "Type: repo",
+                f"Path: {spine.repo.path}",
+                f"Label: {spine.repo.label}",
+                f"Updated: {_fmt_time(spine.repo.updated_at)}",
+            )
+        )
+    if (
+        ref.kind == "session"
+        and spine.session is not None
+        and spine.session.ref.id == ref.id
+    ):
+        return "\n".join(
+            (
+                "Type: session",
+                f"Title: {spine.session.title}",
+                f"Session: {spine.session.session_id}",
+                f"Status: {spine.session.status}",
+                f"Model: {spine.session.provider_model}",
+                f"Transcript: {spine.session.transcript_path}",
+            )
+        )
+    if ref.kind == "run" and spine.run is not None and spine.run.ref.id == ref.id:
+        return "\n".join(
+            (
+                "Type: run",
+                f"Status: {spine.run.status}",
+                f"Turns: {len(spine.run.turns)}",
+                f"Events: {len(spine.run.events)}",
+                f"Goals: {len(spine.run.goal_refs)}",
+            )
+        )
+    if ref.kind == "turn":
+        turn = _find_by_ref(spine.turns, ref)
+        if turn is not None:
+            return "\n".join(
+                (
+                    "Type: turn",
+                    f"Role: {turn.role}",
+                    f"Text: {turn.text}",
+                    f"Activities: {len(turn.activity_refs)}",
+                )
+            )
+    if ref.kind == "message":
+        turn = next(
+            (item for item in spine.turns if item.message_ref == ref),
+            None,
+        )
+        if turn is not None:
+            return "\n".join(
+                (
+                    "Type: message",
+                    f"Role: {turn.role}",
+                    f"Text: {turn.text}",
+                    f"Activities: {len(turn.activity_refs)}",
+                )
+            )
+    if ref.kind == "activity" and fallback_activity is not None:
+        return _activity_inspector_text(fallback_activity)
+    if ref.kind == "tool_call":
+        tool_call = _find_by_ref(spine.tool_calls, ref)
+        if tool_call is not None:
+            return _tool_call_inspector_text(tool_call, fallback_activity)
+    if ref.kind == "permission":
+        permission = _find_by_ref(spine.permissions, ref)
+        if permission is not None:
+            return _permission_inspector_text(permission, fallback_activity)
+    if ref.kind == "goal":
+        goal = _find_by_ref(spine.goals, ref)
+        if goal is not None:
+            return _goal_inspector_text(goal)
+    if ref.kind == "artifact":
+        artifact = _find_by_ref(spine.artifacts, ref)
+        if artifact is not None:
+            return _artifact_inspector_text(artifact)
+    if ref.kind == "runtime_event":
+        runtime_event = _find_by_ref(spine.events, ref)
+        if runtime_event is not None:
+            return _runtime_event_inspector_text(runtime_event)
+    if ref.kind == "model_profile":
+        profile = _find_by_ref(spine.model_profiles, ref)
+        if profile is not None:
+            return "\n".join(
+                (
+                    "Type: model_profile",
+                    f"Profile: {profile.profile}",
+                    f"Label: {profile.label}",
+                    f"Default model: {profile.default_model}",
+                    f"Provider factory: {profile.provider_import}",
+                    f"Credential: {profile.credential_hint}",
+                    f"SDK policy: {profile.sdk_policy}",
+                )
+            )
+    if fallback_activity is not None:
+        return _activity_inspector_text(fallback_activity)
+    return "\n".join((f"Type: {ref.kind}", f"Title: {ref.label or ref.id}"))
+
+
+def _activity_inspector_text(item: ControlActivityItem) -> str:
+    lines = [
+        f"Type: {item.kind}",
+        f"Title: {item.title}",
+    ]
+    if item.object_ref is not None:
+        lines.append(f"Object: {item.object_ref.kind}")
+    if item.tool_name:
+        lines.append(f"Tool: {item.tool_name}")
+    if item.input_summary:
+        lines.append(f"Input: {item.input_summary}")
+    if item.output_summary:
+        lines.append(f"Output: {item.output_summary}")
+    if item.permission_decision:
+        lines.append(f"Permission: {item.permission_decision}")
+    if item.duration:
+        lines.append(f"Duration: {item.duration}")
+    if item.detail:
+        lines.append(f"Detail: {item.detail}")
+    return "\n".join(lines)
+
+
+def _tool_call_inspector_text(
+    tool_call: ControlToolCall,
+    fallback_activity: ControlActivityItem | None,
+) -> str:
+    lines = [
+        f"Type: {fallback_activity.kind if fallback_activity else 'tool_call'}",
+        "Object: tool_call",
+        f"Tool: {tool_call.name}",
+    ]
+    if tool_call.input_summary:
+        lines.append(f"Input: {tool_call.input_summary}")
+    if tool_call.output_summary:
+        lines.append(f"Output: {tool_call.output_summary}")
+    if tool_call.permission_decision:
+        lines.append(f"Permission: {tool_call.permission_decision}")
+    if tool_call.duration:
+        lines.append(f"Duration: {tool_call.duration}")
+    return "\n".join(lines)
+
+
+def _permission_inspector_text(
+    permission: ControlPermission,
+    fallback_activity: ControlActivityItem | None,
+) -> str:
+    lines = [
+        f"Type: {fallback_activity.kind if fallback_activity else 'permission'}",
+        "Object: permission",
+        f"Title: {permission.title}",
+        f"Permission: {permission.decision}",
+    ]
+    if permission.tool_name:
+        lines.append(f"Tool: {permission.tool_name}")
+    if permission.scope:
+        lines.append(f"Scope: {permission.scope}")
+    return "\n".join(lines)
+
+
+def _goal_inspector_text(goal: ControlGoalSnapshot) -> str:
+    lines = [
+        "Type: goal",
+        f"Goal: {goal.goal_id}",
+        f"Status: {goal.status}",
+        f"Session: {goal.session_id}",
+    ]
+    if goal.turn_count is not None:
+        lines.append(f"Turns: {goal.turn_count}")
+    if goal.tokens_used is not None:
+        lines.append(f"Tokens used: {goal.tokens_used}")
+    if goal.token_budget is not None:
+        lines.append(f"Token budget: {goal.token_budget}")
+    if goal.time_used_s is not None:
+        lines.append(f"Time used: {goal.time_used_s}")
+    if goal.blocked_turn_count is not None:
+        lines.append(f"Blocked turns: {goal.blocked_turn_count}")
+    lines.append(f"Events: {len(goal.events)}")
+    lines.append(f"Artifacts: {len(goal.artifacts)}")
+    if goal.metadata:
+        lines.append("Metadata: " + _metadata_summary(goal.metadata))
+    return "\n".join(lines)
+
+
+def _artifact_inspector_text(artifact: ControlArtifact) -> str:
+    lines = [
+        "Type: artifact",
+        f"Kind: {artifact.kind}",
+    ]
+    if artifact.description:
+        lines.append(f"Description: {artifact.description}")
+    if artifact.uri:
+        lines.append(f"URI: {artifact.uri}")
+    if artifact.metadata:
+        lines.append("Metadata: " + _metadata_summary(artifact.metadata))
+    return "\n".join(lines)
+
+
+def _runtime_event_inspector_text(runtime_event: ControlRuntimeEvent) -> str:
+    lines = [
+        "Type: runtime_event",
+        f"Event: {runtime_event.event_type}",
+        f"Title: {runtime_event.title}",
+        f"Severity: {runtime_event.severity}",
+    ]
+    if runtime_event.detail:
+        lines.append(f"Detail: {runtime_event.detail}")
+    if runtime_event.metadata:
+        lines.append("Metadata: " + _metadata_summary(runtime_event.metadata))
+    return "\n".join(lines)
+
+
+def _metadata_summary(metadata: Mapping[str, object]) -> str:
+    parts = [
+        f"{key}={value}"
+        for key, value in sorted(metadata.items())
+        if value is not None
+    ]
+    return ", ".join(parts) if parts else "(empty)"
+
+
+def _find_by_ref(items: tuple[Any, ...], ref: ControlObjectRef) -> Any | None:
+    return next(
+        (item for item in items if getattr(item, "ref", None) == ref),
+        None,
+    )
 
 
 def _session_row(item: DiscoveredSession) -> ControlSessionRow:
@@ -295,32 +1252,59 @@ def _event_preview(event: TimelineEvent) -> str:
     return detail if len(detail) <= 72 else detail[:69].rstrip() + "..."
 
 
-def _stream_activity_item(event: TimelineEvent) -> ControlActivityItem | None:
+def _stream_activity_item(
+    event: TimelineEvent,
+    *,
+    runtime_event: ControlRuntimeEvent,
+) -> ControlActivityItem | None:
+    stream_type = _event_field(event, "type").lower()
     title = event.title.lower()
-    if "permission" in title:
-        return ControlActivityItem(
-            "permission",
-            "Permission update",
-            permission_decision=_event_field(event, "decision") or "pending",
+    if _is_goal_event_type(stream_type):
+        goal = control_goal_snapshot_from_event(
+            _raw_stream_event(event),
+            runtime_event=runtime_event,
         )
-    if "tool" in title:
-        tool_name = _event_field(event, "name") or _event_field(event, "tool_name")
+        if goal is None:
+            return ControlActivityItem(
+                "agent-loop",
+                "Goal event",
+                object_ref=_activity_ref(event, "goal"),
+                runtime_event=runtime_event,
+            )
         return ControlActivityItem(
-            "tool",
-            "Tool activity",
-            tool_name=tool_name,
-            input_summary=_safe_summary(_event_field(event, "input") or ""),
-            output_summary=_safe_summary(_event_field(event, "output") or ""),
-            permission_decision=_event_field(event, "permission_decision") or "",
-            duration=_event_field(event, "duration") or "",
+            "goal",
+            "Goal update",
+            f"{goal.status} | {goal.goal_id}",
+            object_ref=goal.ref,
+            runtime_event=runtime_event,
+            goal=goal,
         )
+    if "permission" in stream_type or "permission" in title:
+        return _permission_activity_item(event, runtime_event=runtime_event)
+    if "tool" in stream_type or "tool" in title:
+        return _tool_activity_item(event, runtime_event=runtime_event)
     if "terminal" in title or "result" in title:
-        return ControlActivityItem("finalization", "Run finalized")
+        return ControlActivityItem(
+            "finalization",
+            "Run finalized",
+            object_ref=_activity_ref(event, "finalization"),
+            runtime_event=runtime_event,
+        )
     if "error" in title:
-        return ControlActivityItem("error", "Runtime error")
+        return ControlActivityItem(
+            "error",
+            "Runtime error",
+            object_ref=_activity_ref(event, "error"),
+            runtime_event=runtime_event,
+        )
     if "delta" in title or "content" in title or "token" in title:
         return None
-    return ControlActivityItem("agent-loop", "Runtime milestone")
+    return ControlActivityItem(
+        "agent-loop",
+        "Runtime milestone",
+        object_ref=_activity_ref(event, "agent-loop"),
+        runtime_event=runtime_event,
+    )
 
 
 def _event_field(event: TimelineEvent, key: str) -> str:
@@ -337,6 +1321,368 @@ def _event_field(event: TimelineEvent, key: str) -> str:
     if value is not None:
         return str(value)
     return ""
+
+
+def _redacted_event_field(event: TimelineEvent, key: str) -> str:
+    raw_event = event.debug.get("event")
+    if isinstance(raw_event, dict) and key in raw_event:
+        return _redacted_value_summary(raw_event.get(key))
+    if key in event.debug:
+        return _redacted_value_summary(event.debug.get(key))
+    decision = event.debug.get("decision")
+    if isinstance(decision, Mapping) and key in decision:
+        return _redacted_value_summary(decision.get(key))
+    return ""
+
+
+def _permission_decision_state(event: TimelineEvent) -> str:
+    decision = event.debug.get("decision")
+    if isinstance(decision, Mapping):
+        state = decision.get("state")
+        if isinstance(state, str) and state:
+            return state
+    direct = _event_field(event, "decision")
+    if direct:
+        return direct
+    if event.source_type == "permission.request":
+        return "pending"
+    if event.source_type == "permission.decision":
+        title = event.title.lower()
+        if "denied" in title:
+            return "denied"
+        if "allowed" in title:
+            return "allowed"
+        if "resolved" in title:
+            return "resolved"
+    return "pending"
+
+
+def _redacted_value_summary(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, Mapping):
+        keys = ", ".join(str(key) for key in sorted(value.keys(), key=str)[:5])
+        suffix = ", ..." if len(value) > 5 else ""
+        return f"[mapping: {keys}{suffix}]" if keys else "[mapping]"
+    if isinstance(value, (list, tuple)):
+        suffix = "s" if len(value) != 1 else ""
+        return f"[sequence: {len(value)} item{suffix}]"
+    if value is None:
+        return ""
+    return str(value)
+
+
+_CONTROL_ACTIONS: tuple[ControlAction, ...] = (
+    ControlAction(
+        "model",
+        "Model",
+        "Open model/provider settings.",
+        slash_names=("model",),
+    ),
+    ControlAction(
+        "details",
+        "Details",
+        "Show details for the selected object.",
+        slash_names=("details", "detail"),
+        object_kinds=(
+            "repo",
+            "session",
+            "goal",
+            "run",
+            "turn",
+            "message",
+            "activity",
+            "tool_call",
+            "permission",
+            "artifact",
+            "model_profile",
+            "runtime_event",
+        ),
+    ),
+    ControlAction(
+        "event-log",
+        "Event Log",
+        "Focus the event log inspector.",
+        slash_names=("events", "event-log", "event"),
+    ),
+    ControlAction(
+        "sessions",
+        "Sessions",
+        "Focus the session rail.",
+        slash_names=("sessions", "session"),
+    ),
+    ControlAction(
+        "search",
+        "Search",
+        "Search sessions and runtime objects.",
+        slash_names=("search", "find"),
+        staged=True,
+    ),
+    ControlAction(
+        "export",
+        "Export",
+        "Export selected session or artifact data.",
+        slash_names=("export",),
+        object_kinds=("session", "artifact", "run", "goal"),
+        staged=True,
+    ),
+    ControlAction(
+        "abort",
+        "Abort",
+        "Abort the active live run.",
+        slash_names=("abort", "stop"),
+        object_kinds=("run",),
+    ),
+    ControlAction(
+        "goal",
+        "Goal",
+        "Run goal actions for a selected goal object.",
+        slash_names=("goal",),
+        object_kinds=("goal",),
+        staged=True,
+    ),
+    ControlAction(
+        "settings",
+        "Settings",
+        "Open model/provider settings.",
+        slash_names=("settings",),
+    ),
+)
+_CONTROL_ACTIONS_BY_ID = {action.id: action for action in _CONTROL_ACTIONS}
+_CONTROL_ACTIONS_BY_COMMAND = {
+    slash_name: action
+    for action in _CONTROL_ACTIONS
+    for slash_name in action.slash_names
+}
+
+_GOAL_EVENT_TYPES = frozenset(
+    {
+        "goal_created",
+        "goal_updated",
+        "goal_resumed",
+        "goal_continuation_started",
+        "goal_turn_started",
+        "goal_turn_accounted",
+        "goal_budget_limited",
+        "goal_usage_limited",
+        "goal_blocked",
+        "goal_completed",
+        "goal_paused",
+        "goal_cancelled",
+        "goal_failed",
+    }
+)
+_GOAL_SENSITIVE_KEYS = frozenset(
+    {
+        "content",
+        "file",
+        "file_content",
+        "file_path",
+        "files",
+        "input",
+        "output",
+        "prompt",
+        "prompts",
+        "provider",
+        "provider_payload",
+        "raw",
+        "raw_payload",
+        "request",
+        "response",
+        "tool",
+        "tool_args",
+        "tool_input",
+        "tool_name",
+        "transcript",
+    }
+)
+_GOAL_SENSITIVE_PARTS = ("payload", "secret", "credential", "api_key")
+_RUNTIME_METADATA_OMIT_KEYS = frozenset(
+    {
+        "boundary",
+        "chain_of_thought",
+        "content",
+        "cot",
+        "delta",
+        "event",
+        "hidden_cot",
+        "input",
+        "message",
+        "output",
+        "raw",
+        "reasoning",
+        "reasoning_content",
+        "replacements",
+        "request",
+        "response",
+        "text",
+        "thinking",
+        "thought",
+    }
+)
+_RUNTIME_METADATA_SENSITIVE_PARTS = (
+    "chain_of_thought",
+    "chain-of-thought",
+    "hidden_cot",
+    "reasoning",
+    "thinking",
+    "thought",
+)
+
+
+def _is_goal_event_type(event_type: str) -> bool:
+    return event_type in _GOAL_EVENT_TYPES or event_type.startswith("goal_")
+
+
+def _raw_stream_event(event: TimelineEvent) -> Mapping[str, object]:
+    raw_event = event.debug.get("event")
+    return raw_event if isinstance(raw_event, Mapping) else {}
+
+
+def _safe_runtime_metadata(event: TimelineEvent) -> Mapping[str, object]:
+    source = _raw_stream_event(event) if event.kind == "stream_event" else event.debug
+    metadata: dict[str, object] = {}
+    for key, value in source.items():
+        key_text = str(key)
+        if _is_sensitive_runtime_metadata_key(key_text):
+            continue
+        safe_value = _safe_metadata_scalar(value)
+        if safe_value is not _MISSING:
+            metadata[key_text] = safe_value
+    return metadata
+
+
+def _safe_goal_metadata(raw: Mapping[str, object]) -> Mapping[str, object]:
+    metadata: dict[str, object] = {}
+    for key, value in raw.items():
+        key_text = str(key)
+        if _is_sensitive_goal_metadata_key(key_text):
+            continue
+        safe_value = _safe_metadata_scalar(value)
+        if safe_value is not _MISSING:
+            metadata[key_text] = safe_value
+    return metadata
+
+
+def _is_sensitive_runtime_metadata_key(key: str) -> bool:
+    lowered = key.lower()
+    if lowered in _RUNTIME_METADATA_OMIT_KEYS:
+        return True
+    return any(part in lowered for part in _RUNTIME_METADATA_SENSITIVE_PARTS)
+
+
+def _is_sensitive_goal_metadata_key(key: str) -> bool:
+    lowered = key.lower()
+    if lowered in _GOAL_SENSITIVE_KEYS:
+        return True
+    return any(part in lowered for part in _GOAL_SENSITIVE_PARTS)
+
+
+def _goal_artifacts_from_payload(
+    raw_artifacts: object,
+    *,
+    goal_id: str,
+) -> tuple[ControlArtifact, ...]:
+    if not isinstance(raw_artifacts, (list, tuple)):
+        return ()
+    artifacts: list[ControlArtifact] = []
+    for raw in raw_artifacts:
+        if not isinstance(raw, Mapping):
+            continue
+        artifact_id = _optional_str(raw.get("artifact_id")) or _optional_str(
+            raw.get("id")
+        )
+        kind = _optional_str(raw.get("kind"))
+        if not artifact_id or not kind:
+            continue
+        description = _optional_str(raw.get("description")) or ""
+        artifact = ControlArtifact(
+            ref=ControlObjectRef(
+                "artifact",
+                artifact_id,
+                description or kind,
+                parent_id=goal_id,
+            ),
+            kind=kind,
+            description=description,
+            uri=_optional_str(raw.get("uri")) or "",
+            metadata=_safe_goal_metadata(_mapping_value(raw.get("metadata"))),
+        )
+        artifacts.append(artifact)
+    return tuple(artifacts)
+
+
+def _merge_goal_snapshot(
+    previous: ControlGoalSnapshot | None,
+    current: ControlGoalSnapshot,
+) -> ControlGoalSnapshot:
+    if previous is None:
+        return current
+    artifacts = {
+        artifact.ref.id: artifact
+        for artifact in (*previous.artifacts, *current.artifacts)
+    }
+    metadata = {**previous.metadata, **current.metadata}
+    return ControlGoalSnapshot(
+        ref=current.ref,
+        goal_id=current.goal_id,
+        session_id=current.session_id,
+        status=current.status,
+        updated_at=current.updated_at or previous.updated_at,
+        turn_count=current.turn_count
+        if current.turn_count is not None
+        else previous.turn_count,
+        tokens_used=current.tokens_used
+        if current.tokens_used is not None
+        else previous.tokens_used,
+        token_budget=current.token_budget
+        if current.token_budget is not None
+        else previous.token_budget,
+        time_used_s=current.time_used_s
+        if current.time_used_s is not None
+        else previous.time_used_s,
+        blocked_turn_count=current.blocked_turn_count
+        if current.blocked_turn_count is not None
+        else previous.blocked_turn_count,
+        summary=current.summary or previous.summary,
+        events=(*previous.events, *current.events),
+        artifacts=tuple(artifacts.values()),
+        metadata=metadata,
+    )
+
+
+class _MissingValue:
+    pass
+
+
+_MISSING = _MissingValue()
+
+
+def _safe_metadata_scalar(value: object) -> object:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return _MISSING
+
+
+def _mapping_value(value: object) -> Mapping[str, object]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _model_profile_ref_for(provider_model: str) -> ControlObjectRef | None:
+    profile_id = provider_model.split("/", 1)[0]
+    profile = PROVIDER_PROFILES.get(profile_id)
+    if profile is None:
+        return None
+    return ControlObjectRef(
+        "model_profile",
+        f"model-profile:{profile.id}",
+        profile.label,
+    )
+
+
+def _first_created_at(events: tuple[ControlRuntimeEvent, ...]) -> float | None:
+    values = [event.created_at for event in events if event.created_at is not None]
+    return min(values) if values else None
 
 
 def _safe_summary(value: str) -> str:
@@ -395,3 +1741,19 @@ def _fmt_time(value: float | None) -> str:
 
 def _optional_str(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def _optional_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    return None
+
+
+def _optional_float(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    return None

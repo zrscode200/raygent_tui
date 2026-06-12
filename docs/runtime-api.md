@@ -340,6 +340,52 @@ V0 keeps the runtime boundary conservative:
   permission policy, execute tools directly, or expose raw payloads in the
   default inspector.
 
+## Embedded Control Workspace
+
+`raygent-tui control` is the power-user control surface built on the same
+adapter boundary. It starts from transcript discovery, groups sessions by repo,
+and renders a session rail, conversation/activity stream, command controls,
+model/profile controls, and an inspector for events, agent loop activity, and
+permissions.
+
+Unlike the raw `live-sdk` screen, the control workspace can host a live SDK run
+in place. A normal composer prompt starts a `LiveSDKController` when a provider
+profile and repo context are selected. The existing control layout remains
+available while the run is active:
+
+- follow-up prompts reuse the same attached Raygent SDK session;
+- visible conversation turns preserve user prompt history and assistant output;
+- activity rows and selected-object details are built through the same
+  `ControlObjectSpine` used for replay sessions;
+- live status is shown in the workspace rather than only in a modal screen;
+- `/abort` and the Abort command delegate to Raygent's `abort()` through the
+  attached session wrapper;
+- pending permission asks appear in the permission inspector/status before the
+  allow/deny modal is answered;
+- recent permission decisions remain visible after resolution.
+
+The control workspace still does not own runtime policy. Provider profiles are
+metadata and factory defaults; provider construction still happens only through
+explicit optional factories or operator imports. Tools, context, permission
+modes, abort, close, transcript/output handles, and yielded SDK events remain
+Raygent-owned. The TUI only renders state, asks the operator for supported
+allow/deny decisions, and returns those Raygent-shaped decisions through the
+installed permission handler.
+
+The control inspector deliberately avoids raw payload display by default.
+Structured tool input/output and permission debug payload values are summarized
+by shape instead of value. This preserves enough operator context to understand
+what kind of request is pending without exposing file contents, prompt payloads,
+provider payloads, or raw tool input values in the main workspace.
+
+Known current limits:
+
+- the control workspace is local-process SDK attach, not a daemon/socket client;
+- search, export, and goal action commands are still staged until their backing
+  runtime/product surfaces are wired;
+- the raw `raygent-tui live-sdk` command remains the fallback for inspecting the
+  lower-level live SDK screen directly.
+
 ## Operator Decision Flow V0
 
 `OperatorPermissionDecisionFlow` is a Raygent `PermissionHandler`-compatible
