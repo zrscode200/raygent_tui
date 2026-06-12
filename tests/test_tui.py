@@ -290,7 +290,7 @@ class TuiAppTests(unittest.TestCase):
             saved = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertEqual(saved["selected_repo"], "/work/raygent_TUI")
             self.assertEqual(saved["selected_session_id"], "sess-1")
-            self.assertTrue(saved["inspector_open"])
+            self.assertFalse(saved["inspector_open"])
 
     def test_control_shell_keeps_event_log_out_of_main_chat(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -329,9 +329,7 @@ class TuiAppTests(unittest.TestCase):
 
                     self.assertGreaterEqual(len(session_list.children), 1)
                     self.assertIn("Raygent Control Console", str(title.render()))
-                    self.assertIn("Events", str(tabs.render()))
-                    self.assertIn("Agent Loop", str(tabs.render()))
-                    self.assertIn("Permissions", str(tabs.render()))
+                    self.assertIn("Collapsed", str(tabs.render()))
                     self.assertNotIn("event log", str(conversation.render()))
 
             asyncio.run(_run())
@@ -649,7 +647,7 @@ class TuiAppTests(unittest.TestCase):
                     composer = screen.query_one("#control-composer", Input)
 
                     self.assertEqual(session_list.index, 3)
-                    self.assertIn("Inspector closed", str(tabs.render()))
+                    self.assertIn("Collapsed", str(tabs.render()))
                     self.assertIn("deepseek", composer.placeholder)
 
             asyncio.run(_run())
@@ -684,6 +682,7 @@ class TuiAppTests(unittest.TestCase):
                     screen = app.screen
                     model_settings = screen.query_one("#control-model-settings", Static)
                     palette = screen.query_one("#control-command-palette")
+                    settings = screen.query_one("#control-settings-strip")
                     palette_status = screen.query_one(
                         "#control-command-palette-status", Static
                     )
@@ -691,10 +690,17 @@ class TuiAppTests(unittest.TestCase):
 
                     self.assertIn("Model: Custom provider (custom)", str(model_settings.render()))
                     self.assertIn("Profiles: custom, deepseek, openai, anthropic", str(model_settings.render()))
-                    self.assertIn("Command palette closed.", str(palette_status.render()))
+                    self.assertIn("Command deck closed.", str(palette_status.render()))
                     self.assertIn("Prompt first", str(composer_hint.render()))
                     self.assertIn("provider: custom", str(composer_hint.render()))
                     self.assertIn("/model", str(composer_hint.render()))
+                    self.assertTrue(settings.has_class("control-settings-closed"))
+                    self.assertTrue(await pilot.click("#control-settings-button"))
+                    await pilot.pause()
+                    self.assertTrue(settings.has_class("control-settings-open"))
+                    self.assertTrue(await pilot.click("#control-settings-button"))
+                    await pilot.pause()
+                    self.assertTrue(settings.has_class("control-settings-closed"))
                     self.assertTrue(await pilot.click("#control-command-palette-button"))
                     self.assertIn("Command center", str(palette_status.render()))
                     self.assertIn("/sessions", str(palette_status.render()))
@@ -724,6 +730,7 @@ class TuiAppTests(unittest.TestCase):
                     self.assertTrue(await pilot.click("#control-command-search"))
                     self.assertIn("Search is not available yet.", str(palette_status.render()))
                     self.assertTrue(await pilot.click("#control-model-button"))
+                    self.assertTrue(settings.has_class("control-settings-open"))
                     self.assertIn("Provider factory: operator supplied", str(model_settings.render()))
                     self.assertTrue(await pilot.click("#control-command-event-log"))
                     events_panel = screen.query_one("#control-inspector-events", Static)
@@ -996,8 +1003,8 @@ class TuiAppTests(unittest.TestCase):
                         str(item.render())
                         for item in screen.query(".control-message")
                     ]
-                    self.assertIn("User: run the agent", messages)
-                    self.assertIn("Agent: reply to run the agent", messages)
+                    self.assertIn("You: run the agent", messages)
+                    self.assertIn("Raygent: reply to run the agent", messages)
                     status = screen.query_one(
                         "#control-command-palette-status", Static
                     )
@@ -1075,10 +1082,10 @@ class TuiAppTests(unittest.TestCase):
                     self.assertEqual(
                         messages,
                         [
-                            "User: first prompt",
-                            "Agent: reply to first prompt",
-                            "User: second prompt",
-                            "Agent: reply to second prompt",
+                            "You: first prompt",
+                            "Raygent: reply to first prompt",
+                            "You: second prompt",
+                            "Raygent: reply to second prompt",
                         ],
                     )
 
@@ -1185,7 +1192,7 @@ class TuiAppTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            attached = _ControlFakeAttachedSession(delay=0.05)
+            attached = _ControlFakeAttachedSession(delay=0.2)
 
             def _factory(
                 config: LiveSDKLaunchConfig,
@@ -1212,7 +1219,7 @@ class TuiAppTests(unittest.TestCase):
                     screen.on_input_submitted(Input.Submitted(composer, composer.value))
                     await pilot.pause()
                     screen.on_input_submitted(Input.Submitted(composer, "/abort"))
-                    await pilot.pause(0.3)
+                    await pilot.pause(0.8)
 
                     self.assertIsInstance(app.screen, ControlScreen)
                     self.assertTrue(attached.abort_called)
@@ -1250,7 +1257,7 @@ class TuiAppTests(unittest.TestCase):
                 encoding="utf-8",
             )
             attached = _ControlFakeAttachedSession(
-                delay=0.05,
+                delay=0.2,
                 close_error=RuntimeError("close exploded"),
             )
 
@@ -1279,7 +1286,7 @@ class TuiAppTests(unittest.TestCase):
                     screen.on_input_submitted(Input.Submitted(composer, composer.value))
                     await pilot.pause()
                     screen.on_input_submitted(Input.Submitted(composer, "/abort"))
-                    await pilot.pause(0.3)
+                    await pilot.pause(0.8)
 
                     self.assertTrue(attached.abort_called)
                     self.assertFalse(attached.is_closed)
@@ -1884,23 +1891,23 @@ class TuiAppTests(unittest.TestCase):
                         "#control-command-palette-status", Static
                     )
 
-                    self.assertIn("User: build the UI", conversation)
-                    self.assertIn("Agent: I will plan first.", conversation)
+                    self.assertIn("You: build the UI", conversation)
+                    self.assertIn("Raygent: I will plan first.", conversation)
                     self.assertTrue(
                         message_widgets[0].has_class("control-message-user")
                     )
                     self.assertTrue(
                         message_widgets[1].has_class("control-message-agent")
                     )
-                    self.assertEqual(timeline_titles, ["Mini timeline - 3 activities"])
+                    self.assertEqual(timeline_titles, ["Activity timeline - 3 live updates"])
                     self.assertNotIn("entry_id", conversation)
                     self.assertLess(
-                        conversation_items.index("Agent: I will plan first."),
-                        conversation_items.index("tool: Tool activity"),
+                        conversation_items.index("Raygent: I will plan first."),
+                        conversation_items.index("Tool | Read | input README.md | allowed | 12ms"),
                     )
-                    self.assertIn("tool: Tool activity", activity)
-                    self.assertIn("agent-loop: Compaction boundary", activity)
-                    self.assertIn("permission: Permission update", activity)
+                    self.assertIn("Tool | Read | input README.md | allowed | 12ms", activity)
+                    self.assertIn("Agent loop | Compaction boundary", activity)
+                    self.assertIn("Permission | Permission update | denied", activity)
                     self.assertTrue(tool_chip.has_class("control-activity-chip"))
                     self.assertTrue(tool_chip.has_class("control-activity-tool"))
                     self.assertTrue(
@@ -1910,11 +1917,7 @@ class TuiAppTests(unittest.TestCase):
                         permission_chip.has_class("control-activity-permission")
                     )
                     self.assertNotIn("raw token", activity)
-                    self.assertIn("Events", str(tabs.render()))
-                    self.assertIn("Agent Loop", str(tabs.render()))
-                    self.assertIn("Permissions", str(tabs.render()))
-                    self.assertIn("Tools", str(tabs.render()))
-                    self.assertIn("Artifacts", str(tabs.render()))
+                    self.assertIn("Collapsed", str(tabs.render()))
                     tools_panel = screen.query_one("#control-inspector-tools", Static)
                     artifacts_panel = screen.query_one(
                         "#control-inspector-artifacts", Static
@@ -1930,6 +1933,9 @@ class TuiAppTests(unittest.TestCase):
                     screen._selected_object_ref = screen._selected_detail.spine.session.ref
                     composer.value = "/details"
                     screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    self.assertIn("Events", str(tabs.render()))
+                    self.assertIn("Agent Loop", str(tabs.render()))
+                    self.assertIn("Permissions", str(tabs.render()))
                     self.assertIn("Selected command: Details", str(palette_status.render()))
                     self.assertIn("Type: session", str(inspector.render()))
                     self.assertIn("Session: sess-activity", str(inspector.render()))
@@ -1938,7 +1944,10 @@ class TuiAppTests(unittest.TestCase):
                     self.assertIn("Selected command: Details", str(palette_status.render()))
                     self.assertIn("Type: session", str(inspector.render()))
                     self.assertIn("Jump to live", str(live_position.render()))
+                    self.assertTrue(await pilot.click("#control-live-position"))
+                    self.assertIn("Live", str(live_position.render()))
                     self.assertTrue(await pilot.click("#control-activity-1"))
+                    self.assertIn("Events", str(tabs.render()))
                     self.assertEqual(screen._selected_object_ref.kind, "activity")
                     self.assertIn("Type: agent-loop", str(agent_loop_panel.render()))
                     self.assertIn(

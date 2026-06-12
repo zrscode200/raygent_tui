@@ -58,12 +58,18 @@ results, and permission denials — all from Raygent-shaped event data.
 
 `raygent-tui control` opens the operator cockpit. It groups discovered sessions
 by repo, sorts recent work first, keeps event logs and reasoning/runtime traces
-in the inspector instead of the main chat, and can start a live Raygent SDK run
-inside the same workspace. The center stays chat-forward: user prompts and
-agent answers remain primary, while tool calls, permission waits, compaction or
-agent-loop updates, and artifact/status events appear as compact mini timeline
-chips under the assistant answer. Selecting a chip routes details to the right
-inspector sections for Events, Agent Loop, Permissions, Tools, and Artifacts.
+out of the main chat, and can start a live Raygent SDK run inside the same
+workspace. The center stays chat-forward: `You` and `Raygent` messages remain
+primary, while tool calls, permission waits, compaction or agent-loop updates,
+and artifact/status events appear as compact activity timeline chips under the
+assistant answer. Selecting a chip opens the right inspector wedge and routes
+details to Events, Agent Loop, Permissions, Tools, or Artifacts.
+
+The inspector is collapsed by default so the chat remains the workspace. It
+opens when the operator selects an activity chip, asks for details, opens the
+event log, or a permission wait needs attention. The inspector can be closed
+again from the wedge. The command deck is also quiet by default and expands
+only when the operator opens Commands.
 
 Select a provider profile with `/model deepseek`, `/model openai`, or `/model
 anthropic`, choose tools/context/permission mode in the settings strip, then
@@ -71,11 +77,11 @@ submit a normal prompt in the composer. The composer remains prompt-first but
 surfaces common slash commands such as `/model`, `/sessions`, `/details`,
 `/abort`, and `/settings`. The live run stays in the control workspace:
 follow-up prompts reuse the attached session, `/abort` delegates to Raygent's
-session abort, the live pulse shows repo/session/provider/run state, and
-pending permission asks are visible in the permission inspector before the
-allow/deny modal is answered. Structured tool, artifact, and permission
-payloads are summarized by shape rather than raw values in the control
-inspector.
+session abort, the live pulse shows repo/session/provider/run state, and the
+mouse-selectable Jump to live affordance clears stale live-position state.
+Pending permission asks are visible in the permission inspector before the
+allow/deny modal is answered. Structured tool, artifact, and permission payloads
+are summarized by shape rather than raw values in the control inspector.
 
 `raygent-tui live-sdk` opens a real Raygent SDK live console. The command starts
 one SDK session with an explicit initial prompt and working directory. Provider

@@ -256,7 +256,7 @@ class ControlInspectorDetail:
 class ControlUiState:
     selected_repo: str | None = None
     selected_session_id: str | None = None
-    inspector_open: bool = True
+    inspector_open: bool = False
     preferred_provider: str | None = None
     at_live_bottom: bool = True
 
@@ -277,7 +277,7 @@ class ControlUiState:
         return cls(
             selected_repo=_optional_str(decoded.get("selected_repo")),
             selected_session_id=_optional_str(decoded.get("selected_session_id")),
-            inspector_open=bool(decoded.get("inspector_open", True)),
+            inspector_open=bool(decoded.get("inspector_open", False)),
             preferred_provider=preferred_provider,
             at_live_bottom=bool(decoded.get("at_live_bottom", True)),
         )

@@ -81,7 +81,7 @@ class ControlScreen(Screen):
     }
 
     #control-session-rail {
-        width: 28;
+        width: 30;
         border-right: solid $surface;
         padding: 0 1;
         background: $surface;
@@ -99,7 +99,13 @@ class ControlScreen(Screen):
 
     #control-session-rail-status {
         color: $text-muted;
-        margin: 1 0;
+        margin: 1 0 0 0;
+    }
+
+    #control-session-rail-live {
+        height: 3;
+        color: $success;
+        margin-bottom: 1;
     }
 
     #control-session-rail-list {
@@ -134,32 +140,55 @@ class ControlScreen(Screen):
 
     #control-main {
         width: 1fr;
-        padding: 0 2;
+        padding: 0 1;
     }
 
     #control-title {
         text-style: bold;
         margin-top: 1;
+        height: 2;
     }
 
     #control-live-pulse {
         height: 3;
-        border: solid $primary;
+        border: solid $accent;
         padding: 0 1;
-        margin: 0 0;
+        margin: 0 0 1 0;
         background: $boost;
     }
 
     #control-toolbar {
-        height: auto;
+        height: 2;
         margin-bottom: 0;
     }
 
-    #control-settings-strip {
-        height: 6;
+    #control-toolbar-status {
+        width: 1fr;
+        color: $text-muted;
+        padding: 0 1;
+    }
+
+    .control-toolbar-chip {
+        width: 12;
+        height: 2;
         border: solid $surface;
         padding: 0 1;
-        margin-bottom: 0;
+        color: $accent;
+    }
+
+    #control-settings-strip {
+        height: 2;
+        border: solid $surface;
+        padding: 0 1;
+        margin-bottom: 1;
+    }
+
+    #control-settings-strip.control-settings-open {
+        height: 4;
+    }
+
+    #control-settings-strip.control-settings-closed {
+        height: 2;
     }
 
     #control-model-settings {
@@ -170,7 +199,7 @@ class ControlScreen(Screen):
 
     #control-live-options {
         width: 42;
-        height: 5;
+        height: 3;
     }
 
     .control-setting-field {
@@ -184,14 +213,23 @@ class ControlScreen(Screen):
     }
 
     #control-command-palette {
-        height: 6;
+        height: 2;
         border: solid $surface;
         padding: 0 1;
-        margin-bottom: 0;
+        margin-bottom: 1;
+    }
+
+    #control-command-palette.control-command-palette-open {
+        height: 6;
+    }
+
+    #control-command-palette.control-command-palette-closed {
+        height: 2;
     }
 
     #control-command-palette-status {
         color: $text-muted;
+        height: 1;
     }
 
     #control-command-row-primary {
@@ -202,16 +240,36 @@ class ControlScreen(Screen):
         height: 2;
     }
 
+    .control-command-button {
+        height: 2;
+    }
+
     #control-inspector {
-        width: 30;
+        width: 36;
         border-left: solid $surface;
         padding: 0 1;
         background: $panel;
     }
 
+    #control-inspector.control-inspector-closed {
+        width: 13;
+    }
+
+    #control-inspector.control-inspector-open {
+        width: 36;
+    }
+
     #control-inspector-title {
         text-style: bold;
         margin-top: 1;
+    }
+
+    #control-inspector-toggle {
+        height: 2;
+        color: $accent;
+        padding: 0 1;
+        border: solid $surface;
+        margin-bottom: 1;
     }
 
     #control-tabs {
@@ -237,6 +295,7 @@ class ControlScreen(Screen):
 
     .control-chat-message {
         height: auto;
+        padding: 0 1;
     }
 
     .control-message-user {
@@ -251,6 +310,7 @@ class ControlScreen(Screen):
     .control-mini-timeline-title {
         color: $text-muted;
         text-style: bold;
+        padding: 0 1;
     }
 
     .control-activity-chip {
@@ -288,18 +348,27 @@ class ControlScreen(Screen):
         padding: 0 1;
     }
 
+    #control-stage-footer {
+        height: 2;
+    }
+
     #control-live-position {
-        height: 1;
+        width: 18;
+        height: 2;
         color: $warning;
+        border: solid $surface;
+        padding: 0 1;
     }
 
     #control-composer-hint {
-        height: 1;
+        width: 1fr;
+        height: 2;
         color: $text-muted;
+        padding: 0 1;
     }
 
     #control-composer {
-        margin-top: 1;
+        margin-top: 0;
     }
     """
 
@@ -329,52 +398,28 @@ class ControlScreen(Screen):
         self._live_pending_permissions: dict[str, object] = {}
         self._live_permission_history: list[str] = []
         self._session_rows_by_index: dict[int, ControlSessionRow] = {}
+        self._settings_open = False
+        self._commands_open = False
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
-        inspector_widgets: tuple[Static, ...]
-        if self._state.inspector_open:
-            inspector_widgets = (
-                Static(
-                    "Events | Agent Loop | Permissions | Tools | Artifacts",
-                    id="control-tabs",
-                ),
-                Static("Events", classes="control-inspector-tab"),
-                Static("No event selected.", id="control-inspector-events"),
-                Static("Reasoning / Agent Loop", classes="control-inspector-tab"),
-                Static("No agent-loop activity selected.", id="control-inspector-agent-loop"),
-                Static("Permissions", classes="control-inspector-tab"),
-                Static("No permission selected.", id="control-inspector-permissions"),
-                Static("Tools", classes="control-inspector-tab"),
-                Static("No tool selected.", id="control-inspector-tools"),
-                Static("Artifacts", classes="control-inspector-tab"),
-                Static("No artifact selected.", id="control-inspector-artifacts"),
-            )
-        else:
-            inspector_widgets = (
-                Static("Inspector closed", id="control-tabs"),
-                Static(
-                    (
-                        "Open the inspector to inspect events, agent loop, "
-                        "permissions, tools, and artifacts."
-                    ),
-                    id="control-inspector-events",
-                ),
-            )
         yield Horizontal(
             Vertical(
                 Label("Sessions", id="control-session-rail-title"),
                 Static("Grouped by repo, latest first", id="control-session-rail-caption"),
                 Static("", id="control-session-rail-status"),
+                Static("Live work\nReady", id="control-session-rail-live"),
                 ListView(id="control-session-rail-list"),
                 id="control-session-rail",
             ),
             Vertical(
-                Static("Raygent Control Console\nLive operator cockpit", id="control-title"),
+                Static("Raygent Control Console\nLive cockpit", id="control-title"),
                 Static("Runtime pulse loading.", id="control-live-pulse"),
                 Horizontal(
                     Button("Model", id="control-model-button", compact=True),
                     Button("Commands", id="control-command-palette-button", compact=True),
+                    Static("Settings", id="control-settings-button", classes="control-toolbar-chip"),
+                    Static("Prompt-first command deck", id="control-toolbar-status"),
                     id="control-toolbar",
                 ),
                 Horizontal(
@@ -413,15 +458,17 @@ class ControlScreen(Screen):
                         id="control-live-options",
                     ),
                     id="control-settings-strip",
+                    classes="control-settings-closed",
                 ),
                 Vertical(
-                    Static("Command palette closed.", id="control-command-palette-status"),
+                    Static("Command deck closed.", id="control-command-palette-status"),
                     Horizontal(
                         *(
                             Button(
                                 action.label,
                                 id=f"control-command-{action.id}",
                                 compact=True,
+                                classes="control-command-button",
                             )
                             for action in control_actions()[:4]
                         ),
@@ -433,24 +480,29 @@ class ControlScreen(Screen):
                                 action.label,
                                 id=f"control-command-{action.id}",
                                 compact=True,
+                                classes="control-command-button",
                             )
                             for action in control_actions()[4:]
                         ),
                         id="control-command-row-secondary",
                     ),
                     id="control-command-palette",
+                    classes="control-command-palette-closed",
                 ),
                 Vertical(
                     id="control-conversation",
                 ),
                 Vertical(
-                    Static("Timeline focus: select activity chips to inspect details.", id="control-activity-title"),
+                    Static("Mini timeline: select chips for inspector details.", id="control-activity-title"),
                     id="control-activity",
                 ),
-                Static("", id="control-live-position"),
-                Static(
-                    _composer_hint_text(self._state.preferred_provider),
-                    id="control-composer-hint",
+                Horizontal(
+                    Static("Live", id="control-live-position"),
+                    Static(
+                        _composer_hint_text(self._state.preferred_provider),
+                        id="control-composer-hint",
+                    ),
+                    id="control-stage-footer",
                 ),
                 Input(
                     placeholder=_composer_placeholder(self._state.preferred_provider),
@@ -459,9 +511,49 @@ class ControlScreen(Screen):
                 id="control-main",
             ),
             Vertical(
-                Static("Inspector\nSelected object details", id="control-inspector-title"),
-                *inspector_widgets,
+                Static("Inspector\nSelected object", id="control-inspector-title"),
+                Static("Open", id="control-inspector-toggle"),
+                Static(
+                    "Inspector collapsed - select a chip, permission, or Details.",
+                    id="control-tabs",
+                ),
+                Static("Events", classes="control-inspector-tab control-inspector-section"),
+                Static(
+                    "No event selected.",
+                    id="control-inspector-events",
+                    classes="control-inspector-section",
+                ),
+                Static(
+                    "Reasoning / Agent Loop",
+                    classes="control-inspector-tab control-inspector-section",
+                ),
+                Static(
+                    "No agent-loop activity selected.",
+                    id="control-inspector-agent-loop",
+                    classes="control-inspector-section",
+                ),
+                Static("Permissions", classes="control-inspector-tab control-inspector-section"),
+                Static(
+                    "No permission selected.",
+                    id="control-inspector-permissions",
+                    classes="control-inspector-section",
+                ),
+                Static("Tools", classes="control-inspector-tab control-inspector-section"),
+                Static(
+                    "No tool selected.",
+                    id="control-inspector-tools",
+                    classes="control-inspector-section",
+                ),
+                Static("Artifacts", classes="control-inspector-tab control-inspector-section"),
+                Static(
+                    "No artifact selected.",
+                    id="control-inspector-artifacts",
+                    classes="control-inspector-section",
+                ),
                 id="control-inspector",
+                classes="control-inspector-open"
+                if self._state.inspector_open
+                else "control-inspector-closed",
             ),
             id="control-shell",
         )
@@ -518,6 +610,9 @@ class ControlScreen(Screen):
 
         if selected_row is not None:
             self._select_session_row(selected_row)
+        self._sync_inspector_visibility()
+        self._sync_command_palette_visibility()
+        self._sync_settings_visibility()
 
     async def on_unmount(self) -> None:
         if self._live_run_task is not None and not self._live_run_task.done():
@@ -571,26 +666,10 @@ class ControlScreen(Screen):
         conversation = self.query_one("#control-conversation", Vertical)
         live_position = self.query_one("#control-live-position", Static)
         events_panel = self.query_one("#control-inspector-events", Static)
-        agent_loop_panel = (
-            self.query_one("#control-inspector-agent-loop", Static)
-            if self._state.inspector_open
-            else None
-        )
-        permissions_panel = (
-            self.query_one("#control-inspector-permissions", Static)
-            if self._state.inspector_open
-            else None
-        )
-        tools_panel = (
-            self.query_one("#control-inspector-tools", Static)
-            if self._state.inspector_open
-            else None
-        )
-        artifacts_panel = (
-            self.query_one("#control-inspector-artifacts", Static)
-            if self._state.inspector_open
-            else None
-        )
+        agent_loop_panel = self.query_one("#control-inspector-agent-loop", Static)
+        permissions_panel = self.query_one("#control-inspector-permissions", Static)
+        tools_panel = self.query_one("#control-inspector-tools", Static)
+        artifacts_panel = self.query_one("#control-inspector-artifacts", Static)
 
         conversation.remove_children()
         self._selected_detail = detail
@@ -641,13 +720,25 @@ class ControlScreen(Screen):
             )
 
         if self._state.at_live_bottom:
-            live_position.update("")
+            live_position.update("Live")
         else:
             live_position.update("Jump to live")
         self._update_live_pulse()
 
     def on_click(self, event: events.Click) -> None:
         widget = event.widget
+        if widget.id == "control-jump-live" or widget.id == "control-live-position":
+            self._jump_to_live()
+            event.stop()
+            return
+        if widget.id == "control-inspector-toggle":
+            self._set_inspector_open(not self._state.inspector_open)
+            event.stop()
+            return
+        if widget.id == "control-settings-button":
+            self._toggle_settings_drawer()
+            event.stop()
+            return
         activity_id = widget.id
         if not widget.has_class("control-activity-row") or activity_id is None:
             return
@@ -655,21 +746,14 @@ class ControlScreen(Screen):
         if selected is None:
             return
         self._selected_activity_id = activity_id
+        self._set_inspector_open(True)
         self._route_activity_to_inspector(
             selected,
             events_panel=self.query_one("#control-inspector-events", Static),
-            agent_loop_panel=self.query_one("#control-inspector-agent-loop", Static)
-            if self._state.inspector_open
-            else None,
-            permissions_panel=self.query_one("#control-inspector-permissions", Static)
-            if self._state.inspector_open
-            else None,
-            tools_panel=self.query_one("#control-inspector-tools", Static)
-            if self._state.inspector_open
-            else None,
-            artifacts_panel=self.query_one("#control-inspector-artifacts", Static)
-            if self._state.inspector_open
-            else None,
+            agent_loop_panel=self.query_one("#control-inspector-agent-loop", Static),
+            permissions_panel=self.query_one("#control-inspector-permissions", Static),
+            tools_panel=self.query_one("#control-inspector-tools", Static),
+            artifacts_panel=self.query_one("#control-inspector-artifacts", Static),
         )
         event.stop()
 
@@ -679,7 +763,7 @@ class ControlScreen(Screen):
             self._open_model_settings()
             event.stop()
         elif button_id == "control-command-palette-button":
-            self._show_command_palette()
+            self._toggle_command_palette()
             event.stop()
         elif button_id and button_id.startswith("control-command-"):
             self._run_palette_action(button_id.removeprefix("control-command-"))
@@ -743,6 +827,8 @@ class ControlScreen(Screen):
         )
 
     def _open_model_settings(self, profile_id: str | None = None) -> bool:
+        self._settings_open = True
+        self._sync_settings_visibility()
         if profile_id:
             known_profiles = {option.profile for option in control_model_options()}
             if profile_id not in known_profiles:
@@ -777,9 +863,23 @@ class ControlScreen(Screen):
         return True
 
     def _show_command_palette(self) -> None:
+        self._commands_open = True
+        self._sync_command_palette_visibility()
         self.query_one("#control-command-palette-status", Static).update(
             _command_center_status_text()
         )
+
+    def _toggle_command_palette(self) -> None:
+        self._commands_open = not self._commands_open
+        self._sync_command_palette_visibility()
+        if self._commands_open:
+            self.query_one("#control-command-palette-status", Static).update(
+                _command_center_status_text()
+            )
+        else:
+            self.query_one("#control-command-palette-status", Static).update(
+                "Command deck closed."
+            )
 
     def _run_palette_action(self, action: str) -> None:
         control_action = control_action_for_id(action)
@@ -802,6 +902,7 @@ class ControlScreen(Screen):
                     f"Selected command: {action.label}"
                 )
         elif action.id == "event-log":
+            self._set_inspector_open(True)
             self.query_one("#control-inspector-events", Static).update(
                 "Event log selected."
             )
@@ -823,6 +924,7 @@ class ControlScreen(Screen):
                 "Select an object before opening details."
             )
             return
+        self._set_inspector_open(True)
         detail = control_inspector_detail_for_ref(
             self._selected_detail.spine,
             self._selected_object_ref,
@@ -831,18 +933,10 @@ class ControlScreen(Screen):
             _inspector_target_for_ref(self._selected_object_ref, detail.section),
             detail.text,
             events_panel=self.query_one("#control-inspector-events", Static),
-            agent_loop_panel=self.query_one("#control-inspector-agent-loop", Static)
-            if self._state.inspector_open
-            else None,
-            permissions_panel=self.query_one("#control-inspector-permissions", Static)
-            if self._state.inspector_open
-            else None,
-            tools_panel=self.query_one("#control-inspector-tools", Static)
-            if self._state.inspector_open
-            else None,
-            artifacts_panel=self.query_one("#control-inspector-artifacts", Static)
-            if self._state.inspector_open
-            else None,
+            agent_loop_panel=self.query_one("#control-inspector-agent-loop", Static),
+            permissions_panel=self.query_one("#control-inspector-permissions", Static),
+            tools_panel=self.query_one("#control-inspector-tools", Static),
+            artifacts_panel=self.query_one("#control-inspector-artifacts", Static),
         )
         self.query_one("#control-command-palette-status", Static).update(
             "Selected command: Details"
@@ -1068,16 +1162,14 @@ class ControlScreen(Screen):
 
     def _render_live_permission_status(self) -> None:
         if self._live_pending_permissions:
+            self._set_inspector_open(True)
             lines = ["Pending live permissions"]
             lines.extend(
                 _permission_summary_label(summary)
                 for summary in self._live_pending_permissions.values()
             )
             rendered = "\n".join(lines)
-            if self._state.inspector_open:
-                self.query_one("#control-inspector-permissions", Static).update(
-                    rendered
-                )
+            self.query_one("#control-inspector-permissions", Static).update(rendered)
             self.query_one("#control-command-palette-status", Static).update(
                 lines[1] if len(lines) > 1 else "Permission pending."
             )
@@ -1086,12 +1178,93 @@ class ControlScreen(Screen):
             )
             self._update_live_pulse(status="Permission pending")
             return
-        if self._state.inspector_open and self._live_permission_history:
+        if self._live_permission_history:
             self.query_one("#control-inspector-permissions", Static).update(
                 "Recent permission decisions\n"
                 + "\n".join(self._live_permission_history)
             )
         self._update_live_pulse()
+
+    def _jump_to_live(self) -> None:
+        if self._state.at_live_bottom:
+            self.query_one("#control-command-palette-status", Static).update(
+                "Already showing live output."
+            )
+            return
+        self._state = ControlUiState(
+            selected_repo=self._state.selected_repo,
+            selected_session_id=self._state.selected_session_id,
+            inspector_open=self._state.inspector_open,
+            preferred_provider=self._state.preferred_provider,
+            at_live_bottom=True,
+        )
+        self._state.save(self._state_path)
+        self.query_one("#control-live-position", Static).update("Live")
+        self.query_one("#control-command-palette-status", Static).update(
+            "Jumped to live output."
+        )
+
+    def _set_inspector_open(self, is_open: bool) -> None:
+        if self._state.inspector_open == is_open:
+            self._sync_inspector_visibility()
+            return
+        self._state = ControlUiState(
+            selected_repo=self._state.selected_repo,
+            selected_session_id=self._state.selected_session_id,
+            inspector_open=is_open,
+            preferred_provider=self._state.preferred_provider,
+            at_live_bottom=self._state.at_live_bottom,
+        )
+        self._state.save(self._state_path)
+        self._sync_inspector_visibility()
+
+    def _sync_inspector_visibility(self) -> None:
+        inspector = self.query_one("#control-inspector")
+        if self._state.inspector_open:
+            inspector.remove_class("control-inspector-closed")
+            inspector.add_class("control-inspector-open")
+            self.query_one("#control-inspector-toggle", Static).update("Close")
+            self.query_one("#control-tabs", Static).update(
+                "Events | Agent Loop | Permissions | Tools | Artifacts"
+            )
+        else:
+            inspector.remove_class("control-inspector-open")
+            inspector.add_class("control-inspector-closed")
+            self.query_one("#control-inspector-toggle", Static).update("Open")
+            self.query_one("#control-tabs", Static).update(
+                "Collapsed - select chip, permission, or Details"
+            )
+        for widget in self.query(".control-inspector-section"):
+            widget.display = self._state.inspector_open
+
+    def _sync_command_palette_visibility(self) -> None:
+        palette = self.query_one("#control-command-palette")
+        if self._commands_open:
+            palette.remove_class("control-command-palette-closed")
+            palette.add_class("control-command-palette-open")
+        else:
+            palette.remove_class("control-command-palette-open")
+            palette.add_class("control-command-palette-closed")
+
+    def _toggle_settings_drawer(self) -> None:
+        self._settings_open = not self._settings_open
+        self._sync_settings_visibility()
+        status = "Settings drawer open." if self._settings_open else "Settings drawer quiet."
+        self.query_one("#control-toolbar-status", Static).update(status)
+        self.query_one("#control-command-palette-status", Static).update(status)
+        if self._settings_open:
+            self.query_one("#control-model-settings", Static).update(
+                _model_settings_text(self._state.preferred_provider)
+            )
+
+    def _sync_settings_visibility(self) -> None:
+        settings = self.query_one("#control-settings-strip")
+        if self._settings_open:
+            settings.remove_class("control-settings-closed")
+            settings.add_class("control-settings-open")
+        else:
+            settings.remove_class("control-settings-open")
+            settings.add_class("control-settings-closed")
 
     def _update_live_pulse(self, *, status: str | None = None) -> None:
         pulse = self.query_one("#control-live-pulse", Static)
@@ -1256,7 +1429,13 @@ def _update_inspector_target(
 
 
 def _message_text(message: ControlConversationMessage) -> str:
-    return f"{message.role.title()}: {message.text}"
+    label = {
+        "user": "You",
+        "agent": "Raygent",
+        "assistant": "Raygent",
+        "system": "System",
+    }.get(message.role, message.role.title())
+    return f"{label}: {message.text}"
 
 
 def _message_classes(message: ControlConversationMessage) -> str:
@@ -1266,13 +1445,39 @@ def _message_classes(message: ControlConversationMessage) -> str:
 
 def _mini_timeline_title(activity: tuple[ControlActivityItem, ...]) -> str:
     count = len(activity)
-    label = "1 activity" if count == 1 else f"{count} activities"
-    return f"Mini timeline - {label}"
+    label = "1 live update" if count == 1 else f"{count} live updates"
+    return f"Activity timeline - {label}"
 
 
 def _activity_chip_text(item: ControlActivityItem) -> str:
-    text = item.title if not item.detail else f"{item.title} - {item.detail}"
-    return f"{item.kind}: {text}"
+    parts = [_activity_kind_label(item.kind)]
+    if item.kind == "tool" and item.tool_name:
+        parts.append(item.tool_name)
+    elif item.title:
+        parts.append(item.title)
+    if item.input_summary:
+        parts.append(f"input {item.input_summary}")
+    if item.output_summary:
+        parts.append(f"output {item.output_summary}")
+    if item.permission_decision:
+        parts.append(item.permission_decision)
+    if item.duration:
+        parts.append(item.duration)
+    if item.detail and item.detail not in parts:
+        parts.append(item.detail)
+    return " | ".join(parts)
+
+
+def _activity_kind_label(kind: str) -> str:
+    labels = {
+        "agent-loop": "Agent loop",
+        "artifact": "Artifact",
+        "finalization": "Result",
+        "permission": "Permission",
+        "retry": "Retry",
+        "tool": "Tool",
+    }
+    return labels.get(kind, kind.replace("-", " ").title())
 
 
 def _activity_chip_classes(item: ControlActivityItem) -> str:

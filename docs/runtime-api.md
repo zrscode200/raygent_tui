@@ -344,20 +344,20 @@ V0 keeps the runtime boundary conservative:
 
 `raygent-tui control` is the power-user control surface built on the same
 adapter boundary. It starts from transcript discovery, groups sessions by repo,
-sorts recent work first, and renders an operator cockpit with:
+sorts recent work first, and renders a chat-first operator cockpit with:
 
 - a repo-grouped session rail with compact state badges and mouse selection;
 - a live pulse for run state, selected repo/session, provider/model, and
   permission-wait count;
-- a chat-forward conversation center where user prompts and assistant answers
-  stay primary;
-- compact mini activity timelines under assistant answers for tool calls,
-  permission waits, agent-loop/reasoning summaries, artifacts, and runtime
-  status events;
-- a selected-object inspector with sections for Events, Reasoning / Agent Loop,
-  Permissions, Tools, and Artifacts;
-- a composer command center that remains prompt-first while surfacing common
-  slash commands and metadata-only model profile selection.
+- a chat-forward conversation center where `You` and `Raygent` messages stay
+  primary;
+- compact activity timelines under assistant answers for tool calls, permission
+  waits, agent-loop/reasoning summaries, artifacts, and runtime status events;
+- a collapsed-by-default selected-object inspector wedge with sections for
+  Events, Reasoning / Agent Loop, Permissions, Tools, and Artifacts;
+- a quiet command deck that expands only when opened, while the composer
+  remains prompt-first and still supports slash commands plus metadata-only
+  model profile selection.
 
 Unlike the raw `live-sdk` screen, the control workspace can host a live SDK run
 in place. A normal composer prompt starts a `LiveSDKController` when a provider
@@ -370,9 +370,11 @@ available while the run is active:
   `ControlObjectSpine` used for replay sessions and live snapshots;
 - live status is shown in the workspace live pulse rather than only in a modal
   screen;
+- stale live-position state surfaces as a mouse-selectable Jump to live
+  affordance;
 - `/abort` and the Abort command delegate to Raygent's `abort()` through the
   attached session wrapper;
-- pending permission asks appear in the permission inspector/status before the
+- pending permission asks open the permission inspector/status before the
   allow/deny modal is answered;
 - recent permission decisions remain visible after resolution.
 
