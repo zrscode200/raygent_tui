@@ -71,10 +71,14 @@ event log, or a permission wait needs attention. The inspector can be closed
 again from the wedge. The command deck is also quiet by default and expands
 only when the operator opens Commands.
 
-Select a provider profile with `/model deepseek`, `/model openai`, or `/model
-anthropic`, choose tools/context/permission mode in the settings strip, then
-submit a normal prompt in the composer. The composer remains prompt-first but
-surfaces common slash commands such as `/model`, `/sessions`, `/details`,
+Select a provider profile either with `/model deepseek`, `/model openai`, or
+`/model anthropic`, or by opening Settings and choosing a profile from the
+Provider selector. The selector and slash command share the same metadata-only
+profile state: they update the composer hint, model settings summary, and live
+pulse, but they do not read credentials or construct provider clients by
+themselves. Choose tools/context/permission mode in the same settings strip,
+then submit a normal prompt in the composer. The composer remains prompt-first
+but surfaces common slash commands such as `/model`, `/sessions`, `/details`,
 `/abort`, and `/settings`. The live run stays in the control workspace:
 follow-up prompts reuse the attached session, `/abort` delegates to Raygent's
 session abort, the live pulse shows repo/session/provider/run state, and the

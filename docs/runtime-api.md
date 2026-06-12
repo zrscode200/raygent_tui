@@ -357,7 +357,9 @@ sorts recent work first, and renders a chat-first operator cockpit with:
   Events, Reasoning / Agent Loop, Permissions, Tools, and Artifacts;
 - a quiet command deck that expands only when opened, while the composer
   remains prompt-first and still supports slash commands plus metadata-only
-  model profile selection.
+  model profile selection;
+- a settings drawer with a Provider selector backed by the same profile
+  metadata as `/model`, plus safe tools/context/permission mode controls.
 
 Unlike the raw `live-sdk` screen, the control workspace can host a live SDK run
 in place. A normal composer prompt starts a `LiveSDKController` when a provider
@@ -380,10 +382,13 @@ available while the run is active:
 
 The control workspace still does not own runtime policy. Provider profiles are
 metadata and factory defaults; provider construction still happens only through
-explicit optional factories or operator imports. Tools, context, permission
-modes, abort, close, transcript/output handles, and yielded SDK events remain
-Raygent-owned. The TUI only renders state, asks the operator for supported
-allow/deny decisions, and returns those Raygent-shaped decisions through the
+explicit optional factories or operator imports. The settings Provider selector
+and `/model` command update the same persisted profile metadata and
+model-settings summary; neither path reads credentials, creates SDK clients, or
+changes account policy inside the TUI. Tools, context, permission modes, abort,
+close, transcript/output handles, and yielded SDK events remain Raygent-owned.
+The TUI only renders state, asks the operator for supported allow/deny
+decisions, and returns those Raygent-shaped decisions through the
 installed permission handler.
 
 The control inspector deliberately avoids raw payload display by default.

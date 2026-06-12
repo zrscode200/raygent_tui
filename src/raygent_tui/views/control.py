@@ -8,7 +8,7 @@ from typing import Protocol
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Container, Horizontal, Vertical
+from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import (
     Button,
@@ -27,7 +27,6 @@ from raygent_tui.adapters.discovery import discover_transcript_sessions
 from raygent_tui.control import (
     ControlActivityItem,
     ControlAction,
-    ControlConversationMessage,
     ControlRepoGroup,
     ControlSessionRow,
     ControlSessionDetail,
@@ -37,10 +36,8 @@ from raygent_tui.control import (
     control_action_for_command,
     control_action_for_id,
     control_action_status,
-    control_actions,
     control_inspector_detail_for_ref,
     control_inspector_detail_for_activity,
-    control_model_option,
     control_model_options,
     control_state_path,
     group_discovered_sessions,
@@ -58,7 +55,37 @@ from raygent_tui.live_sdk import (
     ProviderLoadError,
     create_live_sdk_session,
 )
+from raygent_tui.views.control_components import (
+    CONTROL_SCREEN_CSS,
+    build_control_shell,
+)
+from raygent_tui.views.control_formatters import (
+    activity_chip_classes as _activity_chip_classes,
+    activity_chip_text as _activity_chip_text,
+    command_center_status_text as _command_center_status_text,
+    composer_hint_text as _composer_hint_text,
+    composer_placeholder as _composer_placeholder,
+    css_safe_fragment as _css_safe_fragment,
+    inspector_detail as _inspector_detail,
+    inspector_target_for_activity as _inspector_target_for_activity,
+    inspector_target_for_ref as _inspector_target_for_ref,
+    live_provider_model as _live_provider_model,
+    live_pulse_text as _live_pulse_text,
+    live_session_row as _live_session_row,
+    message_classes as _message_classes,
+    message_text as _message_text,
+    mini_timeline_title as _mini_timeline_title,
+    model_settings_text as _model_settings_text,
+    palette_action_label as _palette_action_label,
+    permission_summary_id as _permission_summary_id,
+    permission_summary_label as _permission_summary_label,
+    selected_provider_profile as _selected_provider_profile,
+    session_row_classes as _session_row_classes,
+    session_row_text as _session_row_text,
+    update_inspector_target as _update_inspector_target,
+)
 from raygent_tui.views.decisions import PermissionDecisionDialog
+
 
 class LiveSessionFactory(Protocol):
     def __call__(
@@ -74,303 +101,7 @@ class ControlScreen(Screen):
         Binding("q", "quit", "Quit"),
     ]
 
-    DEFAULT_CSS = """
-    #control-shell {
-        height: 1fr;
-        background: $background;
-    }
-
-    #control-session-rail {
-        width: 30;
-        border-right: solid $surface;
-        padding: 0 1;
-        background: $surface;
-    }
-
-    #control-session-rail-title {
-        text-style: bold;
-        margin-top: 1;
-    }
-
-    #control-session-rail-caption {
-        color: $text-muted;
-        height: 1;
-    }
-
-    #control-session-rail-status {
-        color: $text-muted;
-        margin: 1 0 0 0;
-    }
-
-    #control-session-rail-live {
-        height: 3;
-        color: $success;
-        margin-bottom: 1;
-    }
-
-    #control-session-rail-list {
-        height: 1fr;
-    }
-
-    .control-repo-header {
-        text-style: bold;
-        color: $accent;
-    }
-
-    .control-session-row {
-        height: 4;
-        padding: 0 1;
-    }
-
-    .control-session-live {
-        color: $success;
-    }
-
-    .control-session-waiting {
-        color: $warning;
-    }
-
-    .control-session-error {
-        color: $error;
-    }
-
-    .control-session-replay {
-        color: $text;
-    }
-
-    #control-main {
-        width: 1fr;
-        padding: 0 1;
-    }
-
-    #control-title {
-        text-style: bold;
-        margin-top: 1;
-        height: 2;
-    }
-
-    #control-live-pulse {
-        height: 3;
-        border: solid $accent;
-        padding: 0 1;
-        margin: 0 0 1 0;
-        background: $boost;
-    }
-
-    #control-toolbar {
-        height: 2;
-        margin-bottom: 0;
-    }
-
-    #control-toolbar-status {
-        width: 1fr;
-        color: $text-muted;
-        padding: 0 1;
-    }
-
-    .control-toolbar-chip {
-        width: 12;
-        height: 2;
-        border: solid $surface;
-        padding: 0 1;
-        color: $accent;
-    }
-
-    #control-settings-strip {
-        height: 2;
-        border: solid $surface;
-        padding: 0 1;
-        margin-bottom: 1;
-    }
-
-    #control-settings-strip.control-settings-open {
-        height: 4;
-    }
-
-    #control-settings-strip.control-settings-closed {
-        height: 2;
-    }
-
-    #control-model-settings {
-        width: 1fr;
-        color: $text-muted;
-        padding-right: 1;
-    }
-
-    #control-live-options {
-        width: 42;
-        height: 3;
-    }
-
-    .control-setting-field {
-        width: 1fr;
-        padding: 0 1;
-    }
-
-    .control-field-label {
-        color: $text-muted;
-        height: 1;
-    }
-
-    #control-command-palette {
-        height: 2;
-        border: solid $surface;
-        padding: 0 1;
-        margin-bottom: 1;
-    }
-
-    #control-command-palette.control-command-palette-open {
-        height: 6;
-    }
-
-    #control-command-palette.control-command-palette-closed {
-        height: 2;
-    }
-
-    #control-command-palette-status {
-        color: $text-muted;
-        height: 1;
-    }
-
-    #control-command-row-primary {
-        height: 2;
-    }
-
-    #control-command-row-secondary {
-        height: 2;
-    }
-
-    .control-command-button {
-        height: 2;
-    }
-
-    #control-inspector {
-        width: 36;
-        border-left: solid $surface;
-        padding: 0 1;
-        background: $panel;
-    }
-
-    #control-inspector.control-inspector-closed {
-        width: 13;
-    }
-
-    #control-inspector.control-inspector-open {
-        width: 36;
-    }
-
-    #control-inspector-title {
-        text-style: bold;
-        margin-top: 1;
-    }
-
-    #control-inspector-toggle {
-        height: 2;
-        color: $accent;
-        padding: 0 1;
-        border: solid $surface;
-        margin-bottom: 1;
-    }
-
-    #control-tabs {
-        color: $accent;
-        margin-bottom: 1;
-    }
-
-    .control-inspector-tab {
-        text-style: bold;
-        margin-top: 1;
-    }
-
-    #control-conversation {
-        height: 1fr;
-        border: solid $surface;
-        padding: 0 1;
-        background: $panel;
-    }
-
-    .control-message {
-        margin-bottom: 0;
-    }
-
-    .control-chat-message {
-        height: auto;
-        padding: 0 1;
-    }
-
-    .control-message-user {
-        text-style: bold;
-        color: $accent;
-    }
-
-    .control-message-agent {
-        color: $text;
-    }
-
-    .control-mini-timeline-title {
-        color: $text-muted;
-        text-style: bold;
-        padding: 0 1;
-    }
-
-    .control-activity-chip {
-        height: 2;
-        padding: 0 1;
-        margin-bottom: 0;
-    }
-
-    .control-activity-row {
-        height: 2;
-        padding: 0 1;
-        margin-bottom: 0;
-        border-left: solid $accent;
-    }
-
-    .control-activity-tool {
-        color: $accent;
-    }
-
-    .control-activity-permission {
-        color: $warning;
-    }
-
-    .control-activity-agent-loop {
-        color: $text-muted;
-    }
-
-    .control-activity-artifact {
-        color: $success;
-    }
-
-    #control-activity {
-        height: 1;
-        color: $text-muted;
-        padding: 0 1;
-    }
-
-    #control-stage-footer {
-        height: 2;
-    }
-
-    #control-live-position {
-        width: 18;
-        height: 2;
-        color: $warning;
-        border: solid $surface;
-        padding: 0 1;
-    }
-
-    #control-composer-hint {
-        width: 1fr;
-        height: 2;
-        color: $text-muted;
-        padding: 0 1;
-    }
-
-    #control-composer {
-        margin-top: 0;
-    }
-    """
+    DEFAULT_CSS = CONTROL_SCREEN_CSS
 
     def __init__(
         self,
@@ -403,160 +134,7 @@ class ControlScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
-        yield Horizontal(
-            Vertical(
-                Label("Sessions", id="control-session-rail-title"),
-                Static("Grouped by repo, latest first", id="control-session-rail-caption"),
-                Static("", id="control-session-rail-status"),
-                Static("Live work\nReady", id="control-session-rail-live"),
-                ListView(id="control-session-rail-list"),
-                id="control-session-rail",
-            ),
-            Vertical(
-                Static("Raygent Control Console\nLive cockpit", id="control-title"),
-                Static("Runtime pulse loading.", id="control-live-pulse"),
-                Horizontal(
-                    Button("Model", id="control-model-button", compact=True),
-                    Button("Commands", id="control-command-palette-button", compact=True),
-                    Static("Settings", id="control-settings-button", classes="control-toolbar-chip"),
-                    Static("Prompt-first command deck", id="control-toolbar-status"),
-                    id="control-toolbar",
-                ),
-                Horizontal(
-                    Static(
-                        _model_settings_text(self._state.preferred_provider),
-                        id="control-model-settings",
-                    ),
-                    Horizontal(
-                        Vertical(
-                            Label("Tools", classes="control-field-label"),
-                            Select(
-                                (("No tools", "none"), ("File tools", "file"), ("Project tools", "project")),
-                                value="none",
-                                id="control-tools",
-                            ),
-                            classes="control-setting-field",
-                        ),
-                        Vertical(
-                            Label("Context", classes="control-field-label"),
-                            Select(
-                                (("No context", "none"), ("Environment", "environment"), ("Project", "project")),
-                                value="none",
-                                id="control-context",
-                            ),
-                            classes="control-setting-field",
-                        ),
-                        Vertical(
-                            Label("Permission", classes="control-field-label"),
-                            Select(
-                                (("Default", "default"), ("Accept edits", "acceptEdits"), ("Do not ask", "dontAsk"), ("Plan", "plan")),
-                                value="default",
-                                id="control-permission-mode",
-                            ),
-                            classes="control-setting-field",
-                        ),
-                        id="control-live-options",
-                    ),
-                    id="control-settings-strip",
-                    classes="control-settings-closed",
-                ),
-                Vertical(
-                    Static("Command deck closed.", id="control-command-palette-status"),
-                    Horizontal(
-                        *(
-                            Button(
-                                action.label,
-                                id=f"control-command-{action.id}",
-                                compact=True,
-                                classes="control-command-button",
-                            )
-                            for action in control_actions()[:4]
-                        ),
-                        id="control-command-row-primary",
-                    ),
-                    Horizontal(
-                        *(
-                            Button(
-                                action.label,
-                                id=f"control-command-{action.id}",
-                                compact=True,
-                                classes="control-command-button",
-                            )
-                            for action in control_actions()[4:]
-                        ),
-                        id="control-command-row-secondary",
-                    ),
-                    id="control-command-palette",
-                    classes="control-command-palette-closed",
-                ),
-                Vertical(
-                    id="control-conversation",
-                ),
-                Vertical(
-                    Static("Mini timeline: select chips for inspector details.", id="control-activity-title"),
-                    id="control-activity",
-                ),
-                Horizontal(
-                    Static("Live", id="control-live-position"),
-                    Static(
-                        _composer_hint_text(self._state.preferred_provider),
-                        id="control-composer-hint",
-                    ),
-                    id="control-stage-footer",
-                ),
-                Input(
-                    placeholder=_composer_placeholder(self._state.preferred_provider),
-                    id="control-composer",
-                ),
-                id="control-main",
-            ),
-            Vertical(
-                Static("Inspector\nSelected object", id="control-inspector-title"),
-                Static("Open", id="control-inspector-toggle"),
-                Static(
-                    "Inspector collapsed - select a chip, permission, or Details.",
-                    id="control-tabs",
-                ),
-                Static("Events", classes="control-inspector-tab control-inspector-section"),
-                Static(
-                    "No event selected.",
-                    id="control-inspector-events",
-                    classes="control-inspector-section",
-                ),
-                Static(
-                    "Reasoning / Agent Loop",
-                    classes="control-inspector-tab control-inspector-section",
-                ),
-                Static(
-                    "No agent-loop activity selected.",
-                    id="control-inspector-agent-loop",
-                    classes="control-inspector-section",
-                ),
-                Static("Permissions", classes="control-inspector-tab control-inspector-section"),
-                Static(
-                    "No permission selected.",
-                    id="control-inspector-permissions",
-                    classes="control-inspector-section",
-                ),
-                Static("Tools", classes="control-inspector-tab control-inspector-section"),
-                Static(
-                    "No tool selected.",
-                    id="control-inspector-tools",
-                    classes="control-inspector-section",
-                ),
-                Static("Artifacts", classes="control-inspector-tab control-inspector-section"),
-                Static(
-                    "No artifact selected.",
-                    id="control-inspector-artifacts",
-                    classes="control-inspector-section",
-                ),
-                id="control-inspector",
-                classes="control-inspector-open"
-                if self._state.inspector_open
-                else "control-inspector-closed",
-            ),
-            id="control-shell",
-        )
+        yield build_control_shell(self._state)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -769,6 +347,21 @@ class ControlScreen(Screen):
             self._run_palette_action(button_id.removeprefix("control-command-"))
             event.stop()
 
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id != "control-provider-profile":
+            return
+        if not self._settings_open:
+            event.stop()
+            return
+        profile_id = event.value
+        if not isinstance(profile_id, str):
+            return
+        if self._open_model_settings(profile_id):
+            self.query_one("#control-command-palette-status", Static).update(
+                f"Selected provider profile: {profile_id}"
+            )
+        event.stop()
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id != "control-composer":
             return
@@ -856,6 +449,10 @@ class ControlScreen(Screen):
             self.query_one("#control-composer-hint", Static).update(
                 _composer_hint_text(profile_id)
             )
+            profile_select = self.query_one("#control-provider-profile", Select)
+            selected_profile = _selected_provider_profile(profile_id)
+            if _select_value(profile_select, default="custom") != selected_profile:
+                profile_select.value = selected_profile
         self.query_one("#control-model-settings", Static).update(
             _model_settings_text(self._state.preferred_provider)
         )
@@ -1283,319 +880,6 @@ class ControlScreen(Screen):
         )
 
 
-def _live_session_row(
-    snapshot: LiveControlSnapshot,
-    *,
-    repo: str,
-    attached: object | None,
-    provider_model: str | None,
-) -> ControlSessionRow:
-    repo_label = Path(repo).name if repo else "live"
-    transcript_path = getattr(attached, "transcript_path", None)
-    return ControlSessionRow(
-        repo=repo,
-        repo_label=repo_label,
-        session_id=snapshot.session_id,
-        title=snapshot.label,
-        last_prompt=snapshot.active_prompt,
-        status=snapshot.state,
-        provider_model=provider_model or _live_provider_model(None, attached=attached),
-        last_used=_live_last_used(snapshot),
-        updated_at=snapshot.session.summary.updated_at,
-        transcript_path=Path(str(transcript_path or "")),
-    )
-
-
-def _live_provider_model(
-    preferred_provider: str | None,
-    *,
-    attached: object | None,
-) -> str:
-    attached_model = getattr(attached, "model", None)
-    if isinstance(attached_model, str) and attached_model:
-        provider = getattr(attached, "provider_profile", None)
-        if isinstance(provider, str) and provider and provider != "custom":
-            return f"{provider}/{attached_model}"
-        return attached_model
-    selected = control_model_option(preferred_provider)
-    if selected.profile == "custom":
-        return selected.default_model
-    return f"{selected.profile}/{selected.default_model}"
-
-
-def _live_last_used(snapshot: LiveControlSnapshot) -> str:
-    updated_at = snapshot.session.summary.updated_at
-    if updated_at is None:
-        return "live"
-    return str(updated_at)
-
-
-def _permission_summary_id(summary: object) -> str:
-    value = getattr(summary, "id", None)
-    return str(value) if value else f"permission:{id(summary)}"
-
-
-def _permission_summary_label(summary: object) -> str:
-    tool_name = getattr(summary, "tool_name", None) or "tool"
-    state = getattr(summary, "state", None) or "pending"
-    scope = getattr(summary, "affected_scope", None) or ""
-    choices = getattr(summary, "choices", ()) or ()
-    parts = [f"Permission {state}: {tool_name}"]
-    if scope:
-        parts.append(f"scope={scope}")
-    if choices:
-        parts.append(f"choices={', '.join(str(choice) for choice in choices)}")
-    return " | ".join(parts)
-
-
-def _session_row_text(session: ControlSessionRow) -> str:
-    badge = _session_badge(session.status)
-    return "\n".join(
-        (
-            f"[{badge}] {session.title}",
-            session.last_prompt or "(no prompt)",
-            f"{session.status} | {session.provider_model}",
-            session.last_used,
-        )
-    )
-
-
-def _session_row_classes(session: ControlSessionRow) -> str:
-    return (
-        "control-session-row "
-        f"control-session-{_css_safe_fragment(_session_badge(session.status))}"
-    )
-
-
-def _session_badge(status: str) -> str:
-    normalized = status.strip().lower()
-    if normalized in {"live", "running", "active"}:
-        return "live"
-    if normalized in {"waiting", "pending", "permission", "blocked"}:
-        return "waiting"
-    if normalized in {"error", "failed", "failure"}:
-        return "error"
-    return "replay"
-
-
-def _inspector_target_for_activity(
-    item: ControlActivityItem,
-    section: str,
-) -> str:
-    ref = item.object_ref
-    if ref is not None:
-        return _inspector_target_for_ref(ref, section)
-    if item.kind == "tool":
-        return "tools"
-    if item.kind == "artifact":
-        return "artifacts"
-    if item.kind == "permission":
-        return "permissions"
-    if item.kind == "agent-loop":
-        return "agent-loop"
-    return section
-
-
-def _inspector_target_for_ref(ref: ControlObjectRef, section: str) -> str:
-    if ref.kind == "tool_call":
-        return "tools"
-    if ref.kind == "artifact":
-        return "artifacts"
-    if ref.kind == "permission":
-        return "permissions"
-    return section
-
-
-def _update_inspector_target(
-    target: str,
-    text: str,
-    *,
-    events_panel: Static,
-    agent_loop_panel: Static | None,
-    permissions_panel: Static | None,
-    tools_panel: Static | None,
-    artifacts_panel: Static | None,
-) -> None:
-    if target == "tools" and tools_panel is not None:
-        tools_panel.update(text)
-    elif target == "artifacts" and artifacts_panel is not None:
-        artifacts_panel.update(text)
-    elif target == "permissions" and permissions_panel is not None:
-        permissions_panel.update(text)
-    elif target == "agent-loop" and agent_loop_panel is not None:
-        agent_loop_panel.update(text)
-    else:
-        events_panel.update(text)
-
-
-def _message_text(message: ControlConversationMessage) -> str:
-    label = {
-        "user": "You",
-        "agent": "Raygent",
-        "assistant": "Raygent",
-        "system": "System",
-    }.get(message.role, message.role.title())
-    return f"{label}: {message.text}"
-
-
-def _message_classes(message: ControlConversationMessage) -> str:
-    role = _css_safe_fragment(message.role or "message")
-    return f"control-message control-chat-message control-message-{role}"
-
-
-def _mini_timeline_title(activity: tuple[ControlActivityItem, ...]) -> str:
-    count = len(activity)
-    label = "1 live update" if count == 1 else f"{count} live updates"
-    return f"Activity timeline - {label}"
-
-
-def _activity_chip_text(item: ControlActivityItem) -> str:
-    parts = [_activity_kind_label(item.kind)]
-    if item.kind == "tool" and item.tool_name:
-        parts.append(item.tool_name)
-    elif item.title:
-        parts.append(item.title)
-    if item.input_summary:
-        parts.append(f"input {item.input_summary}")
-    if item.output_summary:
-        parts.append(f"output {item.output_summary}")
-    if item.permission_decision:
-        parts.append(item.permission_decision)
-    if item.duration:
-        parts.append(item.duration)
-    if item.detail and item.detail not in parts:
-        parts.append(item.detail)
-    return " | ".join(parts)
-
-
-def _activity_kind_label(kind: str) -> str:
-    labels = {
-        "agent-loop": "Agent loop",
-        "artifact": "Artifact",
-        "finalization": "Result",
-        "permission": "Permission",
-        "retry": "Retry",
-        "tool": "Tool",
-    }
-    return labels.get(kind, kind.replace("-", " ").title())
-
-
-def _activity_chip_classes(item: ControlActivityItem) -> str:
-    kind = _css_safe_fragment(item.kind)
-    classes = [
-        "control-activity-row",
-        "control-activity-chip",
-        f"control-activity-{kind}",
-    ]
-    if item.permission_decision:
-        classes.append(
-            f"control-permission-{_css_safe_fragment(item.permission_decision)}"
-        )
-    return " ".join(classes)
-
-
-def _css_safe_fragment(value: str) -> str:
-    safe = "".join(
-        character.lower() if character.isalnum() else "-"
-        for character in value.strip()
-    ).strip("-")
-    return safe or "item"
-
-
-def _composer_placeholder(preferred_provider: str | None) -> str:
-    if preferred_provider:
-        return f"Message Raygent with {preferred_provider} or type /model"
-    return "Message Raygent or type /model"
-
-
-def _composer_hint_text(preferred_provider: str | None) -> str:
-    selected = control_model_option(preferred_provider)
-    provider = selected.profile if selected.profile != "custom" else "custom"
-    return (
-        f"Prompt first | provider: {provider} | "
-        "/model /sessions /details /abort /settings"
-    )
-
-
-def _command_center_status_text() -> str:
-    commands = ", ".join(
-        f"/{action.slash_names[0]}"
-        for action in control_actions()
-        if action.slash_names
-    )
-    return f"Command center: {commands}"
-
-
-def _live_pulse_text(
-    *,
-    preferred_provider: str | None,
-    repo: str | None,
-    session_id: str | None,
-    provider_model: str,
-    status: str | None,
-    permission_count: int,
-) -> str:
-    selected = control_model_option(preferred_provider)
-    provider_label = selected.profile if selected.profile != "custom" else "custom"
-    repo_label = Path(repo).name if repo else "no repo selected"
-    session_label = session_id or "no session selected"
-    model_label = provider_model or selected.default_model
-    run_state = status or "Ready"
-    permission_label = (
-        f"{permission_count} permission wait"
-        if permission_count == 1
-        else f"{permission_count} permission waits"
-    )
-    return "\n".join(
-        (
-            f"Live pulse: {run_state}",
-            f"Repo: {repo_label} | Session: {session_label}",
-            f"Provider: {provider_label} | Model: {model_label} | {permission_label}",
-        )
-    )
-
-
-def _model_settings_text(preferred_provider: str | None, *, note: str = "") -> str:
-    selected = control_model_option(preferred_provider)
-    option_lines = ", ".join(option.profile for option in control_model_options())
-    lines = [
-        f"Model: {selected.label} ({selected.profile})",
-        f"Default model: {selected.default_model}",
-        f"Provider factory: {selected.provider_import}",
-        f"Credential: {selected.credential_hint}",
-        f"Profiles: {option_lines}",
-    ]
-    if note:
-        lines.append(note)
-    return "\n".join(lines)
-
-
-def _palette_action_label(action: str) -> str:
-    if action == "event-log":
-        return "Event Log"
-    return action.replace("-", " ").title()
-
-
 def _select_value(select: Select, *, default: str) -> str:
     value = select.value
     return value if isinstance(value, str) else default
-
-
-def _inspector_detail(item: object) -> str:
-    lines = [
-        f"Type: {item.kind}",
-        f"Title: {item.title}",
-    ]
-    if item.tool_name:
-        lines.append(f"Tool: {item.tool_name}")
-    if item.input_summary:
-        lines.append(f"Input: {item.input_summary}")
-    if item.output_summary:
-        lines.append(f"Output: {item.output_summary}")
-    if item.permission_decision:
-        lines.append(f"Permission: {item.permission_decision}")
-    if item.duration:
-        lines.append(f"Duration: {item.duration}")
-    if item.detail:
-        lines.append(f"Detail: {item.detail}")
-    return "\n".join(lines)

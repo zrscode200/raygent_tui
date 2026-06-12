@@ -7,7 +7,7 @@ import unittest
 from dataclasses import dataclass
 from pathlib import Path
 
-from textual.widgets import DataTable, Input, ListView, Static
+from textual.widgets import DataTable, Input, ListView, Select, Static
 
 from raygent_tui.adapters.permissions import OperatorPermissionDecisionFlow
 from raygent_tui.adapters.sdk import SDKSessionAdapter
@@ -31,6 +31,78 @@ def _write_jsonl(path: Path, entries: tuple[dict[str, object], ...]) -> None:
     path.write_text(
         "\n".join(json.dumps(entry, sort_keys=True) for entry in entries),
         encoding="utf-8",
+    )
+
+
+def _write_visual_control_session(root: Path) -> None:
+    _write_jsonl(
+        root / "visual-session.jsonl",
+        (
+            {
+                "type": "session_metadata",
+                "entry_id": "visual-meta",
+                "session_id": "sess-visual",
+                "created_at": 1.0,
+                "label": "Visual QA",
+                "cwd": "/workspace/visual",
+                "mode": "deepseek/deepseek-v4-flash",
+            },
+            {
+                "type": "message",
+                "entry_id": "visual-user",
+                "session_id": "sess-visual",
+                "created_at": 2.0,
+                "message": {"role": "user", "content": "inspect the cockpit"},
+            },
+            {
+                "type": "message",
+                "entry_id": "visual-agent",
+                "session_id": "sess-visual",
+                "created_at": 3.0,
+                "message": {"role": "assistant", "content": "I will inspect it."},
+            },
+            {
+                "type": "stream_event",
+                "entry_id": "visual-tool",
+                "session_id": "sess-visual",
+                "created_at": 4.0,
+                "event": {
+                    "type": "tool_call",
+                    "name": "Read",
+                    "input": "src/raygent_tui/views/control.py",
+                    "output": "control shell",
+                    "permission_decision": "allowed",
+                    "duration": "8ms",
+                },
+            },
+            {
+                "type": "stream_event",
+                "entry_id": "visual-delta",
+                "session_id": "sess-visual",
+                "created_at": 4.5,
+                "event": {"type": "message_delta", "text": "raw stream token"},
+            },
+            {
+                "type": "compact_boundary",
+                "entry_id": "visual-plan",
+                "session_id": "sess-visual",
+                "created_at": 5.0,
+                "boundary": {
+                    "kind": "manual",
+                    "summary": "visible plan summarized",
+                },
+            },
+            {
+                "type": "stream_event",
+                "entry_id": "visual-permission",
+                "session_id": "sess-visual",
+                "created_at": 6.0,
+                "event": {
+                    "type": "permission_request",
+                    "decision": "allowed",
+                },
+            },
+        ),
     )
 
 
@@ -331,6 +403,127 @@ class TuiAppTests(unittest.TestCase):
                     self.assertIn("Raygent Control Console", str(title.render()))
                     self.assertIn("Collapsed", str(tabs.render()))
                     self.assertNotIn("event log", str(conversation.render()))
+
+            asyncio.run(_run())
+
+    def test_control_shell_visual_surfaces_desktop_open_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _write_visual_control_session(root)
+            state_path = root / "state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "selected_repo": "/workspace/visual",
+                        "selected_session_id": "sess-visual",
+                        "inspector_open": True,
+                        "preferred_provider": "deepseek",
+                        "at_live_bottom": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            async def _run() -> None:
+                app = ControlApp(str(root), state_path=str(state_path))
+                async with app.run_test(size=(140, 36)) as pilot:
+                    await pilot.pause()
+                    screen = app.screen
+                    self.assertIsInstance(screen, ControlScreen)
+
+                    for widget_id in (
+                        "#control-session-rail",
+                        "#control-main",
+                        "#control-live-pulse",
+                        "#control-toolbar",
+                        "#control-settings-strip",
+                        "#control-command-palette",
+                        "#control-conversation",
+                        "#control-inspector",
+                        "#control-composer",
+                    ):
+                        self.assertIsNotNone(screen.query_one(widget_id))
+
+                    inspector = screen.query_one("#control-inspector")
+                    settings = screen.query_one("#control-settings-strip")
+                    command_deck = screen.query_one("#control-command-palette")
+                    tabs = screen.query_one("#control-tabs", Static)
+                    conversation = "\n".join(
+                        str(item.content) for item in screen.query(".control-message")
+                    )
+                    activity = "\n".join(
+                        str(item.content) for item in screen.query(".control-activity-row")
+                    )
+
+                    self.assertTrue(inspector.has_class("control-inspector-open"))
+                    self.assertIn("Events | Agent Loop", str(tabs.render()))
+                    self.assertTrue(settings.has_class("control-settings-closed"))
+                    self.assertTrue(command_deck.has_class("control-command-palette-closed"))
+                    self.assertIn("You: inspect the cockpit", conversation)
+                    self.assertIn("Raygent: I will inspect it.", conversation)
+                    self.assertNotIn("raw stream token", conversation)
+                    self.assertNotIn("Tool | Read", conversation)
+                    self.assertIn("Tool | Read", activity)
+                    self.assertIn("Agent loop | Compaction boundary", activity)
+                    self.assertIn("Permission | Permission update | allowed", activity)
+
+                    self.assertTrue(await pilot.click("#control-settings-button"))
+                    self.assertTrue(await pilot.click("#control-command-palette-button"))
+                    await pilot.pause()
+                    self.assertTrue(settings.has_class("control-settings-open"))
+                    self.assertTrue(command_deck.has_class("control-command-palette-open"))
+                    screenshot = app.export_screenshot()
+                    self.assertIn("<svg", screenshot)
+                    self.assertGreater(len(screenshot), 1000)
+                    self.assertIn("Raygent", screenshot)
+
+            asyncio.run(_run())
+
+    def test_control_shell_visual_surfaces_narrow_closed_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _write_visual_control_session(root)
+            state_path = root / "state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "selected_repo": "/workspace/visual",
+                        "selected_session_id": "sess-visual",
+                        "inspector_open": False,
+                        "preferred_provider": "deepseek",
+                        "at_live_bottom": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            async def _run() -> None:
+                app = ControlApp(str(root), state_path=str(state_path))
+                async with app.run_test(size=(84, 28)) as pilot:
+                    await pilot.pause()
+                    screen = app.screen
+                    inspector = screen.query_one("#control-inspector")
+                    settings = screen.query_one("#control-settings-strip")
+                    command_deck = screen.query_one("#control-command-palette")
+                    live_pulse = screen.query_one("#control-live-pulse", Static)
+                    live_position = screen.query_one("#control-live-position", Static)
+                    composer = screen.query_one("#control-composer", Input)
+                    hidden_sections = list(screen.query(".control-inspector-section"))
+
+                    self.assertTrue(inspector.has_class("control-inspector-closed"))
+                    self.assertTrue(settings.has_class("control-settings-closed"))
+                    self.assertTrue(command_deck.has_class("control-command-palette-closed"))
+                    self.assertTrue(all(not widget.display for widget in hidden_sections))
+                    self.assertIn("Live pulse: Ready", str(live_pulse.render()))
+                    self.assertIn("Jump to live", str(live_position.render()))
+                    self.assertIn("deepseek", composer.placeholder)
+                    self.assertGreaterEqual(len(screen.query(".control-message")), 2)
+                    self.assertGreaterEqual(len(screen.query(".control-activity-row")), 3)
+
+                    screenshot = app.export_screenshot()
+                    self.assertIn("<svg", screenshot)
+                    self.assertGreater(len(screenshot), 1000)
+                    self.assertIn("Raygent", screenshot)
 
             asyncio.run(_run())
 
@@ -660,6 +853,7 @@ class TuiAppTests(unittest.TestCase):
     def test_control_shell_exposes_model_settings_and_command_palette(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            state_path = root / "state.json"
             _write_jsonl(
                 root / "session.jsonl",
                 (
@@ -676,11 +870,12 @@ class TuiAppTests(unittest.TestCase):
             )
 
             async def _run() -> None:
-                app = ControlApp(str(root), state_path=str(root / "state.json"))
+                app = ControlApp(str(root), state_path=str(state_path))
                 async with app.run_test(size=(140, 36)) as pilot:
                     await pilot.pause()
                     screen = app.screen
                     model_settings = screen.query_one("#control-model-settings", Static)
+                    provider_select = screen.query_one("#control-provider-profile", Select)
                     palette = screen.query_one("#control-command-palette")
                     settings = screen.query_one("#control-settings-strip")
                     palette_status = screen.query_one(
@@ -732,11 +927,22 @@ class TuiAppTests(unittest.TestCase):
                     self.assertTrue(await pilot.click("#control-model-button"))
                     self.assertTrue(settings.has_class("control-settings-open"))
                     self.assertIn("Provider factory: operator supplied", str(model_settings.render()))
+                    self.assertEqual(provider_select.value, "custom")
+                    screen.on_select_changed(Select.Changed(provider_select, "openai"))
+                    self.assertEqual(provider_select.value, "openai")
+                    self.assertIn("Model: OpenAI (openai)", str(model_settings.render()))
+                    self.assertIn("provider: openai", str(composer_hint.render()))
+                    self.assertIn(
+                        "Selected provider profile: openai",
+                        str(palette_status.render()),
+                    )
                     self.assertTrue(await pilot.click("#control-command-event-log"))
                     events_panel = screen.query_one("#control-inspector-events", Static)
                     self.assertIn("Event log selected.", str(events_panel.render()))
 
             asyncio.run(_run())
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["preferred_provider"], "openai")
 
     def test_control_shell_model_command_updates_metadata_only_state(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -764,12 +970,14 @@ class TuiAppTests(unittest.TestCase):
                     screen = app.screen
                     composer = screen.query_one("#control-composer", Input)
                     model_settings = screen.query_one("#control-model-settings", Static)
+                    provider_select = screen.query_one("#control-provider-profile", Select)
                     composer_hint = screen.query_one("#control-composer-hint", Static)
 
                     composer.value = "/model deepseek"
                     screen.on_input_submitted(Input.Submitted(composer, composer.value))
 
                     self.assertEqual(composer.value, "")
+                    self.assertEqual(provider_select.value, "deepseek")
                     self.assertIn("deepseek", composer.placeholder)
                     rendered_settings = str(model_settings.render())
                     self.assertIn("Model: DeepSeek (deepseek)", rendered_settings)
