@@ -266,14 +266,25 @@ class TuiAppTests(unittest.TestCase):
                     self.assertIsNotNone(screen.query_one("#control-main"))
                     self.assertIsNotNone(screen.query_one("#control-inspector"))
                     self.assertIsNotNone(screen.query_one("#control-composer", Input))
+                    live_pulse = screen.query_one("#control-live-pulse", Static)
                     repo_headers = [str(item.render()) for item in screen.query(".control-repo-header")]
                     session_rows = [
                         str(item.content) for item in screen.query(".control-session-row")
                     ]
+                    first_session_row = screen.query_one(
+                        "#control-session-row-sess-1", Static
+                    )
                     rendered_rows = "\n".join((*repo_headers, *session_rows))
                     self.assertIn("Repo: raygent_TUI (/work/raygent_TUI)", rendered_rows)
+                    self.assertIn("[replay] Control Test", rendered_rows)
                     self.assertIn("Control Test", rendered_rows)
                     self.assertIn("build shell", rendered_rows)
+                    self.assertTrue(
+                        first_session_row.has_class("control-session-replay")
+                    )
+                    self.assertIn("Live pulse: Ready", str(live_pulse.render()))
+                    self.assertIn("Repo: raygent_TUI", str(live_pulse.render()))
+                    self.assertIn("Session: sess-1", str(live_pulse.render()))
 
             asyncio.run(_run())
             saved = json.loads(state_path.read_text(encoding="utf-8"))
@@ -498,6 +509,78 @@ class TuiAppTests(unittest.TestCase):
 
             asyncio.run(_run())
 
+    def test_control_shell_mouse_selects_session_row(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _write_jsonl(
+                root / "old.jsonl",
+                (
+                    {
+                        "type": "session_metadata",
+                        "entry_id": "old-meta",
+                        "session_id": "sess-old",
+                        "created_at": 1.0,
+                        "label": "Old",
+                        "cwd": "/workspace/repo",
+                        "mode": "custom",
+                    },
+                    {
+                        "type": "message",
+                        "entry_id": "old-msg",
+                        "session_id": "sess-old",
+                        "created_at": 2.0,
+                        "message": {"role": "user", "content": "old prompt"},
+                    },
+                ),
+            )
+            _write_jsonl(
+                root / "new.jsonl",
+                (
+                    {
+                        "type": "session_metadata",
+                        "entry_id": "new-meta",
+                        "session_id": "sess-new",
+                        "created_at": 3.0,
+                        "label": "New",
+                        "cwd": "/workspace/repo",
+                        "mode": "custom",
+                    },
+                    {
+                        "type": "message",
+                        "entry_id": "new-msg",
+                        "session_id": "sess-new",
+                        "created_at": 4.0,
+                        "message": {"role": "user", "content": "new prompt"},
+                    },
+                ),
+            )
+            state_path = root / "state.json"
+
+            async def _run() -> None:
+                app = ControlApp(str(root), state_path=str(state_path))
+                async with app.run_test(size=(140, 36)) as pilot:
+                    await pilot.pause()
+                    screen = app.screen
+                    live_pulse = screen.query_one("#control-live-pulse", Static)
+
+                    conversation = "\n".join(
+                        str(item.content) for item in screen.query(".control-message")
+                    )
+                    self.assertIn("new prompt", conversation)
+                    self.assertIn("Session: sess-new", str(live_pulse.render()))
+                    self.assertTrue(await pilot.click("#control-session-row-sess-old"))
+                    await pilot.pause()
+
+                    conversation = "\n".join(
+                        str(item.content) for item in screen.query(".control-message")
+                    )
+                    self.assertIn("old prompt", conversation)
+                    self.assertIn("Session: sess-old", str(live_pulse.render()))
+
+            asyncio.run(_run())
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["selected_session_id"], "sess-old")
+
     def test_control_shell_restores_ui_state(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -604,11 +687,17 @@ class TuiAppTests(unittest.TestCase):
                     palette_status = screen.query_one(
                         "#control-command-palette-status", Static
                     )
+                    composer_hint = screen.query_one("#control-composer-hint", Static)
 
                     self.assertIn("Model: Custom provider (custom)", str(model_settings.render()))
                     self.assertIn("Profiles: custom, deepseek, openai, anthropic", str(model_settings.render()))
                     self.assertIn("Command palette closed.", str(palette_status.render()))
+                    self.assertIn("Prompt first", str(composer_hint.render()))
+                    self.assertIn("provider: custom", str(composer_hint.render()))
+                    self.assertIn("/model", str(composer_hint.render()))
                     self.assertTrue(await pilot.click("#control-command-palette-button"))
+                    self.assertIn("Command center", str(palette_status.render()))
+                    self.assertIn("/sessions", str(palette_status.render()))
                     command_labels = [
                         str(button.label)
                         for button in screen.query("#control-command-palette Button")
@@ -668,6 +757,7 @@ class TuiAppTests(unittest.TestCase):
                     screen = app.screen
                     composer = screen.query_one("#control-composer", Input)
                     model_settings = screen.query_one("#control-model-settings", Static)
+                    composer_hint = screen.query_one("#control-composer-hint", Static)
 
                     composer.value = "/model deepseek"
                     screen.on_input_submitted(Input.Submitted(composer, composer.value))
@@ -682,6 +772,9 @@ class TuiAppTests(unittest.TestCase):
                         rendered_settings,
                     )
                     self.assertIn("Credential: DEEPSEEK_API_KEY", rendered_settings)
+                    live_pulse = screen.query_one("#control-live-pulse", Static)
+                    self.assertIn("Provider: deepseek", str(live_pulse.render()))
+                    self.assertIn("provider: deepseek", str(composer_hint.render()))
 
                     composer.value = "/abort"
                     screen.on_input_submitted(Input.Submitted(composer, composer.value))
@@ -908,7 +1001,10 @@ class TuiAppTests(unittest.TestCase):
                     status = screen.query_one(
                         "#control-command-palette-status", Static
                     )
+                    live_pulse = screen.query_one("#control-live-pulse", Static)
                     self.assertIn("Raygent Control ready", str(status.render()))
+                    self.assertIn("Live pulse: Raygent Control ready", str(live_pulse.render()))
+                    self.assertIn("Provider: deepseek", str(live_pulse.render()))
 
             asyncio.run(_run())
 
@@ -1766,6 +1862,14 @@ class TuiAppTests(unittest.TestCase):
                             ".control-message, .control-activity-row"
                         )
                     ]
+                    message_widgets = list(screen.query(".control-message"))
+                    timeline_titles = [
+                        str(item.content)
+                        for item in screen.query(".control-mini-timeline-title")
+                    ]
+                    tool_chip = screen.query_one("#control-activity-0", Static)
+                    agent_loop_chip = screen.query_one("#control-activity-1", Static)
+                    permission_chip = screen.query_one("#control-activity-2", Static)
                     live_position = screen.query_one("#control-live-position", Static)
                     tabs = screen.query_one("#control-tabs", Static)
                     inspector = screen.query_one("#control-inspector-events", Static)
@@ -1782,6 +1886,13 @@ class TuiAppTests(unittest.TestCase):
 
                     self.assertIn("User: build the UI", conversation)
                     self.assertIn("Agent: I will plan first.", conversation)
+                    self.assertTrue(
+                        message_widgets[0].has_class("control-message-user")
+                    )
+                    self.assertTrue(
+                        message_widgets[1].has_class("control-message-agent")
+                    )
+                    self.assertEqual(timeline_titles, ["Mini timeline - 3 activities"])
                     self.assertNotIn("entry_id", conversation)
                     self.assertLess(
                         conversation_items.index("Agent: I will plan first."),
@@ -1790,16 +1901,31 @@ class TuiAppTests(unittest.TestCase):
                     self.assertIn("tool: Tool activity", activity)
                     self.assertIn("agent-loop: Compaction boundary", activity)
                     self.assertIn("permission: Permission update", activity)
+                    self.assertTrue(tool_chip.has_class("control-activity-chip"))
+                    self.assertTrue(tool_chip.has_class("control-activity-tool"))
+                    self.assertTrue(
+                        agent_loop_chip.has_class("control-activity-agent-loop")
+                    )
+                    self.assertTrue(
+                        permission_chip.has_class("control-activity-permission")
+                    )
                     self.assertNotIn("raw token", activity)
                     self.assertIn("Events", str(tabs.render()))
                     self.assertIn("Agent Loop", str(tabs.render()))
                     self.assertIn("Permissions", str(tabs.render()))
-                    self.assertIn("Type: tool", str(inspector.render()))
-                    self.assertIn("Object: tool_call", str(inspector.render()))
-                    self.assertIn("Tool: Read", str(inspector.render()))
-                    self.assertIn("Input: README.md", str(inspector.render()))
-                    self.assertIn("Permission: allowed", str(inspector.render()))
-                    self.assertIn("Duration: 12ms", str(inspector.render()))
+                    self.assertIn("Tools", str(tabs.render()))
+                    self.assertIn("Artifacts", str(tabs.render()))
+                    tools_panel = screen.query_one("#control-inspector-tools", Static)
+                    artifacts_panel = screen.query_one(
+                        "#control-inspector-artifacts", Static
+                    )
+                    self.assertIn("Type: tool", str(tools_panel.render()))
+                    self.assertIn("Object: tool_call", str(tools_panel.render()))
+                    self.assertIn("Tool: Read", str(tools_panel.render()))
+                    self.assertIn("Input: README.md", str(tools_panel.render()))
+                    self.assertIn("Permission: allowed", str(tools_panel.render()))
+                    self.assertIn("Duration: 12ms", str(tools_panel.render()))
+                    self.assertIn("No artifact selected", str(artifacts_panel.render()))
                     self.assertEqual(screen._selected_object_ref.kind, "tool_call")
                     screen._selected_object_ref = screen._selected_detail.spine.session.ref
                     composer.value = "/details"
@@ -1825,6 +1951,81 @@ class TuiAppTests(unittest.TestCase):
                     self.assertIn(
                         "Permission: denied", str(permissions_panel.render())
                     )
+
+            asyncio.run(_run())
+
+    def test_control_shell_routes_artifact_details_to_artifact_inspector(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _write_jsonl(
+                root / "session.jsonl",
+                (
+                    {
+                        "type": "session_metadata",
+                        "entry_id": "meta",
+                        "session_id": "sess-artifact",
+                        "created_at": 1.0,
+                        "label": "Artifact",
+                        "cwd": "/workspace/repo",
+                        "mode": "custom",
+                    },
+                    {
+                        "type": "stream_event",
+                        "entry_id": "goal",
+                        "session_id": "sess-artifact",
+                        "created_at": 2.0,
+                        "event": {
+                            "type": "goal_turn_started",
+                            "sequence": 1,
+                            "goal_id": "goal-artifact",
+                            "session_id": "sess-artifact",
+                            "status": "active",
+                            "data": {
+                                "goal_id": "goal-artifact",
+                                "session_id": "sess-artifact",
+                                "status": "active",
+                                "artifacts": [
+                                    {
+                                        "artifact_id": "artifact-1",
+                                        "kind": "diff",
+                                        "description": "planned diff",
+                                        "uri": "raygent://artifact/1",
+                                        "metadata": {
+                                            "line_count": 3,
+                                            "content": "raw file payload",
+                                        },
+                                    }
+                                ],
+                            },
+                        },
+                    },
+                ),
+            )
+
+            async def _run() -> None:
+                app = ControlApp(str(root), state_path=str(root / "state.json"))
+                async with app.run_test(size=(140, 36)) as pilot:
+                    await pilot.pause()
+                    screen = app.screen
+                    self.assertIsInstance(screen, ControlScreen)
+                    composer = screen.query_one("#control-composer", Input)
+                    artifact_panel = screen.query_one(
+                        "#control-inspector-artifacts", Static
+                    )
+
+                    artifact_ref = screen._selected_detail.spine.artifacts[0].ref
+                    screen._selected_object_ref = artifact_ref
+                    composer.value = "/details"
+                    screen.on_input_submitted(
+                        Input.Submitted(composer, composer.value)
+                    )
+
+                    rendered = str(artifact_panel.render())
+                    self.assertIn("Type: artifact", rendered)
+                    self.assertIn("Kind: diff", rendered)
+                    self.assertIn("Description: planned diff", rendered)
+                    self.assertIn("line_count=3", rendered)
+                    self.assertNotIn("raw file payload", rendered)
 
             asyncio.run(_run())
 

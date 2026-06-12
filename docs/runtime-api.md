@@ -344,9 +344,20 @@ V0 keeps the runtime boundary conservative:
 
 `raygent-tui control` is the power-user control surface built on the same
 adapter boundary. It starts from transcript discovery, groups sessions by repo,
-and renders a session rail, conversation/activity stream, command controls,
-model/profile controls, and an inspector for events, agent loop activity, and
-permissions.
+sorts recent work first, and renders an operator cockpit with:
+
+- a repo-grouped session rail with compact state badges and mouse selection;
+- a live pulse for run state, selected repo/session, provider/model, and
+  permission-wait count;
+- a chat-forward conversation center where user prompts and assistant answers
+  stay primary;
+- compact mini activity timelines under assistant answers for tool calls,
+  permission waits, agent-loop/reasoning summaries, artifacts, and runtime
+  status events;
+- a selected-object inspector with sections for Events, Reasoning / Agent Loop,
+  Permissions, Tools, and Artifacts;
+- a composer command center that remains prompt-first while surfacing common
+  slash commands and metadata-only model profile selection.
 
 Unlike the raw `live-sdk` screen, the control workspace can host a live SDK run
 in place. A normal composer prompt starts a `LiveSDKController` when a provider
@@ -355,9 +366,10 @@ available while the run is active:
 
 - follow-up prompts reuse the same attached Raygent SDK session;
 - visible conversation turns preserve user prompt history and assistant output;
-- activity rows and selected-object details are built through the same
-  `ControlObjectSpine` used for replay sessions;
-- live status is shown in the workspace rather than only in a modal screen;
+- activity chips and selected-object details are built through the same
+  `ControlObjectSpine` used for replay sessions and live snapshots;
+- live status is shown in the workspace live pulse rather than only in a modal
+  screen;
 - `/abort` and the Abort command delegate to Raygent's `abort()` through the
   attached session wrapper;
 - pending permission asks appear in the permission inspector/status before the
@@ -377,6 +389,8 @@ Structured tool input/output and permission debug payload values are summarized
 by shape instead of value. This preserves enough operator context to understand
 what kind of request is pending without exposing file contents, prompt payloads,
 provider payloads, or raw tool input values in the main workspace.
+Artifact details follow the same rule: artifact metadata is summarized, while
+raw artifact content remains outside the default inspector text.
 
 Known current limits:
 

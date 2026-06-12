@@ -27,9 +27,10 @@ boundary intentionally small:
 - a RaygentFactory-first runtime builder with `create_raygent(...)` fallback;
 - TUI-side runtime/provider profile metadata for operator display;
 - optional lazy provider factories for DeepSeek, OpenAI, and Anthropic;
-- an embedded `raygent-tui control` workspace that can run live SDK sessions
-  without leaving the session rail, conversation, inspector, composer, and
-  command controls;
+- an embedded `raygent-tui control` operator cockpit with repo-grouped session
+  rail, live pulse, chat-forward conversation center, mini activity timelines,
+  selected-object inspector, composer command center, and in-place live SDK
+  runs;
 - runtime API and design notes for the real Raygent adapter.
 
 When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
@@ -55,17 +56,26 @@ Escape returns to the home screen from review.
 streaming conversation, tool progress, task notifications, terminal
 results, and permission denials — all from Raygent-shaped event data.
 
-`raygent-tui control` opens the power control console. It groups discovered
-sessions by repo, keeps event logs and reasoning/runtime traces in the
-inspector instead of the main chat, and can start a live Raygent SDK run inside
-the same workspace. Select a provider profile with `/model deepseek`, `/model
-openai`, or `/model anthropic`, choose tools/context/permission mode in the
-controls, then submit a normal prompt in the composer. The live run stays in
-the control workspace: follow-up prompts reuse the attached session, `/abort`
-delegates to Raygent's session abort, live status is shown in the workspace,
-and pending permission asks are visible in the permission inspector before the
-allow/deny modal is answered. Structured tool and permission payloads are
-summarized by shape rather than raw values in the control inspector.
+`raygent-tui control` opens the operator cockpit. It groups discovered sessions
+by repo, sorts recent work first, keeps event logs and reasoning/runtime traces
+in the inspector instead of the main chat, and can start a live Raygent SDK run
+inside the same workspace. The center stays chat-forward: user prompts and
+agent answers remain primary, while tool calls, permission waits, compaction or
+agent-loop updates, and artifact/status events appear as compact mini timeline
+chips under the assistant answer. Selecting a chip routes details to the right
+inspector sections for Events, Agent Loop, Permissions, Tools, and Artifacts.
+
+Select a provider profile with `/model deepseek`, `/model openai`, or `/model
+anthropic`, choose tools/context/permission mode in the settings strip, then
+submit a normal prompt in the composer. The composer remains prompt-first but
+surfaces common slash commands such as `/model`, `/sessions`, `/details`,
+`/abort`, and `/settings`. The live run stays in the control workspace:
+follow-up prompts reuse the attached session, `/abort` delegates to Raygent's
+session abort, the live pulse shows repo/session/provider/run state, and
+pending permission asks are visible in the permission inspector before the
+allow/deny modal is answered. Structured tool, artifact, and permission
+payloads are summarized by shape rather than raw values in the control
+inspector.
 
 `raygent-tui live-sdk` opens a real Raygent SDK live console. The command starts
 one SDK session with an explicit initial prompt and working directory. Provider
@@ -198,7 +208,8 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
    live-console V0 is available through `live-sdk`, and the `control` workspace
    can host live SDK runs in-place.
 6. Add richer TUI navigation for objectives, tasks, decisions, artifacts, and
-   long-running workers. The control workspace now has object-spine navigation,
-   inspector-backed runtime details, live status, abort, and permission queue
-   visibility.
+   long-running workers. The control workspace now has operator-cockpit
+   navigation with session badges, chat mini timelines, inspector-backed
+   runtime/tool/permission/artifact details, live status, abort, and permission
+   queue visibility.
 7. Add exports and replay tools for long-term work review.
