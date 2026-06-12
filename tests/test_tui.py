@@ -14,6 +14,7 @@ from raygent_tui.adapters.permissions import OperatorPermissionDecisionFlow
 from raygent_tui.adapters.sdk import SDKSessionAdapter
 from raygent_tui.adapters.sdk import RaygentSDKUnavailableError
 from raygent_tui.control import (
+    ControlObjectSpine,
     ControlSessionRow,
     control_goal_snapshot_from_event,
     control_inspector_detail_for_ref,
@@ -160,6 +161,7 @@ class _ControlFakeAttachedSession:
         delay: float = 0.0,
         provider_profile: str = "deepseek",
         model: str = "deepseek-v4-flash",
+        run_error: Exception | None = None,
         close_error: Exception | None = None,
     ) -> None:
         self.run_prompts: list[str] = []
@@ -168,6 +170,7 @@ class _ControlFakeAttachedSession:
         self._delay = delay
         self.provider_profile = provider_profile
         self.model = model
+        self.run_error = run_error
         self.close_error = close_error
         self.permission_flow: object | None = None
         self.permission_request: object | None = None
@@ -182,6 +185,8 @@ class _ControlFakeAttachedSession:
         warnings: tuple[str, ...] = (),
     ) -> SDKSessionAdapter:
         self.run_prompts.append(prompt)
+        if self.run_error is not None:
+            raise self.run_error
         session = _ControlFakeSDKSession(delay=self._delay)
         session.permission_flow = self.permission_flow
         session.permission_request = self.permission_request
@@ -376,6 +381,7 @@ class TuiAppTests(unittest.TestCase):
                     self.assertIn("Live pulse: Ready", str(live_pulse.render()))
                     self.assertIn("Repo: raygent_TUI", str(live_pulse.render()))
                     self.assertIn("Session: sess-1", str(live_pulse.render()))
+                    self.assertTrue(live_pulse.has_class("control-attention-ready"))
 
             asyncio.run(_run())
             saved = json.loads(state_path.read_text(encoding="utf-8"))
@@ -533,8 +539,13 @@ class TuiAppTests(unittest.TestCase):
                     self.assertTrue(settings.has_class("control-settings-closed"))
                     self.assertTrue(command_deck.has_class("control-command-palette-closed"))
                     self.assertTrue(all(not widget.display for widget in hidden_sections))
-                    self.assertIn("Live pulse: Ready", str(live_pulse.render()))
+                    self.assertIn(
+                        "Live pulse: Reviewing history - jump to live",
+                        str(live_pulse.render()),
+                    )
                     self.assertIn("Jump to live", str(live_position.render()))
+                    self.assertTrue(live_pulse.has_class("control-attention-stale"))
+                    self.assertTrue(live_position.has_class("control-attention-stale"))
                     self.assertIn("deepseek", composer.placeholder)
                     self.assertGreaterEqual(len(screen.query(".control-message")), 2)
                     self.assertGreaterEqual(len(screen.query(".control-activity-row")), 3)
@@ -1236,9 +1247,86 @@ class TuiAppTests(unittest.TestCase):
                         "#control-command-palette-status", Static
                     )
                     live_pulse = screen.query_one("#control-live-pulse", Static)
+                    live_position = screen.query_one("#control-live-position", Static)
                     self.assertIn("Raygent Control ready", str(status.render()))
-                    self.assertIn("Live pulse: Raygent Control ready", str(live_pulse.render()))
+                    self.assertIn(
+                        "Live pulse: Run complete - ready for follow-up",
+                        str(live_pulse.render()),
+                    )
                     self.assertIn("Provider: deepseek", str(live_pulse.render()))
+                    self.assertIn("Live", str(live_position.render()))
+                    self.assertTrue(live_pulse.has_class("control-attention-complete"))
+                    self.assertTrue(live_position.has_class("control-attention-complete"))
+
+            asyncio.run(_run())
+
+    def test_control_shell_attention_reports_failed_live_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _write_jsonl(
+                root / "session.jsonl",
+                (
+                    {
+                        "type": "session_metadata",
+                        "entry_id": "meta",
+                        "session_id": "sess-live-failed",
+                        "created_at": 1.0,
+                        "label": "Live Failed",
+                        "cwd": "/workspace/repo",
+                        "mode": "custom",
+                    },
+                ),
+            )
+            state_path = root / "state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "selected_repo": "/workspace/repo",
+                        "selected_session_id": "sess-live-failed",
+                        "preferred_provider": "deepseek",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            attached = _ControlFakeAttachedSession(
+                run_error=RuntimeError("provider failed"),
+            )
+
+            def _factory(
+                config: LiveSDKLaunchConfig,
+                *,
+                permission_responder: object | None = None,
+            ) -> object:
+                return attached
+
+            async def _run() -> None:
+                app = ControlApp(
+                    str(root),
+                    state_path=str(state_path),
+                    live_session_factory=_factory,
+                )
+                async with app.run_test(size=(140, 36)) as pilot:
+                    await pilot.pause()
+                    screen = app.screen
+                    composer = screen.query_one("#control-composer", Input)
+
+                    composer.value = "run and fail"
+                    screen.on_input_submitted(Input.Submitted(composer, composer.value))
+                    await pilot.pause(0.5)
+
+                    status = screen.query_one(
+                        "#control-command-palette-status", Static
+                    )
+                    live_pulse = screen.query_one("#control-live-pulse", Static)
+                    live_position = screen.query_one("#control-live-position", Static)
+                    self.assertIn("provider failed", str(status.render()))
+                    self.assertIn(
+                        "Live pulse: Run failed - review required",
+                        str(live_pulse.render()),
+                    )
+                    self.assertIn("Run failed", str(live_position.render()))
+                    self.assertTrue(live_pulse.has_class("control-attention-failed"))
+                    self.assertTrue(live_position.has_class("control-attention-failed"))
 
             asyncio.run(_run())
 
@@ -1441,17 +1529,34 @@ class TuiAppTests(unittest.TestCase):
                     status = screen.query_one(
                         "#control-command-palette-status", Static
                     )
+                    live_pulse = screen.query_one("#control-live-pulse", Static)
+                    live_position = screen.query_one("#control-live-position", Static)
 
                     composer.value = "run and stop"
                     screen.on_input_submitted(Input.Submitted(composer, composer.value))
                     await pilot.pause()
                     screen.on_input_submitted(Input.Submitted(composer, "/abort"))
+                    await pilot.pause(0.05)
+                    self.assertIn(
+                        "Live pulse: Abort requested - waiting",
+                        str(live_pulse.render()),
+                    )
+                    self.assertIn("Abort pending", str(live_position.render()))
+                    self.assertTrue(live_pulse.has_class("control-attention-aborted"))
+                    self.assertTrue(live_position.has_class("control-attention-aborted"))
                     await pilot.pause(0.8)
 
                     self.assertIsInstance(app.screen, ControlScreen)
                     self.assertTrue(attached.abort_called)
                     self.assertTrue(attached.is_closed)
                     self.assertIn("aborted and closed", str(status.render()))
+                    self.assertIn(
+                        "Live pulse: Run aborted and closed",
+                        str(live_pulse.render()),
+                    )
+                    self.assertIn("Run aborted", str(live_position.render()))
+                    self.assertTrue(live_pulse.has_class("control-attention-aborted"))
+                    self.assertTrue(live_position.has_class("control-attention-aborted"))
 
             asyncio.run(_run())
 
@@ -1508,6 +1613,8 @@ class TuiAppTests(unittest.TestCase):
                     status = screen.query_one(
                         "#control-command-palette-status", Static
                     )
+                    live_pulse = screen.query_one("#control-live-pulse", Static)
+                    live_position = screen.query_one("#control-live-position", Static)
 
                     composer.value = "run and fail close"
                     screen.on_input_submitted(Input.Submitted(composer, composer.value))
@@ -1519,6 +1626,10 @@ class TuiAppTests(unittest.TestCase):
                     self.assertFalse(attached.is_closed)
                     self.assertIn("close exploded", str(status.render()))
                     self.assertNotIn("aborted and closed", str(status.render()))
+                    self.assertIn("Live pulse: Run aborted", str(live_pulse.render()))
+                    self.assertIn("Run aborted", str(live_position.render()))
+                    self.assertTrue(live_pulse.has_class("control-attention-aborted"))
+                    self.assertTrue(live_position.has_class("control-attention-aborted"))
 
             asyncio.run(_run())
 
@@ -1713,6 +1824,8 @@ class TuiAppTests(unittest.TestCase):
                     permission_queue = screen.query_one(
                         "#control-permission-queue", Vertical
                     )
+                    live_pulse = screen.query_one("#control-live-pulse", Static)
+                    live_position = screen.query_one("#control-live-position", Static)
 
                     tools.value = "project"
                     context.value = "project"
@@ -1737,9 +1850,13 @@ class TuiAppTests(unittest.TestCase):
                     self.assertIn("input path=README.md", str(pending_rows[0].render()))
                     self.assertNotIn("content=updated", str(pending_rows[0].render()))
                     self.assertIn(
-                        "1 permission wait",
-                        str(screen.query_one("#control-live-pulse", Static).render()),
+                        "Live pulse: Permission wait - 1 pending",
+                        str(live_pulse.render()),
                     )
+                    self.assertIn("1 permission wait", str(live_pulse.render()))
+                    self.assertIn("Permission pending", str(live_position.render()))
+                    self.assertTrue(live_pulse.has_class("control-attention-permission"))
+                    self.assertTrue(live_position.has_class("control-attention-permission"))
 
                     await pilot.press("a")
                     await pilot.pause(0.5)
@@ -1765,6 +1882,12 @@ class TuiAppTests(unittest.TestCase):
                     self.assertIn("Decision: allow", str(permissions_panel.render()))
                     self.assertIn("Input: path=README.md", str(permissions_panel.render()))
                     self.assertNotIn("content=updated", str(permissions_panel.render()))
+                    self.assertIn("Live pulse: Running", str(live_pulse.render()))
+                    self.assertFalse(
+                        live_pulse.has_class("control-attention-permission")
+                    )
+                    self.assertTrue(live_pulse.has_class("control-attention-running"))
+                    self.assertTrue(live_position.has_class("control-attention-running"))
                     permission_session = attached.permission_flow.get_session(
                         "control-live-test"
                     )
@@ -1873,6 +1996,7 @@ class TuiAppTests(unittest.TestCase):
                                 "status": "active",
                                 "turn_count": 2,
                                 "tokens_used": 44,
+                                "token_budget": 100,
                                 "objective_char_count": 12,
                                 "prompt": "raw prompt must not be surfaced",
                                 "file_path": "/secret/source.py",
@@ -1982,7 +2106,14 @@ class TuiAppTests(unittest.TestCase):
             self.assertIn("Type: session", session_detail.text)
             self.assertIn("Type: run", run_detail.text)
             self.assertIn("Type: model_profile", model_detail.text)
+            self.assertEqual(goal_detail.section, "goals")
             self.assertIn("Type: goal", goal_detail.text)
+            self.assertIn("Continuation: can continue", goal_detail.text)
+            self.assertIn("Terminal: no", goal_detail.text)
+            self.assertIn("Token budget: 44 / 100", goal_detail.text)
+            self.assertIn("Latest event: goal_turn_started", goal_detail.text)
+            self.assertIn("Artifact refs: artifact-1", goal_detail.text)
+            self.assertIn("pause/resume/cancel disabled", goal_detail.text)
             self.assertIn("objective_char_count=12", goal_detail.text)
             self.assertIn("Type: artifact", artifact_detail.text)
             self.assertIn("line_count=3", artifact_detail.text)
@@ -2023,6 +2154,35 @@ class TuiAppTests(unittest.TestCase):
         self.assertEqual(snapshot.metadata["checkpoint_count"], 1)
         self.assertNotIn("tool_input", snapshot.metadata)
         self.assertNotIn("request", snapshot.metadata)
+
+    def test_control_goal_inspector_marks_budget_limited_terminal(self) -> None:
+        snapshot = control_goal_snapshot_from_event(
+            {
+                "type": "goal_budget_limited",
+                "goal_id": "goal-budget",
+                "session_id": "sess-budget",
+                "status": "budget_limited",
+                "data": {
+                    "goal_id": "goal-budget",
+                    "session_id": "sess-budget",
+                    "status": "budget_limited",
+                    "tokens_used": 100,
+                    "token_budget": 100,
+                },
+            }
+        )
+
+        self.assertIsNotNone(snapshot)
+        assert snapshot is not None
+        detail = control_inspector_detail_for_ref(
+            ControlObjectSpine(goals=(snapshot,)),
+            snapshot.ref,
+        )
+
+        self.assertEqual(detail.section, "goals")
+        self.assertIn("Continuation: stopped by usage or budget policy", detail.text)
+        self.assertIn("Terminal: yes", detail.text)
+        self.assertIn("Token budget: 100 / 100", detail.text)
 
     def test_control_shell_renders_conversation_and_activity_stream(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2132,6 +2292,7 @@ class TuiAppTests(unittest.TestCase):
                     tool_chip = screen.query_one("#control-activity-0", Static)
                     agent_loop_chip = screen.query_one("#control-activity-1", Static)
                     permission_chip = screen.query_one("#control-activity-2", Static)
+                    live_pulse = screen.query_one("#control-live-pulse", Static)
                     live_position = screen.query_one("#control-live-position", Static)
                     tabs = screen.query_one("#control-tabs", Static)
                     inspector = screen.query_one("#control-inspector-events", Static)
@@ -2199,8 +2360,17 @@ class TuiAppTests(unittest.TestCase):
                     self.assertIn("Selected command: Details", str(palette_status.render()))
                     self.assertIn("Type: session", str(inspector.render()))
                     self.assertIn("Jump to live", str(live_position.render()))
+                    self.assertIn(
+                        "Live pulse: Reviewing history - jump to live",
+                        str(live_pulse.render()),
+                    )
+                    self.assertTrue(live_pulse.has_class("control-attention-stale"))
+                    self.assertTrue(live_position.has_class("control-attention-stale"))
                     self.assertTrue(await pilot.click("#control-live-position"))
                     self.assertIn("Live", str(live_position.render()))
+                    self.assertIn("Live pulse: Ready", str(live_pulse.render()))
+                    self.assertTrue(live_pulse.has_class("control-attention-ready"))
+                    self.assertTrue(live_position.has_class("control-attention-ready"))
                     self.assertTrue(await pilot.click("#control-activity-1"))
                     self.assertIn("Events", str(tabs.render()))
                     self.assertEqual(screen._selected_object_ref.kind, "activity")
@@ -2273,8 +2443,34 @@ class TuiAppTests(unittest.TestCase):
                     screen = app.screen
                     self.assertIsInstance(screen, ControlScreen)
                     composer = screen.query_one("#control-composer", Input)
+                    goal_panel = screen.query_one("#control-inspector-goals", Static)
                     artifact_panel = screen.query_one(
                         "#control-inspector-artifacts", Static
+                    )
+                    status = screen.query_one(
+                        "#control-command-palette-status", Static
+                    )
+
+                    goal_ref = screen._selected_detail.spine.goals[0].ref
+                    screen._selected_object_ref = goal_ref
+                    composer.value = "/details"
+                    screen.on_input_submitted(
+                        Input.Submitted(composer, composer.value)
+                    )
+
+                    rendered_goal = str(goal_panel.render())
+                    self.assertIn("Type: goal", rendered_goal)
+                    self.assertIn("Goal: goal-artifact", rendered_goal)
+                    self.assertIn("Continuation: can continue", rendered_goal)
+                    self.assertIn("pause/resume/cancel disabled", rendered_goal)
+
+                    composer.value = "/goal"
+                    screen.on_input_submitted(
+                        Input.Submitted(composer, composer.value)
+                    )
+                    self.assertIn(
+                        "no attached Raygent GoalRuntime handle",
+                        str(status.render()),
                     )
 
                     artifact_ref = screen._selected_detail.spine.artifacts[0].ref

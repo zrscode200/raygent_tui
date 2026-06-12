@@ -247,7 +247,7 @@ class ControlSessionDetail:
 
 @dataclass(frozen=True)
 class ControlInspectorDetail:
-    section: Literal["events", "agent-loop", "permissions"]
+    section: Literal["events", "agent-loop", "permissions", "goals"]
     text: str
     object_ref: ControlObjectRef | None = None
 
@@ -381,7 +381,10 @@ def control_action_status(
         return "No active live Raygent run to abort."
     if action.id == "goal":
         if selected_ref is not None and selected_ref.kind == "goal":
-            return "Goal actions are staged until Raygent goal controls are wired."
+            return (
+                "Goal actions staged: no attached Raygent GoalRuntime handle is "
+                "available to the TUI."
+            )
         return "Select a goal object before running goal actions."
     if action.object_kinds and (
         selected_ref is None or selected_ref.kind not in action.object_kinds
@@ -961,7 +964,9 @@ def _collect_activity_objects(
 
 def _section_for_activity(
     activity: ControlActivityItem,
-) -> Literal["events", "agent-loop", "permissions"]:
+) -> Literal["events", "agent-loop", "permissions", "goals"]:
+    if activity.kind == "goal":
+        return "goals"
     if activity.kind == "permission":
         return "permissions"
     if activity.kind == "agent-loop":
@@ -973,7 +978,9 @@ def _section_for_ref(
     ref: ControlObjectRef,
     *,
     fallback_activity: ControlActivityItem | None = None,
-) -> Literal["events", "agent-loop", "permissions"]:
+) -> Literal["events", "agent-loop", "permissions", "goals"]:
+    if ref.kind == "goal":
+        return "goals"
     if ref.kind == "permission":
         return "permissions"
     if fallback_activity is not None:
@@ -1154,22 +1161,61 @@ def _goal_inspector_text(goal: ControlGoalSnapshot) -> str:
         f"Goal: {goal.goal_id}",
         f"Status: {goal.status}",
         f"Session: {goal.session_id}",
+        f"Continuation: {_goal_continuation_label(goal.status)}",
+        f"Terminal: {_goal_terminal_label(goal.status)}",
     ]
     if goal.turn_count is not None:
         lines.append(f"Turns: {goal.turn_count}")
-    if goal.tokens_used is not None:
-        lines.append(f"Tokens used: {goal.tokens_used}")
-    if goal.token_budget is not None:
-        lines.append(f"Token budget: {goal.token_budget}")
+    if goal.tokens_used is not None or goal.token_budget is not None:
+        lines.append(
+            "Token budget: "
+            f"{_fmt_count(goal.tokens_used)} / {_fmt_count(goal.token_budget)}"
+        )
     if goal.time_used_s is not None:
         lines.append(f"Time used: {goal.time_used_s}")
     if goal.blocked_turn_count is not None:
         lines.append(f"Blocked turns: {goal.blocked_turn_count}")
     lines.append(f"Events: {len(goal.events)}")
     lines.append(f"Artifacts: {len(goal.artifacts)}")
+    if goal.events:
+        latest = goal.events[-1]
+        lines.append(f"Latest event: {latest.event_type or latest.title}")
+    if goal.artifacts:
+        lines.append(
+            "Artifact refs: "
+            + ", ".join(artifact.ref.id for artifact in goal.artifacts[:3])
+        )
+    lines.append(
+        "Actions: status only; pause/resume/cancel disabled until an attached "
+        "Raygent GoalRuntime handle is available."
+    )
     if goal.metadata:
         lines.append("Metadata: " + _metadata_summary(goal.metadata))
     return "\n".join(lines)
+
+
+def _goal_continuation_label(status: str) -> str:
+    normalized = status.strip().lower()
+    if normalized == "active":
+        return "can continue"
+    if normalized in {"paused", "blocked"}:
+        return "resume available through Raygent GoalRuntime only"
+    if normalized in {"usage_limited", "budget_limited"}:
+        return "stopped by usage or budget policy"
+    return "not continuing"
+
+
+def _goal_terminal_label(status: str) -> str:
+    normalized = status.strip().lower()
+    return (
+        "yes"
+        if normalized in {"complete", "cancelled", "failed", "budget_limited"}
+        else "no"
+    )
+
+
+def _fmt_count(value: int | None) -> str:
+    return str(value) if value is not None else "-"
 
 
 def _artifact_inspector_text(artifact: ControlArtifact) -> str:

@@ -71,6 +71,7 @@ from raygent_tui.views.control_formatters import (
     inspector_detail as _inspector_detail,
     inspector_target_for_activity as _inspector_target_for_activity,
     inspector_target_for_ref as _inspector_target_for_ref,
+    live_attention_state as _live_attention_state,
     live_provider_model as _live_provider_model,
     live_pulse_text as _live_pulse_text,
     live_session_row as _live_session_row,
@@ -86,6 +87,18 @@ from raygent_tui.views.control_formatters import (
     update_inspector_target as _update_inspector_target,
 )
 from raygent_tui.views.decisions import PermissionDecisionDialog
+
+
+_ATTENTION_CLASSES = (
+    "control-attention-ready",
+    "control-attention-running",
+    "control-attention-permission",
+    "control-attention-stale",
+    "control-attention-complete",
+    "control-attention-failed",
+    "control-attention-aborted",
+)
+_STATUS_UNSET = object()
 
 
 @dataclass(frozen=True)
@@ -135,6 +148,7 @@ class ControlScreen(Screen):
         self._live_permission_task: asyncio.Task[None] | None = None
         self._live_render_generation = 0
         self._live_provider_model: str | None = None
+        self._live_status: str | None = None
         self._live_pending_permissions: dict[str, LivePermissionQueueEntry] = {}
         self._live_permission_history: list[LivePermissionQueueEntry] = []
         self._live_permission_rows: dict[str, LivePermissionQueueEntry] = {}
@@ -256,6 +270,7 @@ class ControlScreen(Screen):
         events_panel = self.query_one("#control-inspector-events", Static)
         agent_loop_panel = self.query_one("#control-inspector-agent-loop", Static)
         permissions_panel = self.query_one("#control-inspector-permissions", Static)
+        goals_panel = self.query_one("#control-inspector-goals", Static)
         tools_panel = self.query_one("#control-inspector-tools", Static)
         artifacts_panel = self.query_one("#control-inspector-artifacts", Static)
 
@@ -303,14 +318,12 @@ class ControlScreen(Screen):
                 events_panel=events_panel,
                 agent_loop_panel=agent_loop_panel,
                 permissions_panel=permissions_panel,
+                goals_panel=goals_panel,
                 tools_panel=tools_panel,
                 artifacts_panel=artifacts_panel,
             )
 
-        if self._state.at_live_bottom:
-            live_position.update("Live")
-        else:
-            live_position.update("Jump to live")
+        live_position.update("Live" if self._state.at_live_bottom else "Jump to live")
         self._update_live_pulse()
 
     def on_click(self, event: events.Click) -> None:
@@ -348,6 +361,7 @@ class ControlScreen(Screen):
             events_panel=self.query_one("#control-inspector-events", Static),
             agent_loop_panel=self.query_one("#control-inspector-agent-loop", Static),
             permissions_panel=self.query_one("#control-inspector-permissions", Static),
+            goals_panel=self.query_one("#control-inspector-goals", Static),
             tools_panel=self.query_one("#control-inspector-tools", Static),
             artifacts_panel=self.query_one("#control-inspector-artifacts", Static),
         )
@@ -412,6 +426,7 @@ class ControlScreen(Screen):
         events_panel: Static,
         agent_loop_panel: Static | None,
         permissions_panel: Static | None,
+        goals_panel: Static | None,
         tools_panel: Static | None,
         artifacts_panel: Static | None,
     ) -> None:
@@ -433,6 +448,7 @@ class ControlScreen(Screen):
             events_panel=events_panel,
             agent_loop_panel=agent_loop_panel,
             permissions_panel=permissions_panel,
+            goals_panel=goals_panel,
             tools_panel=tools_panel,
             artifacts_panel=artifacts_panel,
         )
@@ -550,6 +566,7 @@ class ControlScreen(Screen):
             events_panel=self.query_one("#control-inspector-events", Static),
             agent_loop_panel=self.query_one("#control-inspector-agent-loop", Static),
             permissions_panel=self.query_one("#control-inspector-permissions", Static),
+            goals_panel=self.query_one("#control-inspector-goals", Static),
             tools_panel=self.query_one("#control-inspector-tools", Static),
             artifacts_panel=self.query_one("#control-inspector-artifacts", Static),
         )
@@ -755,7 +772,6 @@ class ControlScreen(Screen):
             activity_id_prefix=f"control-live-{self._live_render_generation}-activity",
         )
         self.query_one("#control-command-palette-status", Static).update(snapshot.status)
-        self.query_one("#control-live-position", Static).update(snapshot.status)
         self._update_live_pulse(status=snapshot.status)
 
     def _track_live_permission_ask(self, summary: object) -> None:
@@ -800,9 +816,6 @@ class ControlScreen(Screen):
                 self._permission_queue_row_text(pending_entries[0])
                 if pending_entries
                 else "Permission pending."
-            )
-            self.query_one("#control-live-position", Static).update(
-                "Permission pending"
             )
             self._update_live_pulse(status="Permission pending")
             return
@@ -979,10 +992,10 @@ class ControlScreen(Screen):
             at_live_bottom=True,
         )
         self._state.save(self._state_path)
-        self.query_one("#control-live-position", Static).update("Live")
         self.query_one("#control-command-palette-status", Static).update(
             "Jumped to live output."
         )
+        self._update_live_pulse()
 
     def _set_inspector_open(self, is_open: bool) -> None:
         if self._state.inspector_open == is_open:
@@ -1005,7 +1018,7 @@ class ControlScreen(Screen):
             inspector.add_class("control-inspector-open")
             self.query_one("#control-inspector-toggle", Static).update("Close")
             self.query_one("#control-tabs", Static).update(
-                "Events | Agent Loop | Permissions | Tools | Artifacts"
+                "Events | Agent Loop | Goals | Permissions | Tools | Artifacts"
             )
         else:
             inspector.remove_class("control-inspector-open")
@@ -1046,21 +1059,39 @@ class ControlScreen(Screen):
             settings.remove_class("control-settings-open")
             settings.add_class("control-settings-closed")
 
-    def _update_live_pulse(self, *, status: str | None = None) -> None:
+    def _update_live_pulse(self, *, status: object = _STATUS_UNSET) -> None:
+        if status is not _STATUS_UNSET:
+            self._live_status = str(status) if status else None
         pulse = self.query_one("#control-live-pulse", Static)
+        live_position = self.query_one("#control-live-position", Static)
         detail = self._selected_detail
         session = detail.spine.session if detail is not None else None
         provider_model = session.provider_model if session is not None else ""
+        attention = _live_attention_state(
+            status=self._live_status,
+            permission_count=len(self._live_pending_permissions),
+            at_live_bottom=self._state.at_live_bottom,
+        )
         pulse.update(
             _live_pulse_text(
                 preferred_provider=self._state.preferred_provider,
                 repo=self._state.selected_repo,
                 session_id=self._state.selected_session_id,
                 provider_model=provider_model,
-                status=status,
+                status=self._live_status,
                 permission_count=len(self._live_pending_permissions),
+                attention=attention,
             )
         )
+        live_position.update(attention.live_position)
+        _set_attention_class(pulse, attention.kind)
+        _set_attention_class(live_position, attention.kind)
+
+
+def _set_attention_class(widget: Static, kind: str) -> None:
+    for class_name in _ATTENTION_CLASSES:
+        widget.remove_class(class_name)
+    widget.add_class(f"control-attention-{_css_safe_fragment(kind)}")
 
 
 def _preferred_permission_ref(

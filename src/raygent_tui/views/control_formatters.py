@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from textual.widgets import Static
@@ -14,6 +15,13 @@ from raygent_tui.control import (
     control_model_options,
 )
 from raygent_tui.live_control import LiveControlSnapshot
+
+
+@dataclass(frozen=True)
+class ControlAttentionState:
+    kind: str
+    label: str
+    live_position: str
 
 
 def live_session_row(
@@ -106,6 +114,10 @@ def session_badge(status: str) -> str:
         return "live"
     if normalized in {"waiting", "pending", "permission", "blocked"}:
         return "waiting"
+    if normalized in {"ready", "complete", "completed"}:
+        return "complete"
+    if normalized in {"aborted", "aborted_closed", "cancelled", "canceled"}:
+        return "aborted"
     if normalized in {"error", "failed", "failure"}:
         return "error"
     return "replay"
@@ -122,6 +134,8 @@ def inspector_target_for_activity(
         return "tools"
     if item.kind == "artifact":
         return "artifacts"
+    if item.kind == "goal":
+        return "goals"
     if item.kind == "permission":
         return "permissions"
     if item.kind == "agent-loop":
@@ -134,6 +148,8 @@ def inspector_target_for_ref(ref: ControlObjectRef, section: str) -> str:
         return "tools"
     if ref.kind == "artifact":
         return "artifacts"
+    if ref.kind == "goal":
+        return "goals"
     if ref.kind == "permission":
         return "permissions"
     return section
@@ -146,6 +162,7 @@ def update_inspector_target(
     events_panel: Static,
     agent_loop_panel: Static | None,
     permissions_panel: Static | None,
+    goals_panel: Static | None,
     tools_panel: Static | None,
     artifacts_panel: Static | None,
 ) -> None:
@@ -155,6 +172,8 @@ def update_inspector_target(
         artifacts_panel.update(text)
     elif target == "permissions" and permissions_panel is not None:
         permissions_panel.update(text)
+    elif target == "goals" and goals_panel is not None:
+        goals_panel.update(text)
     elif target == "agent-loop" and agent_loop_panel is not None:
         agent_loop_panel.update(text)
     else:
@@ -206,6 +225,7 @@ def activity_kind_label(kind: str) -> str:
         "agent-loop": "Agent loop",
         "artifact": "Artifact",
         "finalization": "Result",
+        "goal": "Goal",
         "permission": "Permission",
         "retry": "Retry",
         "tool": "Tool",
@@ -267,13 +287,18 @@ def live_pulse_text(
     provider_model: str,
     status: str | None,
     permission_count: int,
+    attention: ControlAttentionState | None = None,
 ) -> str:
+    attention = attention or live_attention_state(
+        status=status,
+        permission_count=permission_count,
+        at_live_bottom=True,
+    )
     selected = control_model_option(preferred_provider)
     provider_label = selected.profile if selected.profile != "custom" else "custom"
     repo_label = Path(repo).name if repo else "no repo selected"
     session_label = session_id or "no session selected"
     model_label = provider_model or selected.default_model
-    run_state = status or "Ready"
     permission_label = (
         f"{permission_count} permission wait"
         if permission_count == 1
@@ -281,11 +306,76 @@ def live_pulse_text(
     )
     return "\n".join(
         (
-            f"Live pulse: {run_state}",
+            f"Live pulse: {attention.label}",
             f"Repo: {repo_label} | Session: {session_label}",
             f"Provider: {provider_label} | Model: {model_label} | {permission_label}",
         )
     )
+
+
+def live_attention_state(
+    *,
+    status: str | None,
+    permission_count: int,
+    at_live_bottom: bool,
+) -> ControlAttentionState:
+    if permission_count:
+        label = (
+            "Permission wait - 1 pending"
+            if permission_count == 1
+            else f"Permission wait - {permission_count} pending"
+        )
+        return ControlAttentionState("permission", label, "Permission pending")
+
+    status_text = (status or "").strip()
+    normalized = status_text.lower()
+    if "failed" in normalized or "error" in normalized:
+        return ControlAttentionState(
+            "failed",
+            "Run failed - review required",
+            "Run failed",
+        )
+    if "abort requested" in normalized:
+        return ControlAttentionState(
+            "aborted",
+            "Abort requested - waiting",
+            "Abort pending",
+        )
+    if "aborted" in normalized:
+        if "closed" in normalized:
+            return ControlAttentionState(
+                "aborted",
+                "Run aborted and closed",
+                "Run aborted",
+            )
+        return ControlAttentionState("aborted", "Run aborted", "Run aborted")
+    if "running" in normalized:
+        if not at_live_bottom:
+            return ControlAttentionState(
+                "stale",
+                "Running - jump to live",
+                "Jump to live",
+            )
+        return ControlAttentionState("running", "Running", "Live")
+    if "ready" in normalized or "complete" in normalized:
+        if not at_live_bottom:
+            return ControlAttentionState(
+                "stale",
+                "New run output - jump to live",
+                "Jump to live",
+            )
+        return ControlAttentionState(
+            "complete",
+            "Run complete - ready for follow-up",
+            "Live",
+        )
+    if not at_live_bottom:
+        return ControlAttentionState(
+            "stale",
+            "Reviewing history - jump to live",
+            "Jump to live",
+        )
+    return ControlAttentionState("ready", status_text or "Ready", "Live")
 
 
 def model_settings_text(preferred_provider: str | None, *, note: str = "") -> str:

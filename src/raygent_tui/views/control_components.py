@@ -68,6 +68,14 @@ CONTROL_SCREEN_CSS = """
     color: $warning;
 }
 
+.control-session-complete {
+    color: $success;
+}
+
+.control-session-aborted {
+    color: $warning;
+}
+
 .control-session-error {
     color: $error;
 }
@@ -93,6 +101,40 @@ CONTROL_SCREEN_CSS = """
     padding: 0 1;
     margin: 0 0 1 0;
     background: $boost;
+}
+
+.control-attention-ready {
+    border: solid $accent;
+}
+
+.control-attention-running {
+    border: solid $accent;
+    color: $accent;
+}
+
+.control-attention-permission {
+    border: solid $warning;
+    color: $warning;
+}
+
+.control-attention-stale {
+    border: solid $warning;
+    color: $warning;
+}
+
+.control-attention-complete {
+    border: solid $success;
+    color: $success;
+}
+
+.control-attention-failed {
+    border: solid $error;
+    color: $error;
+}
+
+.control-attention-aborted {
+    border: solid $warning;
+    color: $warning;
 }
 
 #control-toolbar {
@@ -308,6 +350,10 @@ CONTROL_SCREEN_CSS = """
     color: $success;
 }
 
+.control-activity-goal {
+    color: $accent;
+}
+
 #control-activity {
     height: 1;
     color: $text-muted;
@@ -517,6 +563,12 @@ def build_inspector(state: ControlUiState) -> Vertical:
         Static(
             "No agent-loop activity selected.",
             id="control-inspector-agent-loop",
+            classes="control-inspector-section",
+        ),
+        Static("Goals", classes="control-inspector-tab control-inspector-section"),
+        Static(
+            "No goal selected.",
+            id="control-inspector-goals",
             classes="control-inspector-section",
         ),
         Static("Permissions", classes="control-inspector-tab control-inspector-section"),
