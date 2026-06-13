@@ -38,6 +38,9 @@ The repo keeps the useful Raygent-facing foundation:
 - a product live-gateway adapter that maps preserved live SDK controller
   snapshots, prompt-submit commands, abort commands, permission decisions, and
   approval decisions into the product contract using fakes in tests;
+- a product replay-gateway adapter that maps replay sessions, discovered
+  transcript sessions, safe export summaries, and artifact summaries into the
+  product contract without reading raw artifact files or artifact URIs;
 - runtime API and design notes for the renewed Raygent adapter/product boundary.
 
 When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
@@ -61,6 +64,13 @@ The RTUIR-001D live-gateway adapter is available for the next reconnect wave:
 it translates preserved live controller snapshots and product commands into
 product events, while leaving actual Raygent runtime execution, provider
 clients, credentials, tool execution, and permission policy outside the TUI.
+
+The RTUIR-001E replay-gateway adapter is also available for the renewed product
+layer: it translates `OperatorSession`, transcript discovery rows, safe session
+export payloads, and artifact summaries into the same product event stream.
+Artifact summaries carry only safe scalar metadata, path/URI references, and
+counts/status fields; raw bodies, prompts, inputs, outputs, payloads,
+credentials, tokens, and API keys are excluded.
 
 The remaining old interactive commands still return an explicit renewal-state
 message instead of launching the removed Textual UI or creating a
@@ -178,9 +188,10 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
    fake-backed V0.
 4. Remove the old product layer on `epic/renewed`. Done for RTUIR-001A.
 5. Define the renewed product/gateway contract from Raygent runtime facts and
-   Hermes-style product references. Next RTUIR wave.
+   Hermes-style product references. Done for RTUIR-001B.
 6. Rebuild richer TUI navigation for objectives, tasks, decisions, artifacts,
    and long-running workers on the renewed contract.
 7. Add exports and replay tools for long-term work review. Safe session and
-   artifact JSON summary export is available for replay transcripts; richer
-   search and runtime-backed artifact stores remain future work.
+   artifact JSON summary export is available for replay transcripts, and
+   RTUIR-001E maps those summaries into renewed product events; richer search
+   and runtime-backed artifact stores remain future work.

@@ -49,12 +49,17 @@ work remain available as adapter/read-model foundation:
   prompt/abort product commands into product events. Its tests use fakes only
   and keep provider clients, credentials, network calls, tool execution, and
   permission policy outside the TUI.
+- `replay_session_to_events(...)`, `session_discovery_to_events(...)`, and
+  `export_summary_to_events(...)` map replay sessions, discovered transcript
+  sessions, safe export payloads, and artifact summaries into the renewed
+  product event stream without reading raw artifact files or artifact URIs.
 
 This foundation does not attach to a daemon, mutate Raygent state, execute real
 tools, or bypass permission policy. Rich remains the enhanced CLI renderer.
 The old Textual product screens were removed in RTUIR-001A. RTUIR-001C added
-the first renewed fake-gateway shell for `raygent-tui tui`; live Raygent attach
-and the other old interactive commands remain staged for later RTUIR waves.
+the first renewed fake-gateway shell for `raygent-tui tui`; RTUIR-001D/E added
+live and replay product-gateway seams. The richer live control console and the
+other old interactive commands remain staged for later RTUIR waves.
 
 ## Renewed Product Contract
 
@@ -94,7 +99,7 @@ This shell is a product-surface scaffold, not live runtime control. It does not
 call Raygent, create provider clients, read credentials, execute tools, mutate
 permission policy, persist transcripts, or add daemon/socket transport. The
 legacy transcript-path argument is accepted for CLI compatibility but ignored
-until replay/session surfaces are reconnected.
+by this first fake shell.
 
 ## Product Live Gateway
 
@@ -113,6 +118,27 @@ controller objects and the renewed product contract. It can:
 The adapter does not create providers, read credentials, execute tools, mutate
 permission rules, persist transcripts, call Raygent directly, or introduce
 daemon/socket transport.
+
+## Product Replay Gateway
+
+The RTUIR-001E replay gateway reconnects safe session/replay/artifact summaries
+to the renewed product contract. It can:
+
+- convert an `OperatorSession` into gateway ready, session info, transcript,
+  tool, permission/approval, artifact, status, and diagnostic product events;
+- convert `DiscoveredSession` and `SessionDiscovery` scan results into product
+  session/status/log events without reading transcript files during mapping;
+- convert safe `raygent-tui export` session or artifact JSON summaries into
+  product `ArtifactAvailableEvent` rows;
+- keep gateway logs, unsupported transcript facts, warnings, and protocol noise
+  out of transcript events;
+- carry only safe scalar artifact metadata plus path/URI references, without
+  dereferencing those references.
+
+The mapper excludes raw artifact bodies, prompts, inputs, outputs, payloads,
+credentials, secrets, tokens, API keys, and other non-scalar metadata from
+product metadata. It does not create an artifact store, read artifact content,
+read artifact URIs, persist transcripts, call Raygent, or execute tools.
 
 ## First Adapter Mode: Replay
 
@@ -389,9 +415,10 @@ The preserved attach modules keep the runtime boundary conservative:
 ## Removed Control Workspace
 
 The old `raygent-tui control` cockpit was removed on `epic/renewed`. The public
-command now reports the renewal state instead of launching the old UI. The next
-RTUIR waves will define a new Hermes-inspired gateway/product contract and then
-rebuild the product surface on that contract.
+command now reports the renewal state instead of launching the old UI.
+RTUIR-001 has defined the Hermes-inspired gateway/product contract, fake shell,
+live gateway seam, and replay/artifact gateway seam. Later RTUIR waves will
+rebuild the richer live control console on those contracts.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:

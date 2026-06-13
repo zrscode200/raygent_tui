@@ -49,6 +49,15 @@ from raygent_tui.product.live_gateway import (
     ProductLiveGateway,
     live_snapshot_to_events,
 )
+from raygent_tui.product.replay_gateway import (
+    DEFAULT_REPLAY_CAPABILITIES,
+    ReplayCapabilities,
+    artifact_summary_to_event,
+    discovered_session_to_events,
+    export_summary_to_events,
+    replay_session_to_events,
+    session_discovery_to_events,
+)
 from raygent_tui.product.shell_state import (
     ActivityRow,
     DiagnosticRow,
@@ -87,6 +96,7 @@ __all__ = [
     "ProductEvent",
     "ProductLiveGateway",
     "ProductShellState",
+    "ReplayCapabilities",
     "ResumeSessionCommand",
     "SelectObjectCommand",
     "SessionInfoEvent",
@@ -99,12 +109,18 @@ __all__ = [
     "ToolUpdatedEvent",
     "TranscriptRow",
     "UserMessageEvent",
+    "DEFAULT_REPLAY_CAPABILITIES",
+    "artifact_summary_to_event",
     "build_shell_state",
     "command_to_dict",
     "default_fake_events",
     "diagnostic_events",
+    "discovered_session_to_events",
     "event_to_dict",
+    "export_summary_to_events",
     "is_transcript_event",
     "live_snapshot_to_events",
+    "replay_session_to_events",
+    "session_discovery_to_events",
     "transcript_events",
 ]

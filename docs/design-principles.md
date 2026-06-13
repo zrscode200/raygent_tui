@@ -39,3 +39,18 @@ backgrounding, resume, and render cost.
 Pick a richer UI framework only after the runtime contract is stable enough to
 avoid baking framework-shaped assumptions into the API.
 
+## Product Events Before Screens
+
+The renewed branch uses typed product events and commands as the layer between
+Raygent-shaped runtime/read-model facts and Textual screens. Live snapshots,
+replay sessions, discovery rows, permission decisions, artifacts, and gateway
+diagnostics should first map into that product contract, then screens can render
+them. That keeps old view layouts from becoming compatibility constraints.
+
+## Safe Artifact Summaries Only
+
+Artifacts are operator objects, but the TUI should treat artifact content as a
+runtime-owned or file-owned resource. Product events may carry ids, kinds,
+status, counts, safe scalar metadata, and path/URI references. They should not
+read artifact files, dereference artifact URIs, or surface raw bodies, prompts,
+inputs, outputs, payloads, credentials, tokens, or API keys.
