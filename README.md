@@ -32,6 +32,9 @@ The repo keeps the useful Raygent-facing foundation:
 - safe artifact/replay export summaries for sessions and selected artifacts,
   including diff/test/lint metadata without reading raw artifact content by
   default;
+- a renewed product contract under `raygent_tui.product` with typed
+  gateway/product events, operator commands, diagnostic log isolation, and
+  deterministic fake gateway fixtures for the next UI wave;
 - runtime API and design notes for the renewed Raygent adapter/product boundary.
 
 When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
@@ -49,6 +52,13 @@ launching the removed Textual UI or creating a provider/session:
 .venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .
 .venv/bin/python -m raygent_tui decisions
 ```
+
+The new product contract is UI-framework independent. It models transcript
+events, live activity, permission/approval prompts, artifacts, status notices,
+errors, and diagnostic gateway logs separately from operator commands such as
+prompt submission, abort, permission decisions, session resume, object
+selection, summary export, and model/profile metadata changes. It does not
+import Raygent, Textual, provider SDKs, or credentials.
 
 The adapter modules for live Raygent SDK attach remain in the source tree for
 the renewed product layer to reconnect later. Provider imports must resolve to

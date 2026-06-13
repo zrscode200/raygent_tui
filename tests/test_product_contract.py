@@ -1,0 +1,279 @@
+from __future__ import annotations
+
+import unittest
+
+from raygent_tui.product import (
+    AbortTurnCommand,
+    ApprovalDecisionCommand,
+    ApprovalRequestEvent,
+    ApprovalResultEvent,
+    DecisionChoice,
+    ExportSummaryCommand,
+    FakeProductGateway,
+    GatewayLogEvent,
+    GatewayReadyEvent,
+    PermissionDecisionCommand,
+    PermissionRequestEvent,
+    PermissionResultEvent,
+    ResumeSessionCommand,
+    SelectObjectCommand,
+    SetModelProfileCommand,
+    SubmitPromptCommand,
+    ToolFinishedEvent,
+    UserMessageEvent,
+    command_to_dict,
+    default_fake_events,
+    diagnostic_events,
+    event_to_dict,
+    is_transcript_event,
+    transcript_events,
+)
+
+
+class ProductContractTests(unittest.TestCase):
+    def test_event_serialization_keeps_event_type_channel_and_payload(self) -> None:
+        event = GatewayReadyEvent(
+            event_id="evt-001",
+            seq=1,
+            session_id="session-1",
+            repo="/repo",
+            provider_profile="deepseek",
+            model="deepseek-v4-flash",
+            capabilities=("prompt.submit", "turn.abort"),
+        )
+
+        payload = event_to_dict(event)
+
+        self.assertEqual(payload["type"], "gateway.ready")
+        self.assertEqual(payload["channel"], "status")
+        self.assertEqual(payload["seq"], 1)
+        self.assertEqual(payload["capabilities"], ["prompt.submit", "turn.abort"])
+        self.assertEqual(payload["provider_profile"], "deepseek")
+
+    def test_empty_tuple_fields_serialize_as_lists_not_metadata_maps(self) -> None:
+        event = GatewayReadyEvent(
+            event_id="evt-empty",
+            seq=1,
+            session_id="session-1",
+        )
+        command = SubmitPromptCommand(
+            command_id="cmd-empty",
+            prompt="hello",
+        )
+
+        self.assertEqual(event_to_dict(event)["capabilities"], [])
+        self.assertEqual(command_to_dict(command)["context_refs"], [])
+
+    def test_tool_event_serialization_keeps_safe_summaries(self) -> None:
+        event = ToolFinishedEvent(
+            event_id="evt-tool",
+            seq=7,
+            tool_call_id="tool-1",
+            name="read_file",
+            session_id="session-1",
+            output_summary="read README.md",
+            duration_ms=42,
+        )
+
+        payload = event_to_dict(event)
+
+        self.assertEqual(payload["type"], "tool.finished")
+        self.assertEqual(payload["channel"], "activity")
+        self.assertEqual(payload["output_summary"], "read README.md")
+        self.assertEqual(payload["duration_ms"], 42)
+
+    def test_command_serialization_covers_operator_actions(self) -> None:
+        commands = (
+            SubmitPromptCommand(
+                command_id="cmd-001",
+                prompt="inspect this repo",
+                session_id="session-1",
+                context_refs=("artifact-1",),
+            ),
+            PermissionDecisionCommand(
+                command_id="cmd-002",
+                request_id="permission-1",
+                decision="allow",
+                choice_id="allow-once",
+            ),
+            ApprovalDecisionCommand(
+                command_id="cmd-003",
+                request_id="approval-1",
+                decision="reject",
+                reason="not needed",
+            ),
+            AbortTurnCommand(
+                command_id="cmd-004",
+                session_id="session-1",
+                turn_id="turn-1",
+                reason="operator requested abort",
+            ),
+            ResumeSessionCommand(
+                command_id="cmd-005",
+                session_id="session-1",
+            ),
+            SelectObjectCommand(
+                command_id="cmd-006",
+                object_id="artifact-1",
+                object_kind="artifact",
+            ),
+            ExportSummaryCommand(
+                command_id="cmd-007",
+                object_id="artifact-1",
+                object_kind="artifact",
+                destination="artifact.json",
+            ),
+            SetModelProfileCommand(
+                command_id="cmd-008",
+                provider_profile="deepseek",
+                model="deepseek-v4-flash",
+                metadata=(("source", "operator"),),
+            ),
+        )
+
+        payloads = tuple(command_to_dict(command) for command in commands)
+
+        self.assertEqual(
+            tuple(payload["type"] for payload in payloads),
+            (
+                "prompt.submit",
+                "permission.decide",
+                "approval.decide",
+                "turn.abort",
+                "session.resume",
+                "object.select",
+                "summary.export",
+                "model_profile.set",
+            ),
+        )
+        self.assertEqual(payloads[0]["context_refs"], ["artifact-1"])
+        self.assertEqual(payloads[1]["decision"], "allow")
+        self.assertEqual(payloads[2]["decision"], "reject")
+        self.assertEqual(payloads[3]["reason"], "operator requested abort")
+        self.assertEqual(payloads[4]["session_id"], "session-1")
+        self.assertEqual(payloads[5]["object_kind"], "artifact")
+        self.assertEqual(payloads[6]["destination"], "artifact.json")
+        self.assertEqual(payloads[7]["metadata"], {"source": "operator"})
+        self.assertNotIn("bypassPermissions", repr(payloads))
+
+    def test_gateway_logs_are_diagnostic_not_transcript(self) -> None:
+        user = UserMessageEvent(
+            event_id="evt-user",
+            seq=1,
+            message_id="msg-user",
+            text="hello",
+            session_id="session-1",
+        )
+        log = GatewayLogEvent(
+            event_id="evt-log",
+            seq=2,
+            message="rpc heartbeat",
+            metadata=(("request_id", "rpc-1"),),
+        )
+        events = (user, log)
+
+        self.assertTrue(is_transcript_event(user))
+        self.assertFalse(is_transcript_event(log))
+        self.assertEqual(transcript_events(events), (user,))
+        self.assertEqual(diagnostic_events(events), (log,))
+
+        payload = event_to_dict(log)
+        self.assertEqual(payload["channel"], "diagnostic")
+        self.assertFalse(payload["transcript_visible"])
+        self.assertEqual(payload["metadata"], {"request_id": "rpc-1"})
+
+    def test_permission_and_approval_request_shapes_are_explicit(self) -> None:
+        permission = PermissionRequestEvent(
+            event_id="evt-permission",
+            seq=1,
+            request_id="permission-1",
+            tool_name="Write",
+            reason="Requires operator confirmation.",
+            session_id="session-1",
+            input_summary="README.md",
+            choices=(
+                DecisionChoice("allow-once", "Allow once", "primary"),
+                DecisionChoice("deny", "Deny", "danger"),
+            ),
+        )
+        approval = ApprovalRequestEvent(
+            event_id="evt-approval",
+            seq=2,
+            request_id="approval-1",
+            title="Continue run?",
+            reason="The next step will modify files.",
+            session_id="session-1",
+            choices=(DecisionChoice("approve", "Approve", "primary"),),
+        )
+
+        permission_payload = event_to_dict(permission)
+        approval_payload = event_to_dict(approval)
+
+        self.assertEqual(permission_payload["type"], "permission.request")
+        self.assertEqual(permission_payload["channel"], "approval")
+        self.assertEqual(permission_payload["tool_name"], "Write")
+        self.assertEqual(permission_payload["choices"][0]["id"], "allow-once")
+        self.assertEqual(approval_payload["type"], "approval.request")
+        self.assertEqual(approval_payload["title"], "Continue run?")
+
+    def test_permission_and_approval_result_shapes_are_explicit(self) -> None:
+        permission = PermissionResultEvent(
+            event_id="evt-permission-result",
+            seq=1,
+            request_id="permission-1",
+            decision="deny",
+            session_id="session-1",
+            reason="outside scope",
+            choice_id="deny",
+        )
+        approval = ApprovalResultEvent(
+            event_id="evt-approval-result",
+            seq=2,
+            request_id="approval-1",
+            decision="approve",
+            session_id="session-1",
+            reason="continue",
+            choice_id="approve",
+        )
+
+        self.assertEqual(event_to_dict(permission)["type"], "permission.result")
+        self.assertEqual(event_to_dict(permission)["decision"], "deny")
+        self.assertEqual(event_to_dict(approval)["type"], "approval.result")
+        self.assertEqual(event_to_dict(approval)["decision"], "approve")
+
+    def test_fake_gateway_sequence_is_deterministic_and_ordered(self) -> None:
+        first = default_fake_events()
+        second = default_fake_events()
+
+        self.assertEqual(
+            tuple(event_to_dict(event) for event in first),
+            tuple(event_to_dict(event) for event in second),
+        )
+        self.assertEqual(tuple(event.seq for event in first), tuple(range(1, 13)))
+        self.assertIn("gateway.log", tuple(event.type for event in first))
+        self.assertEqual(len(transcript_events(first)), 3)
+        self.assertEqual(len(diagnostic_events(first)), 1)
+
+    def test_fake_gateway_records_commands_without_running_runtime_work(self) -> None:
+        gateway = FakeProductGateway()
+        command = SubmitPromptCommand(command_id="cmd-1", prompt="hello")
+
+        receipt = gateway.dispatch(command)
+
+        self.assertEqual(gateway.commands, [command])
+        self.assertEqual(receipt.type, "status.notice")
+        self.assertEqual(receipt.title, "Command queued")
+        self.assertEqual(receipt.detail, "prompt.submit")
+
+    def test_fake_gateway_can_record_commands_without_seed_events(self) -> None:
+        gateway = FakeProductGateway(events=())
+        command = SubmitPromptCommand(command_id="cmd-1", prompt="hello")
+
+        receipt = gateway.dispatch(command)
+
+        self.assertEqual(receipt.seq, 1)
+        self.assertEqual(gateway.commands, [command])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field, fields, is_dataclass
+from typing import Literal, TypeAlias, Union
+
+from raygent_tui.product.events import Metadata
+
+
+ObjectKind: TypeAlias = Literal[
+    "session",
+    "turn",
+    "message",
+    "tool",
+    "permission",
+    "approval",
+    "artifact",
+    "run",
+    "goal",
+]
+
+
+@dataclass(frozen=True)
+class SubmitPromptCommand:
+    command_id: str
+    prompt: str
+    session_id: str | None = None
+    cwd: str | None = None
+    context_refs: tuple[str, ...] = ()
+    type: Literal["prompt.submit"] = field(default="prompt.submit", init=False)
+
+
+@dataclass(frozen=True)
+class AbortTurnCommand:
+    command_id: str
+    session_id: str
+    turn_id: str | None = None
+    reason: str = ""
+    type: Literal["turn.abort"] = field(default="turn.abort", init=False)
+
+
+@dataclass(frozen=True)
+class PermissionDecisionCommand:
+    command_id: str
+    request_id: str
+    decision: Literal["allow", "deny"]
+    reason: str = ""
+    choice_id: str | None = None
+    type: Literal["permission.decide"] = field(default="permission.decide", init=False)
+
+
+@dataclass(frozen=True)
+class ApprovalDecisionCommand:
+    command_id: str
+    request_id: str
+    decision: Literal["approve", "reject"]
+    reason: str = ""
+    choice_id: str | None = None
+    type: Literal["approval.decide"] = field(default="approval.decide", init=False)
+
+
+@dataclass(frozen=True)
+class ResumeSessionCommand:
+    command_id: str
+    session_id: str
+    type: Literal["session.resume"] = field(default="session.resume", init=False)
+
+
+@dataclass(frozen=True)
+class SelectObjectCommand:
+    command_id: str
+    object_id: str
+    object_kind: ObjectKind
+    type: Literal["object.select"] = field(default="object.select", init=False)
+
+
+@dataclass(frozen=True)
+class ExportSummaryCommand:
+    command_id: str
+    object_id: str
+    object_kind: ObjectKind
+    destination: str | None = None
+    type: Literal["summary.export"] = field(default="summary.export", init=False)
+
+
+@dataclass(frozen=True)
+class SetModelProfileCommand:
+    command_id: str
+    provider_profile: str
+    model: str | None = None
+    provider_ref: str | None = None
+    metadata: Metadata = ()
+    type: Literal["model_profile.set"] = field(default="model_profile.set", init=False)
+
+
+ProductCommand: TypeAlias = Union[
+    SubmitPromptCommand,
+    AbortTurnCommand,
+    PermissionDecisionCommand,
+    ApprovalDecisionCommand,
+    ResumeSessionCommand,
+    SelectObjectCommand,
+    ExportSummaryCommand,
+    SetModelProfileCommand,
+]
+
+
+def command_to_dict(command: ProductCommand) -> dict[str, object]:
+    if not is_dataclass(command):
+        raise TypeError(f"expected dataclass instance, got {type(command).__name__}")
+    result: dict[str, object] = {}
+    for field in fields(command):
+        raw_value = getattr(command, field.name)
+        if field.name == "metadata":
+            result[field.name] = _metadata_to_dict(raw_value)
+        else:
+            result[field.name] = _to_jsonish(raw_value)
+    return result
+
+
+def _to_jsonish(value: object) -> object:
+    if is_dataclass(value):
+        return {field.name: _to_jsonish(getattr(value, field.name)) for field in fields(value)}
+    if isinstance(value, tuple):
+        return [_to_jsonish(item) for item in value]
+    if isinstance(value, list):
+        return [_to_jsonish(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _to_jsonish(item_value) for key, item_value in value.items()}
+    return value
+
+
+def _metadata_to_dict(value: object) -> dict[str, object]:
+    if not isinstance(value, tuple):
+        return {}
+    return {
+        str(key): _to_jsonish(item_value)
+        for key, item_value in value
+        if isinstance(key, str)
+    }
+
+
+__all__ = [
+    "AbortTurnCommand",
+    "ApprovalDecisionCommand",
+    "ExportSummaryCommand",
+    "ObjectKind",
+    "PermissionDecisionCommand",
+    "ProductCommand",
+    "ResumeSessionCommand",
+    "SelectObjectCommand",
+    "SetModelProfileCommand",
+    "SubmitPromptCommand",
+    "command_to_dict",
+]

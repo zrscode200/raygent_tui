@@ -39,11 +39,38 @@ work remain available as adapter/read-model foundation:
   presence, and observability without owning those runtime services.
 - `raygent-tui export` emits safe replay session and artifact summaries from
   transcript JSONL without reading raw artifact content or artifact URIs.
+- `raygent_tui.product` defines the renewed UI-independent product contract:
+  typed events for transcript messages, assistant streams/results, tool
+  lifecycle, permission/approval prompts, artifacts, status/errors, and
+  diagnostic gateway logs; typed commands for prompt submit, abort, decisions,
+  resume, selection, summary export, and model/profile metadata; and
+  deterministic fake gateway fixtures for the next UI wave.
 
 This foundation does not attach to a daemon, mutate Raygent state, execute real
 tools, or bypass permission policy. Rich remains the enhanced CLI renderer.
 The old Textual product screens were removed in RTUIR-001A; the renewed
 interactive surface will be rebuilt in later RTUIR waves.
+
+## Renewed Product Contract
+
+The RTUIR-001B product contract is the presentation boundary that later UI
+waves consume. It is intentionally separate from both the Raygent SDK adapter
+and any Textual screen:
+
+- event classes describe Raygent-shaped facts and UI routing channels without
+  starting runtime work;
+- transcript events are separate from live activity, approval, artifact,
+  status, and diagnostic channels;
+- `GatewayLogEvent` is diagnostic by default and is not transcript-visible;
+- command classes describe operator intent, such as prompt submission,
+  abort/interrupt, permission or approval decisions, session resume, object
+  selection, summary export, and model/provider-profile metadata changes;
+- deterministic fake gateway fixtures provide ordered events for the renewed
+  shell before live Raygent attach is reconnected.
+
+This contract does not import Raygent, Textual, provider SDKs, read credentials,
+run network calls, execute tools, mutate permission policy, persist
+transcripts, or add daemon/socket transport.
 
 ## First Adapter Mode: Replay
 
