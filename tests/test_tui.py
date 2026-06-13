@@ -16,6 +16,8 @@ from raygent_tui.adapters.sdk import RaygentSDKUnavailableError
 from raygent_tui.control import (
     ControlObjectSpine,
     ControlSessionRow,
+    control_action_for_id,
+    control_action_status,
     control_goal_snapshot_from_event,
     control_inspector_detail_for_ref,
     control_messages_from_spine,
@@ -2016,6 +2018,30 @@ class TuiAppTests(unittest.TestCase):
                             },
                         },
                     },
+                    {
+                        "type": "stream_event",
+                        "entry_id": "artifact-event",
+                        "session_id": "sess-spine",
+                        "created_at": 7.0,
+                        "event": {
+                            "type": "artifact_created",
+                            "artifact_id": "artifact-2",
+                            "kind": "test_result",
+                            "description": "pytest summary",
+                            "uri": "raygent://artifact/2",
+                            "status": "failed",
+                            "path": "reports/pytest.json",
+                            "output": "raw pytest output",
+                            "prompt": "raw prompt",
+                            "api_key": "secret-token",
+                            "metadata": {
+                                "passed": 9,
+                                "failed": 1,
+                                "content": "raw report body",
+                                "credential": "secret",
+                            },
+                        },
+                    },
                 ),
             )
             row = ControlSessionRow(
@@ -2057,16 +2083,33 @@ class TuiAppTests(unittest.TestCase):
             self.assertEqual(detail.spine.goals[0].tokens_used, 44)
             self.assertEqual(detail.spine.artifacts[0].kind, "diff")
             self.assertEqual(detail.spine.artifacts[0].metadata["line_count"], 3)
+            self.assertEqual(detail.spine.artifacts[1].kind, "test_result")
+            self.assertEqual(detail.spine.artifacts[1].metadata["passed"], 9)
+            self.assertEqual(detail.spine.artifacts[1].metadata["failed"], 1)
+            self.assertEqual(detail.spine.artifacts[1].metadata["status"], "failed")
+            self.assertEqual(
+                detail.spine.artifacts[1].metadata["path"],
+                "reports/pytest.json",
+            )
             self.assertNotIn("prompt", detail.spine.goals[0].metadata)
             self.assertNotIn("file_path", detail.spine.goals[0].metadata)
             self.assertNotIn("provider_payload", detail.spine.goals[0].metadata)
             self.assertNotIn("content", detail.spine.artifacts[0].metadata)
+            self.assertNotIn("content", detail.spine.artifacts[1].metadata)
+            self.assertNotIn("output", detail.spine.artifacts[1].metadata)
+            self.assertNotIn("prompt", detail.spine.artifacts[1].metadata)
+            self.assertNotIn("api_key", detail.spine.artifacts[1].metadata)
+            self.assertNotIn("credential", detail.spine.artifacts[1].metadata)
             self.assertIn(
                 "deepseek",
                 {profile.profile for profile in detail.spine.model_profiles},
             )
             self.assertIn(
                 "goal",
+                {item.kind for item in detail.spine.activities},
+            )
+            self.assertIn(
+                "artifact",
                 {item.kind for item in detail.spine.activities},
             )
             session_detail = control_inspector_detail_for_ref(
@@ -2117,6 +2160,25 @@ class TuiAppTests(unittest.TestCase):
             self.assertIn("objective_char_count=12", goal_detail.text)
             self.assertIn("Type: artifact", artifact_detail.text)
             self.assertIn("line_count=3", artifact_detail.text)
+            artifact_activity_detail = control_inspector_detail_for_ref(
+                detail.spine,
+                detail.spine.artifacts[1].ref,
+            )
+            self.assertIn("Kind: test_result", artifact_activity_detail.text)
+            self.assertIn("Status: failed", artifact_activity_detail.text)
+            self.assertIn("Path: reports/pytest.json", artifact_activity_detail.text)
+            self.assertIn("Tests: passed=9, failed=1", artifact_activity_detail.text)
+            self.assertNotIn("raw pytest output", artifact_activity_detail.text)
+            self.assertNotIn("secret-token", artifact_activity_detail.text)
+            export_action = control_action_for_id("export")
+            self.assertIsNotNone(export_action)
+            assert export_action is not None
+            export_status = control_action_status(
+                export_action,
+                selected_ref=detail.spine.artifacts[1].ref,
+            )
+            self.assertIn("raygent-tui export <transcript.jsonl>", export_status)
+            self.assertIn("--artifact-id artifact-2", export_status)
             self.assertIn("Event: thinking_delta", reasoning_detail.text)
             self.assertNotIn("hidden chain-of-thought", reasoning_detail.text)
             self.assertNotIn("secret reasoning", reasoning_detail.text)

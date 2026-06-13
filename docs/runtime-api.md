@@ -427,12 +427,28 @@ what kind of request is pending without exposing file contents, prompt payloads,
 provider payloads, or raw tool input values in the main workspace.
 Artifact details follow the same rule: artifact metadata is summarized, while
 raw artifact content remains outside the default inspector text.
+Artifact, diff, test-result, lint-result, and task-output metadata can be
+promoted into the `ControlObjectSpine` as first-class artifact objects when
+Raygent-shaped stream events expose safe scalar fields. The Artifacts inspector
+shows owner, status, path or URI, diff counts, test/lint counts, and remaining
+safe metadata. It does not dereference artifact URIs or read raw artifact files.
+
+Replay export uses the same read-model boundary:
+
+```sh
+raygent-tui export path/to/transcript.jsonl
+raygent-tui export path/to/transcript.jsonl --artifact-id artifact-1 --output artifact.json
+```
+
+Session export emits a JSON summary with session/run counts, warnings, and safe
+artifact summaries. Artifact export emits one selected artifact summary. Both
+operate from transcript JSONL data and do not create a TUI-owned artifact store,
+test runner, linter, diff engine, provider client, or tool execution path.
 
 Known current limits:
 
 - the control workspace is local-process SDK attach, not a daemon/socket client;
-- search and export commands are still staged until their backing
-  runtime/product surfaces are wired;
+- search remains staged until its backing runtime/product surface is wired;
 - goal action commands are status-only until a stable attached `GoalRuntime`
   handle is available;
 - the raw `raygent-tui live-sdk` command remains the fallback for inspecting the
@@ -464,8 +480,10 @@ allow-shaped decision with the original tool-use id and `accept_feedback`
 label. The adapter does not persist permission rules, mutate permission modes,
 or execute tools; Raygent decides what the returned feedback means.
 
-The next product steps are wiring more Raygent-owned runtime handles into the
-operator cockpit, especially a stable attached `GoalRuntime` handle, plus
-search/export surfaces for long-running work review. Daemon or socket transport
-should still wait until the local control workspace proves which facts and
-actions must cross a process boundary.
+The next product steps are richer runtime-backed artifact/search surfaces,
+session discovery when Raygent exposes a stable index, and eventually more
+Raygent-owned runtime handles in the operator cockpit once their SDK surfaces
+stabilize. Goal runner controls remain parked until a stable attached
+`GoalRuntime` handle or equivalent SDK/factory seam exists. Daemon or socket
+transport should still wait until the local control workspace proves which
+facts and actions must cross a process boundary.

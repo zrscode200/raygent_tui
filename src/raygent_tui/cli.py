@@ -4,10 +4,16 @@ import argparse
 import json
 import sys
 from dataclasses import asdict
+from pathlib import Path
 
 from .adapters.discovery import discover_transcript_sessions
 from .adapters.replay import ReplayAdapter
 from .adapters.sdk import RaygentSDKUnavailableError
+from .control import (
+    ControlSessionRow,
+    control_export_artifact_from_session,
+    control_export_session_summary,
+)
 from .demo import DemoRuntimeClient
 from .live_sdk import (
     LivePermissionController,
@@ -77,6 +83,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sessions.add_argument("base_dir", help="Raygent transcript base directory")
     sessions.add_argument("--width", type=int, default=100)
+
+    export = subparsers.add_parser(
+        "export",
+        help="export a replay session or artifact summary as JSON",
+    )
+    export.add_argument("path", help="Raygent transcript JSONL path")
+    export.add_argument(
+        "--session-id",
+        help="session id to export when the file contains multiple sessions",
+    )
+    export.add_argument(
+        "--artifact-id",
+        help="export one artifact summary from the selected session",
+    )
+    export.add_argument(
+        "--output",
+        help="optional path to write JSON output instead of stdout",
+    )
 
     command = subparsers.add_parser("command", help="send a demo operator command")
     command.add_argument("name")
@@ -208,6 +232,30 @@ def main(argv: list[str] | None = None) -> int:
             print(render_session_list(discovery, width=args.width))
         return 0
 
+    if command == "export":
+        try:
+            adapter = ReplayAdapter.from_path(args.path)
+        except OSError as exc:
+            print(f"could not read transcript: {exc}", file=sys.stderr)
+            return 2
+        session_id = _resolve_review_session_id(adapter, args.session_id)
+        if session_id is None:
+            return 2
+        session = adapter.get_session(session_id)
+        row = _control_row_for_export(args.path, session.summary)
+        if args.artifact_id:
+            payload = control_export_artifact_from_session(
+                row,
+                session,
+                args.artifact_id,
+            )
+            if payload is None:
+                print(f"unknown artifact id: {args.artifact_id}", file=sys.stderr)
+                return 2
+        else:
+            payload = control_export_session_summary(row, session)
+        return _emit_json_payload(payload, output_path=args.output)
+
     if command == "tui":
         return run_tui(args.base_dir)
 
@@ -328,3 +376,39 @@ def _resolve_review_session_id(
     print("multiple sessions found; pass --session-id", file=sys.stderr)
     print(f"available sessions: {', '.join(available)}", file=sys.stderr)
     return None
+
+
+def _control_row_for_export(path: str, summary: object) -> ControlSessionRow:
+    cwd = getattr(summary, "cwd", None)
+    repo = str(cwd) if cwd else "(unknown repo)"
+    repo_label = Path(repo).name if cwd else "(unknown repo)"
+    updated_at = getattr(summary, "updated_at", None)
+    return ControlSessionRow(
+        repo=repo,
+        repo_label=repo_label or repo,
+        session_id=str(getattr(summary, "id", "")),
+        title=getattr(summary, "label", None) or str(getattr(summary, "id", "")),
+        last_prompt="",
+        status="replay",
+        provider_model=getattr(summary, "mode", None) or "unknown",
+        last_used=str(updated_at) if updated_at is not None else "-",
+        updated_at=updated_at,
+        transcript_path=Path(path),
+    )
+
+
+def _emit_json_payload(
+    payload: dict[str, object],
+    *,
+    output_path: str | None,
+) -> int:
+    rendered = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    if output_path is None:
+        print(rendered, end="")
+        return 0
+    try:
+        Path(output_path).write_text(rendered, encoding="utf-8")
+    except OSError as exc:
+        print(f"could not write export: {exc}", file=sys.stderr)
+        return 2
+    return 0

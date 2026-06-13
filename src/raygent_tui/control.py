@@ -209,6 +209,8 @@ class ControlActivityItem:
     tool_call: ControlToolCall | None = None
     permission: ControlPermission | None = None
     goal: ControlGoalSnapshot | None = None
+    artifact: ControlArtifact | None = None
+    artifacts: tuple[ControlArtifact, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -376,7 +378,19 @@ def control_action_status(
     if action.id == "search":
         return "Search is not available yet."
     if action.id == "export":
-        return "Export is staged until artifact/export support is wired."
+        if selected_ref is None:
+            return "Select a session, run, goal, or artifact before exporting."
+        if selected_ref.kind == "artifact":
+            return (
+                "Export available: use `raygent-tui export <transcript.jsonl> "
+                f"--artifact-id {selected_ref.id}` for a safe JSON summary."
+            )
+        if selected_ref.kind in {"session", "run", "goal"}:
+            return (
+                "Export available: use `raygent-tui export <transcript.jsonl>` "
+                "for a safe session JSON summary."
+            )
+        return "Select a session, run, goal, or artifact before exporting."
     if action.id == "abort":
         return "No active live Raygent run to abort."
     if action.id == "goal":
@@ -499,6 +513,90 @@ def control_inspector_detail_for_ref(
     section = _section_for_ref(ref, fallback_activity=fallback_activity)
     text = _object_inspector_text(spine, ref, fallback_activity=fallback_activity)
     return ControlInspectorDetail(section=section, text=text, object_ref=ref)
+
+
+def control_export_session_summary(
+    row: ControlSessionRow,
+    session: OperatorSession,
+) -> dict[str, object]:
+    """Build a safe, machine-readable summary for a replay session export."""
+
+    detail = control_session_detail_from_operator_session(row, session)
+    spine = detail.spine
+    summary = session.summary
+    run = spine.run
+    return {
+        "schema": "raygent_tui.session_export.v1",
+        "type": "session",
+        "session": {
+            "id": summary.id,
+            "label": summary.label,
+            "source": summary.source,
+            "cwd": summary.cwd,
+            "mode": summary.mode,
+            "started_at": summary.started_at,
+            "updated_at": summary.updated_at,
+            "transcript_path": str(row.transcript_path),
+            "status": spine.session.status if spine.session is not None else row.status,
+        },
+        "run": {
+            "id": run.ref.id if run is not None else None,
+            "status": run.status if run is not None else row.status,
+            "turns": len(run.turns) if run is not None else 0,
+            "events": len(run.events) if run is not None else len(session.timeline),
+            "goals": len(run.goal_refs) if run is not None else 0,
+        },
+        "counts": {
+            "messages": summary.message_count,
+            "compact_boundaries": summary.compact_boundary_count,
+            "stream_events": summary.stream_event_count,
+            "content_replacements": summary.content_replacement_count,
+            "tombstones": summary.tombstone_count,
+            "warnings": summary.warning_count,
+            "artifacts": len(spine.artifacts),
+        },
+        "artifacts": [
+            control_export_artifact_summary(artifact) for artifact in spine.artifacts
+        ],
+        "warnings": list(session.warnings),
+    }
+
+
+def control_export_artifact_from_session(
+    row: ControlSessionRow,
+    session: OperatorSession,
+    artifact_id: str,
+) -> dict[str, object] | None:
+    """Return one safe artifact export from a replay session, if present."""
+
+    detail = control_session_detail_from_operator_session(row, session)
+    artifact = next(
+        (item for item in detail.spine.artifacts if item.ref.id == artifact_id),
+        None,
+    )
+    if artifact is None:
+        return None
+    return {
+        "schema": "raygent_tui.artifact_export.v1",
+        "type": "artifact",
+        "session": {
+            "id": session.summary.id,
+            "transcript_path": str(row.transcript_path),
+        },
+        "artifact": control_export_artifact_summary(artifact),
+    }
+
+
+def control_export_artifact_summary(artifact: ControlArtifact) -> dict[str, object]:
+    return {
+        "id": artifact.ref.id,
+        "label": artifact.ref.label,
+        "kind": artifact.kind,
+        "description": artifact.description,
+        "uri": artifact.uri,
+        "owner_id": artifact.ref.parent_id,
+        "metadata": dict(artifact.metadata),
+    }
 
 
 def group_discovered_sessions(
@@ -960,6 +1058,10 @@ def _collect_activity_objects(
         )
         for artifact in item.goal.artifacts:
             artifacts_by_id[artifact.ref.id] = artifact
+    if item.artifact is not None:
+        artifacts_by_id[item.artifact.ref.id] = item.artifact
+    for artifact in item.artifacts:
+        artifacts_by_id[artifact.ref.id] = artifact
 
 
 def _section_for_activity(
@@ -1221,15 +1323,104 @@ def _fmt_count(value: int | None) -> str:
 def _artifact_inspector_text(artifact: ControlArtifact) -> str:
     lines = [
         "Type: artifact",
+        f"Artifact: {artifact.ref.id}",
         f"Kind: {artifact.kind}",
     ]
+    if artifact.ref.parent_id:
+        lines.append(f"Owner: {artifact.ref.parent_id}")
     if artifact.description:
         lines.append(f"Description: {artifact.description}")
     if artifact.uri:
         lines.append(f"URI: {artifact.uri}")
-    if artifact.metadata:
-        lines.append("Metadata: " + _metadata_summary(artifact.metadata))
+    status = _artifact_metadata_text(artifact, "status")
+    if status:
+        lines.append(f"Status: {status}")
+    path = _artifact_metadata_text(artifact, "path")
+    if path:
+        lines.append(f"Path: {path}")
+    output_file = _artifact_metadata_text(artifact, "output_file")
+    if output_file:
+        lines.append(f"Output file: {output_file}")
+    result_line = _artifact_result_line(artifact)
+    if result_line:
+        lines.append(result_line)
+    metadata = _artifact_display_metadata(artifact)
+    if metadata:
+        lines.append("Metadata: " + _metadata_summary(metadata))
     return "\n".join(lines)
+
+
+def _artifact_metadata_text(artifact: ControlArtifact, key: str) -> str:
+    value = artifact.metadata.get(key)
+    return str(value) if value is not None else ""
+
+
+def _artifact_result_line(artifact: ControlArtifact) -> str:
+    kind = artifact.kind.strip().lower()
+    if kind == "diff":
+        additions = _artifact_metadata_text(artifact, "additions")
+        deletions = _artifact_metadata_text(artifact, "deletions")
+        files = _artifact_metadata_text(artifact, "file_count")
+        parts = []
+        if additions:
+            parts.append(f"+{additions}")
+        if deletions:
+            parts.append(f"-{deletions}")
+        if files:
+            parts.append(f"{files} files")
+        return "Diff: " + ", ".join(parts) if parts else ""
+    if kind == "test_result":
+        parts = [
+            part
+            for part in (
+                _artifact_count_part(artifact, "passed"),
+                _artifact_count_part(artifact, "failed"),
+                _artifact_count_part(artifact, "skipped"),
+                _artifact_count_part(artifact, "total"),
+            )
+            if part
+        ]
+        return "Tests: " + ", ".join(parts) if parts else ""
+    if kind == "lint_result":
+        parts = [
+            part
+            for part in (
+                _artifact_count_part(artifact, "errors"),
+                _artifact_count_part(artifact, "warnings"),
+                _artifact_count_part(artifact, "warning_count"),
+            )
+            if part
+        ]
+        return "Lint: " + ", ".join(parts) if parts else ""
+    return ""
+
+
+def _artifact_count_part(artifact: ControlArtifact, key: str) -> str:
+    value = artifact.metadata.get(key)
+    return f"{key}={value}" if value is not None else ""
+
+
+def _artifact_display_metadata(artifact: ControlArtifact) -> Mapping[str, object]:
+    promoted = {
+        "additions",
+        "deletions",
+        "errors",
+        "failed",
+        "file_count",
+        "output_file",
+        "passed",
+        "path",
+        "skipped",
+        "status",
+        "total",
+        "warning_count",
+        "warnings",
+    }
+    return {
+        key: value
+        for key, value in artifact.metadata.items()
+        if key not in promoted
+    }
 
 
 def _runtime_event_inspector_text(runtime_event: ControlRuntimeEvent) -> str:
@@ -1324,6 +1515,18 @@ def _stream_activity_item(
             object_ref=goal.ref,
             runtime_event=runtime_event,
             goal=goal,
+        )
+    artifacts = _artifacts_from_timeline_event(event, runtime_event=runtime_event)
+    if artifacts:
+        artifact = artifacts[0]
+        return ControlActivityItem(
+            "artifact",
+            "Artifact update",
+            _artifact_activity_detail(artifact),
+            object_ref=artifact.ref,
+            runtime_event=runtime_event,
+            artifact=artifact,
+            artifacts=artifacts,
         )
     if "permission" in stream_type or "permission" in title:
         return _permission_activity_item(event, runtime_event=runtime_event)
@@ -1467,10 +1670,9 @@ _CONTROL_ACTIONS: tuple[ControlAction, ...] = (
     ControlAction(
         "export",
         "Export",
-        "Export selected session or artifact data.",
+        "Export selected session or artifact summary data.",
         slash_names=("export",),
         object_kinds=("session", "artifact", "run", "goal"),
-        staged=True,
     ),
     ControlAction(
         "abort",
@@ -1629,33 +1831,205 @@ def _goal_artifacts_from_payload(
     *,
     goal_id: str,
 ) -> tuple[ControlArtifact, ...]:
+    return _artifacts_from_payload(raw_artifacts, parent_id=goal_id)
+
+
+def _artifacts_from_timeline_event(
+    event: TimelineEvent,
+    *,
+    runtime_event: ControlRuntimeEvent,
+) -> tuple[ControlArtifact, ...]:
+    raw_event = _raw_stream_event(event)
+    if not raw_event:
+        return ()
+    payloads = list(_artifact_payloads_from_event(raw_event))
+    direct_kind = _artifact_kind_from_event_type(_event_field(event, "type"))
+    if not payloads and direct_kind is not None:
+        payloads.append(raw_event)
+    artifacts: list[ControlArtifact] = []
+    for index, payload in enumerate(payloads, start=1):
+        artifact = _artifact_from_payload(
+            payload,
+            parent_id=runtime_event.ref.id,
+            fallback_id=f"{event.id}:artifact:{index}",
+            fallback_kind=direct_kind,
+            fallback_description=event.title,
+            context_metadata={
+                "session_id": event.debug.get("session_id"),
+                "source_event_id": event.id,
+                "source_event_type": _event_field(event, "type") or event.kind,
+            },
+        )
+        if artifact is not None:
+            artifacts.append(artifact)
+    return tuple(artifacts)
+
+
+def _artifact_payloads_from_event(
+    raw_event: Mapping[str, object],
+) -> tuple[Mapping[str, object], ...]:
+    payloads: list[Mapping[str, object]] = []
+    raw_artifacts = raw_event.get("artifacts")
+    if isinstance(raw_artifacts, (list, tuple)):
+        payloads.extend(item for item in raw_artifacts if isinstance(item, Mapping))
+    raw_artifact = raw_event.get("artifact")
+    if isinstance(raw_artifact, Mapping):
+        payloads.append(raw_artifact)
+    return tuple(payloads)
+
+
+def _artifacts_from_payload(
+    raw_artifacts: object,
+    *,
+    parent_id: str,
+) -> tuple[ControlArtifact, ...]:
     if not isinstance(raw_artifacts, (list, tuple)):
         return ()
-    artifacts: list[ControlArtifact] = []
-    for raw in raw_artifacts:
-        if not isinstance(raw, Mapping):
-            continue
-        artifact_id = _optional_str(raw.get("artifact_id")) or _optional_str(
-            raw.get("id")
-        )
-        kind = _optional_str(raw.get("kind"))
-        if not artifact_id or not kind:
-            continue
-        description = _optional_str(raw.get("description")) or ""
-        artifact = ControlArtifact(
-            ref=ControlObjectRef(
-                "artifact",
-                artifact_id,
-                description or kind,
-                parent_id=goal_id,
-            ),
-            kind=kind,
-            description=description,
-            uri=_optional_str(raw.get("uri")) or "",
-            metadata=_safe_goal_metadata(_mapping_value(raw.get("metadata"))),
-        )
-        artifacts.append(artifact)
+    artifacts = [
+        artifact
+        for index, raw in enumerate(raw_artifacts, start=1)
+        if isinstance(raw, Mapping)
+        for artifact in [
+            _artifact_from_payload(
+                raw,
+                parent_id=parent_id,
+                fallback_id=f"{parent_id}:artifact:{index}",
+            )
+        ]
+        if artifact is not None
+    ]
     return tuple(artifacts)
+
+
+def _artifact_from_payload(
+    raw: Mapping[str, object],
+    *,
+    parent_id: str,
+    fallback_id: str = "",
+    fallback_kind: str | None = None,
+    fallback_description: str = "",
+    context_metadata: Mapping[str, object] | None = None,
+) -> ControlArtifact | None:
+    artifact_id = (
+        _optional_str(raw.get("artifact_id"))
+        or _optional_str(raw.get("id"))
+        or _optional_str(raw.get("output_id"))
+        or fallback_id
+    )
+    kind = _optional_str(raw.get("kind")) or fallback_kind
+    if not artifact_id or not kind:
+        return None
+    description = (
+        _optional_str(raw.get("description"))
+        or _optional_str(raw.get("title"))
+        or fallback_description
+    )
+    metadata = {
+        **_safe_artifact_metadata(_mapping_value(raw.get("metadata"))),
+        **_safe_artifact_metadata(raw),
+        **_safe_artifact_metadata(context_metadata or {}),
+    }
+    return ControlArtifact(
+        ref=ControlObjectRef(
+            "artifact",
+            artifact_id,
+            description or kind,
+            parent_id=parent_id,
+        ),
+        kind=kind,
+        description=description,
+        uri=_optional_str(raw.get("uri")) or "",
+        metadata=metadata,
+    )
+
+
+def _artifact_kind_from_event_type(event_type: str) -> str | None:
+    lowered = event_type.strip().lower()
+    if not lowered:
+        return None
+    if "diff" in lowered:
+        return "diff"
+    if "test" in lowered and "result" in lowered:
+        return "test_result"
+    if "lint" in lowered and "result" in lowered:
+        return "lint_result"
+    if "task_output" in lowered or "task-output" in lowered:
+        return "task_output"
+    if "artifact" in lowered:
+        return "artifact"
+    return None
+
+
+_ARTIFACT_METADATA_OMIT_KEYS = frozenset(
+    {
+        "artifact",
+        "artifact_id",
+        "artifacts",
+        "authorization",
+        "content",
+        "credential",
+        "description",
+        "id",
+        "input",
+        "kind",
+        "message",
+        "metadata",
+        "output",
+        "payload",
+        "prompt",
+        "raw",
+        "raw_payload",
+        "request",
+        "response",
+        "secret",
+        "text",
+        "token",
+        "tool_args",
+        "tool_input",
+        "type",
+        "uri",
+    }
+)
+_ARTIFACT_METADATA_SENSITIVE_PARTS = (
+    "api_key",
+    "authorization",
+    "credential",
+    "payload",
+    "secret",
+    "token",
+)
+
+
+def _safe_artifact_metadata(raw: Mapping[str, object]) -> Mapping[str, object]:
+    metadata: dict[str, object] = {}
+    for key, value in raw.items():
+        key_text = str(key)
+        if _is_sensitive_artifact_metadata_key(key_text):
+            continue
+        safe_value = _safe_metadata_scalar(value)
+        if safe_value is not _MISSING:
+            metadata[key_text] = safe_value
+    return metadata
+
+
+def _is_sensitive_artifact_metadata_key(key: str) -> bool:
+    lowered = key.lower()
+    if lowered in _ARTIFACT_METADATA_OMIT_KEYS:
+        return True
+    return any(part in lowered for part in _ARTIFACT_METADATA_SENSITIVE_PARTS)
+
+
+def _artifact_activity_detail(artifact: ControlArtifact) -> str:
+    parts = [artifact.kind]
+    status = artifact.metadata.get("status")
+    if status is not None:
+        parts.append(f"status={status}")
+    path = artifact.metadata.get("path") or artifact.metadata.get("output_file")
+    if path is not None:
+        parts.append(str(path))
+    elif artifact.uri:
+        parts.append(artifact.uri)
+    return " | ".join(parts)
 
 
 def _merge_goal_snapshot(

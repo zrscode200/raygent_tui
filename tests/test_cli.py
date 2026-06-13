@@ -664,6 +664,193 @@ class CliTests(unittest.TestCase):
         self.assertIn("Counts: 1 messages", output)
         self.assertIn("session.jsonl", output)
 
+    def test_export_session_summary_redacts_artifact_payloads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            transcript_path = Path(tmpdir) / "session.jsonl"
+            transcript_path.write_text(
+                "\n".join(
+                    json.dumps(entry, sort_keys=True)
+                    for entry in (
+                        {
+                            "type": "session_metadata",
+                            "entry_id": "meta",
+                            "session_id": "sess-export",
+                            "created_at": 1.0,
+                            "label": "Exported run",
+                            "cwd": "/repo",
+                            "mode": "default",
+                        },
+                        {
+                            "type": "message",
+                            "entry_id": "user",
+                            "session_id": "sess-export",
+                            "created_at": 2.0,
+                            "message": {"role": "user", "content": "export this"},
+                        },
+                        {
+                            "type": "stream_event",
+                            "entry_id": "artifact",
+                            "session_id": "sess-export",
+                            "created_at": 3.0,
+                            "event": {
+                                "type": "artifact_created",
+                                "artifact_id": "artifact-1",
+                                "kind": "diff",
+                                "description": "planned diff",
+                                "uri": "raygent://artifact/1",
+                                "status": "ready",
+                                "path": "artifacts/diff.json",
+                                "content": "raw diff body",
+                                "output": "raw command output",
+                                "metadata": {
+                                    "line_count": 8,
+                                    "content": "raw metadata body",
+                                },
+                            },
+                        },
+                        {
+                            "type": "stream_event",
+                            "entry_id": "artifact-list",
+                            "session_id": "sess-export",
+                            "created_at": 4.0,
+                            "event": {
+                                "type": "artifact_batch",
+                                "artifacts": [
+                                    {
+                                        "artifact_id": "artifact-2",
+                                        "kind": "lint_result",
+                                        "description": "ruff summary",
+                                        "metadata": {
+                                            "status": "passed",
+                                            "warning_count": 0,
+                                        },
+                                    },
+                                    {
+                                        "artifact_id": "artifact-3",
+                                        "kind": "test_result",
+                                        "description": "pytest summary",
+                                        "metadata": {
+                                            "status": "passed",
+                                            "passed": 10,
+                                        },
+                                    },
+                                ],
+                            },
+                        },
+                    )
+                ),
+                encoding="utf-8",
+            )
+
+            output = self.run_cli("export", str(transcript_path))
+
+        payload = json.loads(output)
+        self.assertEqual(payload["schema"], "raygent_tui.session_export.v1")
+        self.assertEqual(payload["session"]["id"], "sess-export")
+        self.assertEqual(payload["counts"]["artifacts"], 3)
+        artifact = payload["artifacts"][0]
+        self.assertEqual(artifact["id"], "artifact-1")
+        self.assertEqual(artifact["kind"], "diff")
+        self.assertEqual(artifact["metadata"]["line_count"], 8)
+        self.assertEqual(artifact["metadata"]["status"], "ready")
+        self.assertEqual(artifact["metadata"]["path"], "artifacts/diff.json")
+        self.assertEqual(payload["artifacts"][1]["id"], "artifact-2")
+        self.assertEqual(payload["artifacts"][1]["kind"], "lint_result")
+        self.assertEqual(payload["artifacts"][2]["id"], "artifact-3")
+        self.assertEqual(payload["artifacts"][2]["kind"], "test_result")
+        rendered = json.dumps(payload, sort_keys=True)
+        self.assertNotIn("raw diff body", rendered)
+        self.assertNotIn("raw command output", rendered)
+        self.assertNotIn("raw metadata body", rendered)
+
+    def test_export_artifact_summary_to_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            transcript_path = Path(tmpdir) / "session.jsonl"
+            output_path = Path(tmpdir) / "artifact-export.json"
+            transcript_path.write_text(
+                "\n".join(
+                    json.dumps(entry, sort_keys=True)
+                    for entry in (
+                        {
+                            "type": "session_metadata",
+                            "entry_id": "meta",
+                            "session_id": "sess-export",
+                            "created_at": 1.0,
+                        },
+                        {
+                            "type": "stream_event",
+                            "entry_id": "artifact",
+                            "session_id": "sess-export",
+                            "created_at": 2.0,
+                            "event": {
+                                "type": "test_result_artifact",
+                                "artifact_id": "pytest-summary",
+                                "kind": "test_result",
+                                "description": "pytest summary",
+                                "status": "failed",
+                                "metadata": {"passed": 9, "failed": 1},
+                            },
+                        },
+                    )
+                ),
+                encoding="utf-8",
+            )
+
+            stream = io.StringIO()
+            error_stream = io.StringIO()
+            with redirect_stdout(stream), redirect_stderr(error_stream):
+                code = main(
+                    [
+                        "export",
+                        str(transcript_path),
+                        "--artifact-id",
+                        "pytest-summary",
+                        "--output",
+                        str(output_path),
+                    ]
+                )
+
+            self.assertEqual(code, 0)
+            self.assertEqual(stream.getvalue(), "")
+            self.assertEqual(error_stream.getvalue(), "")
+            payload = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(payload["schema"], "raygent_tui.artifact_export.v1")
+        self.assertEqual(payload["session"]["id"], "sess-export")
+        self.assertEqual(payload["artifact"]["id"], "pytest-summary")
+        self.assertEqual(payload["artifact"]["kind"], "test_result")
+        self.assertEqual(payload["artifact"]["metadata"]["failed"], 1)
+
+    def test_export_artifact_reports_unknown_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            transcript_path = Path(tmpdir) / "session.jsonl"
+            transcript_path.write_text(
+                json.dumps(
+                    {
+                        "type": "session_metadata",
+                        "entry_id": "meta",
+                        "session_id": "sess-export",
+                    },
+                    sort_keys=True,
+                ),
+                encoding="utf-8",
+            )
+            stream = io.StringIO()
+            error_stream = io.StringIO()
+            with redirect_stdout(stream), redirect_stderr(error_stream):
+                code = main(
+                    [
+                        "export",
+                        str(transcript_path),
+                        "--artifact-id",
+                        "missing-artifact",
+                    ]
+                )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertIn("unknown artifact id: missing-artifact", error_stream.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

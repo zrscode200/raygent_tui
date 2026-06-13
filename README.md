@@ -34,6 +34,9 @@ boundary intentionally small:
 - a permission/autonomy center inside the control cockpit with pending/recent
   permission queue rows, safe Raygent-shaped suggestion choices, unified live
   attention states, and staged goal-status affordances;
+- safe artifact/replay export summaries for sessions and selected artifacts,
+  including diff/test/lint metadata without reading raw artifact content by
+  default;
 - runtime API and design notes for the real Raygent adapter.
 
 When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
@@ -97,6 +100,12 @@ changes, and working-directory updates while keeping allow/deny as the baseline;
 unsupported suggestions are staged and `bypassPermissions` is never exposed.
 Structured tool, artifact, and permission payloads are summarized by shape
 rather than raw values in the control inspector.
+
+Artifact summaries are now first-class replay/control objects. When transcripts
+or live read models expose artifact, diff, test-result, lint-result, or
+task-output metadata, the Artifacts inspector shows safe fields such as kind,
+owner, status, path/URI, diff counts, and test/lint counts. It does not read
+artifact URIs or raw artifact bodies by default.
 
 The live pulse is the cockpit attention surface for permission waits, failed
 runs, abort requested/aborted runs, completed runs, running state, ready state,
@@ -173,6 +182,8 @@ The replay/discovery commands can run before a Raygent daemon/API exists:
 .venv/bin/python -m raygent_tui events --json
 .venv/bin/python -m raygent_tui review path/to/transcript.jsonl
 .venv/bin/python -m raygent_tui sessions path/to/.raygent/transcripts
+.venv/bin/python -m raygent_tui export path/to/transcript.jsonl
+.venv/bin/python -m raygent_tui export path/to/transcript.jsonl --artifact-id artifact-1 --output artifact.json
 .venv/bin/python -m raygent_tui tui path/to/.raygent/transcripts
 .venv/bin/python -m raygent_tui control --base-dir path/to/.raygent/transcripts
 ```
@@ -183,6 +194,7 @@ From a checkout before installing the package in editable mode:
 PYTHONPATH=src .venv/bin/python -m raygent_tui status
 PYTHONPATH=src .venv/bin/python -m raygent_tui review path/to/transcript.jsonl --debug
 PYTHONPATH=src .venv/bin/python -m raygent_tui sessions path/to/.raygent/transcripts
+PYTHONPATH=src .venv/bin/python -m raygent_tui export path/to/transcript.jsonl
 PYTHONPATH=src .venv/bin/python -m raygent_tui control --base-dir path/to/.raygent/transcripts
 ```
 
@@ -243,4 +255,6 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
    navigation with session badges, chat mini timelines, inspector-backed
    runtime/tool/permission/artifact details, live status, abort, and permission
    queue visibility.
-7. Add exports and replay tools for long-term work review.
+7. Add exports and replay tools for long-term work review. Safe session and
+   artifact JSON summary export is available for replay transcripts; richer
+   search and runtime-backed artifact stores remain future work.
