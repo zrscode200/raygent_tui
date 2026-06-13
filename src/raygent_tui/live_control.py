@@ -45,7 +45,7 @@ class LiveSDKController:
 
     Raygent remains the runtime owner. This controller only manages the TUI-side
     prompt lifecycle, read-model snapshots, permission bridge hooks, and narrow
-    abort/close delegation points needed by Textual views.
+    abort/close delegation points needed by the renewed product surface.
     """
 
     def __init__(

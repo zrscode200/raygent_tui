@@ -9,8 +9,14 @@ turns them into operator views.
 
 ## Current Wave Status
 
-The replay/discovery foundation wave, first live observation spike, and
-operator decision flow V0 are complete:
+This branch is `epic/renewed`. RTUIR-001 removed the old interactive Textual
+product layer so the renewed product surface can be rebuilt from a clean
+contract. The removed cockpit and screen-level tests remain recoverable from
+earlier branch history, but they are not a compatibility target here.
+
+The replay/discovery foundation wave, first live observation spike, operator
+decision flow V0, SDK attach seam, provider metadata, and safe artifact export
+work remain available as adapter/read-model foundation:
 
 - `ReplayAdapter` maps Raygent-shaped transcript JSONL into operator read
   models.
@@ -31,16 +37,13 @@ operator decision flow V0 are complete:
 - `RaygentRuntimeProfile` records TUI-side operator metadata for provider
   profile, model, tools, context, permissions, persistence, memory/coordinator
   presence, and observability without owning those runtime services.
-- `raygent-tui control` now exposes a permission/autonomy center over those
-  seams: pending and recent permission asks become selectable inspector queue
-  rows, Raygent-shaped suggestions become safe modal choices, live attention
-  state is summarized in the cockpit pulse, and goal lifecycle facts render in
-  a status-only Goals inspector.
+- `raygent-tui export` emits safe replay session and artifact summaries from
+  transcript JSONL without reading raw artifact content or artifact URIs.
 
 This foundation does not attach to a daemon, mutate Raygent state, execute real
-tools, or bypass permission policy. Rich has been adopted for enhanced CLI
-rendering and Textual for the interactive TUI surface, including workspace
-home, session review, live SDK screens, and the control cockpit.
+tools, or bypass permission policy. Rich remains the enhanced CLI renderer.
+The old Textual product screens were removed in RTUIR-001A; the renewed
+interactive surface will be rebuilt in later RTUIR waves.
 
 ## First Adapter Mode: Replay
 
@@ -229,33 +232,26 @@ model provider, `tools="none"`, and `context="none"`; they prove the real SDK
 factory/session contract without network calls, credentials, daemon transport,
 or real tool execution.
 
-## Live SDK Console V0
+## Preserved Live SDK Attach Modules
 
-`raygent-tui live-sdk` is the first real local SDK control surface. It opens a
-Textual screen, creates a Raygent SDK session through
-`create_raygent_sdk_session(...)`, runs an initial prompt, streams SDK messages
-into the operator timeline as they arrive, accepts follow-up prompts after each
-turn finishes, and delegates abort/close to the Raygent session.
+The old `raygent-tui live-sdk` Textual screen was removed on `epic/renewed`.
+During RTUIR-001A the public command reports that the renewed product layer is
+under construction and does not create a provider, Raygent session, or UI
+screen.
 
-The V0 command requires explicit operator inputs:
-
-```sh
-raygent-tui live-sdk \
-  --provider my_provider:build_provider \
-  --model demo-model \
-  --prompt "Inspect this project" \
-  --cwd .
-```
+The live SDK adapter modules remain for the renewed product layer to reconnect
+later. `LiveSDKLaunchConfig`, `load_provider(...)`,
+`runtime_profile_from_launch(...)`, `create_live_sdk_session(...)`,
+`LivePermissionController`, and `LiveSDKController` preserve the useful attach
+boundary without keeping the old screen.
 
 The provider import must resolve to a Raygent `ModelProvider` instance or a
 zero-argument factory/class returning one. Provider profiles can supply a
 default optional factory path; `--provider` remains the explicit override for
-operator-owned providers. Raygent TUI does not install provider SDK packages,
-discover endpoints, own account policy, bypass permission policy, or execute
-tools itself. Built-in optional factories lazily create SDK clients only when
-selected and only from explicit environment credentials. The working directory
-is required so project-context runs do not silently attach to whatever process
-cwd happened to launch the TUI.
+operator-owned providers in adapter code. Raygent TUI does not install provider
+SDK packages, discover endpoints, own account policy, bypass permission policy,
+or execute tools itself. Built-in optional factories lazily create SDK clients
+only when selected and only from explicit environment credentials.
 
 Provider profiles are TUI-side operator wiring metadata:
 
@@ -274,41 +270,16 @@ URL `https://api.deepseek.com/anthropic` through the `anthropic` SDK package;
 OpenAI uses the `openai` SDK package; Anthropic uses the `anthropic` SDK
 package. Those SDK packages are intentionally outside the core install.
 
-Example profile-default launch:
-
-```sh
-raygent-tui live-sdk \
-  --provider-profile deepseek \
-  --prompt "Inspect this project" \
-  --cwd .
-```
-
-Example explicit override:
-
-```sh
-raygent-tui live-sdk \
-  --provider my_deepseek:build_provider \
-  --provider-profile deepseek \
-  --prompt "Inspect this project" \
-  --cwd .
-```
-
 The supported provider object is structural: it must expose `complete(...)`,
 `stream(...)`, `count_tokens(...)`, `resolve_model(...)`, `model_info(...)`,
 and `classify_error(...)` with Raygent-compatible behavior. The import target
 may be an already-created provider, a provider class, or a zero-argument
-factory. `examples/live_sdk_fake_provider.py` is a no-network example operators
-can copy for local smoke usage:
+factory. `examples/live_sdk_fake_provider.py` is a no-network example used by
+optional SDK smoke tests:
 
 ```sh
 uv sync --group sdk-smoke --python .venv/bin/python
-.venv/bin/python -m raygent_tui live-sdk \
-  --provider examples.live_sdk_fake_provider:build_provider \
-  --model demo-model \
-  --prompt "Say hello" \
-  --cwd . \
-  --tools none \
-  --context none
+.venv/bin/python -B -m unittest tests.test_sdk_integration
 ```
 
 `raygent_harness` is still optional for replay/demo workflows and required only
@@ -316,7 +287,7 @@ when creating a real SDK session or running the optional SDK smoke tests. The
 TUI does not vendor Raygent, make provider SDKs core dependencies, or own credential
 configuration.
 
-V0 keeps the runtime boundary conservative:
+The preserved attach modules keep the runtime boundary conservative:
 
 - `--tools none` is the default and installs no SDK-owned tools.
 - `--tools file` and `--tools project` forward Raygent SDK-owned tool profiles
@@ -324,109 +295,50 @@ V0 keeps the runtime boundary conservative:
 - `--enable-bash` is accepted only with `--tools project`; Bash remains off by
   default.
 - `--context` can select `none`, `environment`, or `project`.
-- non-`none` tool profiles install `OperatorPermissionDecisionFlow` as the SDK
+- non-`none` tool profiles can install `OperatorPermissionDecisionFlow` as the SDK
   `permission_handler`.
-- Raygent permission asks open modal `PermissionDecisionDialog` prompts inside
-  the live SDK screen, and allow/deny decisions are returned to Raygent.
+- Raygent permission asks are represented as structured permission-controller
+  requests for a future product surface; allow/deny decisions are returned to
+  Raygent through the handler seam.
 - `--permission-mode` accepts `default`, `acceptEdits`, `dontAsk`, and `plan`;
   `bypassPermissions` is not exposed by this TUI command.
-- follow-up prompts run in the same attached SDK session and keep previous
-  timeline rows visible.
+- follow-up prompt support remains in the controller layer for the future
+  renewed product surface.
 - abort maps to `SDKAttachedSession.abort()`;
 - an aborted turn closes the attached SDK session clearly because Raygent's
   current abort signal is session-scoped.
-- screen exit closes the SDK session through `SDKAttachedSession.close(...)`;
-- the default inspector shows safe runtime facts only: session id, factory mode,
-  config style, provider profile/import, model, cwd when available, output dir,
-  transcript path, closed state, tool/context profile, permissions,
-  persistence, memory/coordinator presence, observability, task count, and
-  decision count.
+- session close still delegates to `SDKAttachedSession.close(...)`;
+- safe runtime metadata remains available to future product views: session id,
+  factory mode, config style, provider profile/import, model, cwd when
+  available, output dir, transcript path, closed state, tool/context profile,
+  permissions, persistence, memory/coordinator presence, observability, task
+  count, and decision count.
 - the TUI still does not create provider clients, read credentials, bypass
   permission policy, execute tools directly, or expose raw payloads in the
   default inspector.
 
-## Embedded Control Workspace
+## Removed Control Workspace
 
-`raygent-tui control` is the power-user control surface built on the same
-adapter boundary. It starts from transcript discovery, groups sessions by repo,
-sorts recent work first, and renders a chat-first operator cockpit with:
+The old `raygent-tui control` cockpit was removed on `epic/renewed`. The public
+command now reports the renewal state instead of launching the old UI. The next
+RTUIR waves will define a new Hermes-inspired gateway/product contract and then
+rebuild the product surface on that contract.
 
-- a repo-grouped session rail with compact state badges and mouse selection;
-- a live pulse for run state, selected repo/session, provider/model, and
-  permission-wait count;
-- a chat-forward conversation center where `You` and `Raygent` messages stay
-  primary;
-- compact activity timelines under assistant answers for tool calls, permission
-  waits, agent-loop/reasoning summaries, artifacts, and runtime status events;
-- a collapsed-by-default selected-object inspector wedge with sections for
-  Events, Reasoning / Agent Loop, Goals, Permissions, Tools, and Artifacts;
-- a quiet command deck that expands only when opened, while the composer
-  remains prompt-first and still supports slash commands plus metadata-only
-  model profile selection;
-- a settings drawer with a Provider selector backed by the same profile
-  metadata as `/model`, plus safe tools/context/permission mode controls.
+The removed cockpit is not a compatibility target. The renewed surface should
+still keep these lessons:
 
-Unlike the raw `live-sdk` screen, the control workspace can host a live SDK run
-in place. A normal composer prompt starts a `LiveSDKController` when a provider
-profile and repo context are selected. The existing control layout remains
-available while the run is active:
+- chat-first transcript center;
+- live activity lane for tools, permissions, runtime status, artifacts, and
+  visible reasoning summaries;
+- structured approval/permission prompts outside the assistant text;
+- gateway log/protocol-noise isolation;
+- session picker/search/resume as product workflows;
+- Raygent remains owner of providers, tools, permissions, transcripts, memory,
+  compaction, goal runtime, abort/close semantics, and runtime truth.
 
-- follow-up prompts reuse the same attached Raygent SDK session;
-- visible conversation turns preserve user prompt history and assistant output;
-- activity chips and selected-object details are built through the same
-  `ControlObjectSpine` used for replay sessions and live snapshots;
-- live status is shown in the workspace live pulse rather than only in a modal
-  screen;
-- stale live-position state surfaces as a mouse-selectable Jump to live
-  affordance;
-- `/abort` and the Abort command delegate to Raygent's `abort()` through the
-  attached session wrapper;
-- pending permission asks open the permission inspector/status before the
-  allow/deny modal is answered;
-- pending asks and recent decisions render as selectable inspector queue rows
-  with safe tool name, scope, input-summary, and decision/status copy;
-- recent permission decisions remain visible after resolution;
-- Raygent goal events route to a Goals inspector section with status,
-  continuation, terminal state, token usage/budget, blocked counts, latest
-  event, artifact refs, and safe metadata where available.
-
-The control workspace still does not own runtime policy. Provider profiles are
-metadata and factory defaults; provider construction still happens only through
-explicit optional factories or operator imports. The settings Provider selector
-and `/model` command update the same persisted profile metadata and
-model-settings summary; neither path reads credentials, creates SDK clients, or
-changes account policy inside the TUI. Tools, context, permission modes, abort,
-close, transcript/output handles, and yielded SDK events remain Raygent-owned.
-The TUI only renders state, asks the operator for supported permission
-decisions, and returns Raygent-shaped decisions through the installed permission
-handler.
-
-The cockpit live pulse uses one attention model for permission waits, failed
-runs, abort requested/aborted runs, completed runs, running state, ready state,
-and stale-scroll Jump to live state. It is an in-workspace status surface only:
-it does not send OS/global notifications, start background daemons, or create
-external alert channels.
-
-Raygent-provided permission suggestions are exposed conservatively. Allow and
-deny remain baseline choices. Supported suggestions can carry rule updates,
-permission-mode changes, or working-directory updates back as
-Raygent-compatible accept feedback; unsupported suggestions are displayed as
-staged/disabled options instead of being treated as allow. Any suggestion that
-would expose `bypassPermissions` is filtered out before operator rendering.
-
-Goal actions are explicitly staged. `/goal` and selected-goal action status
-copy report that pause/resume/cancel are disabled until the attached TUI
-session exposes a stable Raygent-owned `GoalRuntime` handle. The control
-workspace does not create a shadow goal runtime, parse product goal commands,
-or decide continuation policy.
-
-The control inspector deliberately avoids raw payload display by default.
-Structured tool input/output and permission debug payload values are summarized
-by shape instead of value. This preserves enough operator context to understand
-what kind of request is pending without exposing file contents, prompt payloads,
-provider payloads, or raw tool input values in the main workspace.
-Artifact details follow the same rule: artifact metadata is summarized, while
-raw artifact content remains outside the default inspector text.
+Safe artifact details remain available in the non-interactive replay/export
+read models. Artifact metadata is summarized, while raw artifact content stays
+outside default output.
 Artifact, diff, test-result, lint-result, and task-output metadata can be
 promoted into the `ControlObjectSpine` as first-class artifact objects when
 Raygent-shaped stream events expose safe scalar fields. The Artifacts inspector
@@ -447,12 +359,12 @@ test runner, linter, diff engine, provider client, or tool execution path.
 
 Known current limits:
 
-- the control workspace is local-process SDK attach, not a daemon/socket client;
+- the preserved SDK attach modules are local-process helpers, not a daemon/socket client;
 - search remains staged until its backing runtime/product surface is wired;
 - goal action commands are status-only until a stable attached `GoalRuntime`
   handle is available;
-- the raw `raygent-tui live-sdk` command remains the fallback for inspecting the
-  lower-level live SDK screen directly.
+- the public interactive commands currently report the renewal state instead of
+  launching a Textual screen or creating a live provider session.
 
 ## Operator Decision Flow V0
 
@@ -482,8 +394,8 @@ or execute tools; Raygent decides what the returned feedback means.
 
 The next product steps are richer runtime-backed artifact/search surfaces,
 session discovery when Raygent exposes a stable index, and eventually more
-Raygent-owned runtime handles in the operator cockpit once their SDK surfaces
+Raygent-owned runtime handles in the renewed product surface once their SDK surfaces
 stabilize. Goal runner controls remain parked until a stable attached
 `GoalRuntime` handle or equivalent SDK/factory seam exists. Daemon or socket
-transport should still wait until the local control workspace proves which
+transport should still wait until the renewed local attach surface proves which
 facts and actions must cross a process boundary.

@@ -8,27 +8,23 @@ from pathlib import Path
 
 from .adapters.discovery import discover_transcript_sessions
 from .adapters.replay import ReplayAdapter
-from .adapters.sdk import RaygentSDKUnavailableError
 from .control import (
     ControlSessionRow,
     control_export_artifact_from_session,
     control_export_session_summary,
 )
 from .demo import DemoRuntimeClient
-from .live_sdk import (
-    LivePermissionController,
-    LiveSDKLaunchConfig,
-    ProviderLoadError,
-    create_live_sdk_session,
-)
-from .profiles import (
-    provider_profile_choices,
-    resolve_model_for_profile,
-    resolve_provider_for_profile,
-)
+from .profiles import provider_profile_choices
 from .render import render_session_list, render_session_review, render_snapshot
 from .runtime import RuntimeCommand
-from .tui import run_control, run_decisions, run_live, run_live_sdk, run_tui
+
+
+_RENEWED_PRODUCT_MESSAGE = (
+    "The renewed Raygent TUI product layer is under construction on "
+    "epic/renewed. The old interactive Textual UI has been removed; use "
+    "status, events, review, sessions, and export while RTUIR-001 rebuilds "
+    "the product surface."
+)
 
 
 def _use_rich() -> bool:
@@ -57,8 +53,16 @@ def build_parser() -> argparse.ArgumentParser:
     status = subparsers.add_parser("status", help="render the current operator snapshot")
     status.add_argument("--width", type=int, default=100)
 
-    tui = subparsers.add_parser("tui", help="open the terminal operator console")
-    tui.add_argument("base_dir", help="Raygent transcript base directory")
+    tui = subparsers.add_parser(
+        "tui",
+        help="report renewed interactive product layer status",
+    )
+    tui.add_argument(
+        "base_dir",
+        nargs="?",
+        default=".raygent/transcripts",
+        help="legacy Raygent transcript base directory; ignored during renewal",
+    )
 
     events = subparsers.add_parser("events", help="print recent runtime events")
     events.add_argument("--after-id")
@@ -106,25 +110,28 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("name")
     command.add_argument("--target-id")
 
-    live = subparsers.add_parser("live", help="open a live mission-control demo")
+    live = subparsers.add_parser(
+        "live",
+        help="report renewed live product layer status",
+    )
 
     control = subparsers.add_parser(
         "control",
-        help="open the experimental Raygent control console",
+        help="report renewed control-console status",
     )
     control.add_argument(
         "--base-dir",
         default=".raygent/transcripts",
-        help="Raygent transcript base directory for session discovery",
+        help="legacy Raygent transcript base directory; ignored during renewal",
     )
     control.add_argument(
         "--state-path",
-        help="local JSON path for control-console UI state",
+        help="legacy local JSON path for control-console UI state; ignored during renewal",
     )
 
     live_sdk = subparsers.add_parser(
         "live-sdk",
-        help="open a real Raygent SDK live console",
+        help="report renewed live SDK product layer status",
     )
     live_sdk.add_argument(
         "--provider",
@@ -143,8 +150,8 @@ def build_parser() -> argparse.ArgumentParser:
             "credentials, and network policy"
         ),
     )
-    live_sdk.add_argument("--prompt", required=True, help="prompt to run")
-    live_sdk.add_argument("--cwd", required=True, help="Raygent session cwd")
+    live_sdk.add_argument("--prompt", help="legacy prompt to run; ignored during renewal")
+    live_sdk.add_argument("--cwd", help="legacy Raygent session cwd; ignored during renewal")
     live_sdk.add_argument("--session-id", help="optional Raygent session id")
     live_sdk.add_argument(
         "--context",
@@ -170,7 +177,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Raygent permission mode for live SDK tools; bypassPermissions is not exposed",
     )
 
-    decisions = subparsers.add_parser("decisions", help="open an operator decision demo")
+    decisions = subparsers.add_parser(
+        "decisions",
+        help="report renewed operator-decision product layer status",
+    )
 
     return parser
 
@@ -257,72 +267,19 @@ def main(argv: list[str] | None = None) -> int:
         return _emit_json_payload(payload, output_path=args.output)
 
     if command == "tui":
-        return run_tui(args.base_dir)
+        return _renewed_product_unavailable("tui")
 
     if command == "live":
-        return run_live()
+        return _renewed_product_unavailable("live")
 
     if command == "control":
-        if not _terminal_available():
-            print("The TUI requires a terminal.", file=sys.stderr)
-            return 2
-        return run_control(args.base_dir, state_path=args.state_path)
+        return _renewed_product_unavailable("control")
 
     if command == "live-sdk":
-        if not _terminal_available():
-            print("The TUI requires a terminal.", file=sys.stderr)
-            return 2
-        if args.enable_bash and args.tools != "project":
-            print("--enable-bash requires --tools project", file=sys.stderr)
-            return 2
-        try:
-            model = resolve_model_for_profile(args.provider_profile, args.model)
-            provider = resolve_provider_for_profile(
-                args.provider_profile,
-                args.provider,
-            )
-        except ValueError as exc:
-            print(str(exc), file=sys.stderr)
-            return 2
-        permission_controller = (
-            LivePermissionController() if args.tools != "none" else None
-        )
-        try:
-            attached = create_live_sdk_session(
-                LiveSDKLaunchConfig(
-                    provider=provider,
-                    model=model,
-                    prompt=args.prompt,
-                    cwd=args.cwd,
-                    session_id=args.session_id,
-                    context=args.context,
-                    tools=args.tools,
-                    enable_bash=args.enable_bash,
-                    permission_mode=args.permission_mode,
-                    provider_profile=args.provider_profile,
-                ),
-                permission_responder=(
-                    permission_controller.respond
-                    if permission_controller is not None
-                    else None
-                ),
-            )
-        except ProviderLoadError as exc:
-            print(f"could not load provider: {exc}", file=sys.stderr)
-            return 2
-        except RaygentSDKUnavailableError as exc:
-            print(f"could not create live SDK session: {exc}", file=sys.stderr)
-            return 2
-        return run_live_sdk(
-            attached,
-            args.prompt,
-            label=f"Raygent SDK: {model}",
-            session_id=args.session_id,
-            permission_controller=permission_controller,
-        )
+        return _renewed_product_unavailable("live-sdk")
 
     if command == "decisions":
-        return run_decisions()
+        return _renewed_product_unavailable("decisions")
 
     client = _client(args.runtime_url)
 
@@ -412,3 +369,8 @@ def _emit_json_payload(
         print(f"could not write export: {exc}", file=sys.stderr)
         return 2
     return 0
+
+
+def _renewed_product_unavailable(command: str) -> int:
+    print(f"{command}: {_RENEWED_PRODUCT_MESSAGE}", file=sys.stderr)
+    return 2

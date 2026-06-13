@@ -1,4 +1,4 @@
-"""Optional provider factories for `raygent-tui live-sdk`.
+"""Optional provider factories for Raygent TUI live SDK attach adapters.
 
 Provider modules are intentionally lazy: importing this package must not import
 vendor SDKs, read credentials, or start network clients.

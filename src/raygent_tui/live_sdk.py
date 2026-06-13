@@ -50,7 +50,7 @@ class LivePermissionAsk:
 
 @dataclass
 class LivePermissionController:
-    """Bridge Raygent permission asks into the live Textual screen."""
+    """Bridge Raygent permission asks into the renewed product surface."""
 
     _queue: asyncio.Queue[LivePermissionAsk | None] = field(
         default_factory=asyncio.Queue,

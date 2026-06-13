@@ -6,9 +6,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
 
-from raygent_tui.adapters.sdk import RaygentSDKUnavailableError
 from raygent_tui.cli import main
 
 
@@ -31,14 +29,42 @@ class CliTests(unittest.TestCase):
         self.assertEqual(first["id"], "evt-001")
         self.assertEqual(first["kind"], "session.resumed")
 
-    def test_live_sdk_reports_invalid_provider(self) -> None:
+    def test_renewed_interactive_commands_are_disabled(self) -> None:
+        cases = (
+            ["tui"],
+            ["tui", ".raygent/transcripts"],
+            ["live"],
+            ["control"],
+            ["decisions"],
+            ["live-sdk"],
+            [
+                "live-sdk",
+                "--provider",
+                "provider_module:build_provider",
+                "--model",
+                "demo-model",
+                "--prompt",
+                "hello",
+                "--cwd",
+                "/work",
+            ],
+        )
+        for argv in cases:
+            with self.subTest(command=argv[0]):
+                stream = io.StringIO()
+                error_stream = io.StringIO()
+                with redirect_stdout(stream), redirect_stderr(error_stream):
+                    code = main(argv)
+
+                self.assertEqual(code, 2)
+                self.assertEqual(stream.getvalue(), "")
+                self.assertIn("renewed Raygent TUI product layer", error_stream.getvalue())
+                self.assertIn("old interactive Textual UI has been removed", error_stream.getvalue())
+
+    def test_live_sdk_renewed_state_does_not_load_provider_or_session(self) -> None:
         stream = io.StringIO()
         error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-        ):
+        with redirect_stdout(stream), redirect_stderr(error_stream):
             code = main(
                 [
                     "live-sdk",
@@ -49,397 +75,14 @@ class CliTests(unittest.TestCase):
                     "--prompt",
                     "hello",
                     "--cwd",
-                    ".",
-                ]
-            )
-
-        self.assertEqual(code, 2)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertIn("could not load provider", error_stream.getvalue())
-
-    def test_live_sdk_requires_terminal_before_creating_session(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli.create_live_sdk_session") as create_session,
-        ):
-            code = main(
-                [
-                    "live-sdk",
-                    "--provider",
-                    "provider_module:build_provider",
-                    "--model",
-                    "demo-model",
-                    "--prompt",
-                    "hello",
-                    "--cwd",
-                    ".",
-                ]
-            )
-
-        self.assertEqual(code, 2)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertIn("The TUI requires a terminal.", error_stream.getvalue())
-        create_session.assert_not_called()
-
-    def test_control_requires_terminal_before_opening_tui(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli.run_control") as run_control,
-        ):
-            code = main(["control"])
-
-        self.assertEqual(code, 2)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertIn("The TUI requires a terminal.", error_stream.getvalue())
-        run_control.assert_not_called()
-
-    def test_control_routes_to_control_tui(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch("raygent_tui.cli.run_control", return_value=0) as run_control,
-        ):
-            code = main(["control"])
-
-        self.assertEqual(code, 0)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertEqual(error_stream.getvalue(), "")
-        run_control.assert_called_once_with(
-            ".raygent/transcripts",
-            state_path=None,
-        )
-
-    def test_control_accepts_session_base_and_state_path(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch("raygent_tui.cli.run_control", return_value=0) as run_control,
-        ):
-            code = main(
-                [
-                    "control",
-                    "--base-dir",
-                    "/work/.raygent/transcripts",
-                    "--state-path",
-                    "/tmp/raygent-state.json",
-                ]
-            )
-
-        self.assertEqual(code, 0)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertEqual(error_stream.getvalue(), "")
-        run_control.assert_called_once_with(
-            "/work/.raygent/transcripts",
-            state_path="/tmp/raygent-state.json",
-        )
-
-    def test_live_sdk_reports_sdk_unavailable(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch(
-                "raygent_tui.cli.create_live_sdk_session",
-                side_effect=RaygentSDKUnavailableError("raygent_harness missing"),
-            ),
-        ):
-            code = main(
-                [
-                    "live-sdk",
-                    "--provider",
-                    "provider_module:build_provider",
-                    "--model",
-                    "demo-model",
-                    "--prompt",
-                    "hello",
-                    "--cwd",
                     "/work",
                 ]
             )
 
         self.assertEqual(code, 2)
         self.assertEqual(stream.getvalue(), "")
-        self.assertIn("could not create live SDK session", error_stream.getvalue())
-        self.assertIn("raygent_harness missing", error_stream.getvalue())
-
-    def test_live_sdk_hands_created_session_to_tui(self) -> None:
-        attached = object()
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch(
-                "raygent_tui.cli.create_live_sdk_session",
-                return_value=attached,
-            ) as create_session,
-            patch("raygent_tui.cli.run_live_sdk", return_value=0) as run_live_sdk,
-        ):
-            code = main(
-                [
-                    "live-sdk",
-                    "--provider",
-                    "provider_module:build_provider",
-                    "--model",
-                    "demo-model",
-                    "--prompt",
-                    "hello",
-                    "--cwd",
-                    "/work",
-                    "--session-id",
-                    "session-1",
-                    "--context",
-                    "project",
-                ]
-            )
-
-        self.assertEqual(code, 0)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertEqual(error_stream.getvalue(), "")
-        create_session.assert_called_once()
-        config = create_session.call_args.args[0]
-        self.assertEqual(config.provider, "provider_module:build_provider")
-        self.assertEqual(config.model, "demo-model")
-        self.assertEqual(config.prompt, "hello")
-        self.assertEqual(config.cwd, "/work")
-        self.assertEqual(config.session_id, "session-1")
-        self.assertEqual(config.context, "project")
-        self.assertEqual(config.tools, "none")
-        self.assertFalse(config.enable_bash)
-        self.assertEqual(config.permission_mode, "default")
-        self.assertEqual(config.provider_profile, "custom")
-        run_live_sdk.assert_called_once_with(
-            attached,
-            "hello",
-            label="Raygent SDK: demo-model",
-            session_id="session-1",
-            permission_controller=None,
-        )
-
-    def test_live_sdk_hands_tool_profile_to_tui_with_permission_controller(self) -> None:
-        attached = object()
-        with (
-            redirect_stdout(io.StringIO()),
-            redirect_stderr(io.StringIO()),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch(
-                "raygent_tui.cli.create_live_sdk_session",
-                return_value=attached,
-            ) as create_session,
-            patch("raygent_tui.cli.run_live_sdk", return_value=0) as run_live_sdk,
-        ):
-            code = main(
-                [
-                    "live-sdk",
-                    "--provider",
-                    "provider_module:build_provider",
-                    "--model",
-                    "demo-model",
-                    "--prompt",
-                    "hello",
-                    "--cwd",
-                    "/work",
-                    "--tools",
-                    "project",
-                    "--enable-bash",
-                    "--permission-mode",
-                    "acceptEdits",
-                ]
-            )
-
-        self.assertEqual(code, 0)
-        config = create_session.call_args.args[0]
-        self.assertEqual(config.tools, "project")
-        self.assertTrue(config.enable_bash)
-        self.assertEqual(config.permission_mode, "acceptEdits")
-        permission_responder = create_session.call_args.kwargs["permission_responder"]
-        self.assertTrue(callable(permission_responder))
-        permission_controller = run_live_sdk.call_args.kwargs["permission_controller"]
-        self.assertIsNotNone(permission_controller)
-
-    def test_live_sdk_rejects_bash_without_project_tools(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch("raygent_tui.cli.create_live_sdk_session") as create_session,
-        ):
-            code = main(
-                [
-                    "live-sdk",
-                    "--provider",
-                    "provider_module:build_provider",
-                    "--model",
-                    "demo-model",
-                    "--prompt",
-                    "hello",
-                    "--cwd",
-                    "/work",
-                    "--tools",
-                    "file",
-                    "--enable-bash",
-                ]
-            )
-
-        self.assertEqual(code, 2)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertIn("--enable-bash requires --tools project", error_stream.getvalue())
-        create_session.assert_not_called()
-
-    def test_live_sdk_requires_model_for_custom_provider_profile(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch("raygent_tui.cli.create_live_sdk_session") as create_session,
-        ):
-            code = main(
-                [
-                    "live-sdk",
-                    "--provider",
-                    "provider_module:build_provider",
-                    "--prompt",
-                    "hello",
-                    "--cwd",
-                    "/work",
-                ]
-            )
-
-        self.assertEqual(code, 2)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertIn("--model is required", error_stream.getvalue())
-        create_session.assert_not_called()
-
-    def test_live_sdk_requires_provider_for_custom_provider_profile(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch("raygent_tui.cli.create_live_sdk_session") as create_session,
-        ):
-            code = main(
-                [
-                    "live-sdk",
-                    "--model",
-                    "demo-model",
-                    "--prompt",
-                    "hello",
-                    "--cwd",
-                    "/work",
-                ]
-            )
-
-        self.assertEqual(code, 2)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertIn("--provider is required", error_stream.getvalue())
-        create_session.assert_not_called()
-
-    def test_live_sdk_deepseek_profile_supplies_default_model(self) -> None:
-        attached = object()
-        with (
-            redirect_stdout(io.StringIO()),
-            redirect_stderr(io.StringIO()),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch(
-                "raygent_tui.cli.create_live_sdk_session",
-                return_value=attached,
-            ) as create_session,
-            patch("raygent_tui.cli.run_live_sdk", return_value=0) as run_live_sdk,
-        ):
-            code = main(
-                [
-                    "live-sdk",
-                    "--provider",
-                    "deepseek_provider:build_provider",
-                    "--provider-profile",
-                    "deepseek",
-                    "--prompt",
-                    "hello",
-                    "--cwd",
-                    "/work",
-                ]
-            )
-
-        self.assertEqual(code, 0)
-        config = create_session.call_args.args[0]
-        self.assertEqual(config.provider_profile, "deepseek")
-        self.assertEqual(config.model, "deepseek-v4-flash")
-        run_live_sdk.assert_called_once()
-        self.assertEqual(
-            run_live_sdk.call_args.kwargs["label"],
-            "Raygent SDK: deepseek-v4-flash",
-        )
-
-    def test_live_sdk_provider_profiles_supply_default_provider(self) -> None:
-        cases = (
-            (
-                "deepseek",
-                "raygent_tui.providers.deepseek:build_provider",
-                "deepseek-v4-flash",
-            ),
-            (
-                "openai",
-                "raygent_tui.providers.openai:build_provider",
-                "gpt-5.5",
-            ),
-            (
-                "anthropic",
-                "raygent_tui.providers.anthropic:build_provider",
-                "claude-sonnet-4-6",
-            ),
-        )
-        for profile, provider, model in cases:
-            with self.subTest(profile=profile):
-                attached = object()
-                with (
-                    redirect_stdout(io.StringIO()),
-                    redirect_stderr(io.StringIO()),
-                    patch("raygent_tui.cli._terminal_available", return_value=True),
-                    patch(
-                        "raygent_tui.cli.create_live_sdk_session",
-                        return_value=attached,
-                    ) as create_session,
-                    patch("raygent_tui.cli.run_live_sdk", return_value=0) as run_live_sdk,
-                ):
-                    code = main(
-                        [
-                            "live-sdk",
-                            "--provider-profile",
-                            profile,
-                            "--prompt",
-                            "hello",
-                            "--cwd",
-                            "/work",
-                        ]
-                    )
-
-                self.assertEqual(code, 0)
-                config = create_session.call_args.args[0]
-                self.assertEqual(config.provider, provider)
-                self.assertEqual(config.provider_profile, profile)
-                self.assertEqual(config.model, model)
-                run_live_sdk.assert_called_once()
+        self.assertIn("old interactive Textual UI has been removed", error_stream.getvalue())
+        self.assertNotIn("could not load provider", error_stream.getvalue())
 
     def test_live_sdk_does_not_expose_bypass_permissions_mode(self) -> None:
         stream = io.StringIO()
