@@ -35,6 +35,9 @@ The repo keeps the useful Raygent-facing foundation:
 - a renewed product contract under `raygent_tui.product` with typed
   gateway/product events, operator commands, diagnostic log isolation, and
   deterministic fake gateway fixtures for the next UI wave;
+- a product live-gateway adapter that maps preserved live SDK controller
+  snapshots, prompt-submit commands, abort commands, permission decisions, and
+  approval decisions into the product contract using fakes in tests;
 - runtime API and design notes for the renewed Raygent adapter/product boundary.
 
 When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
@@ -53,6 +56,11 @@ live activity lane, status rule, diagnostics inspector, and bottom composer
 placeholder. It does not attach to Raygent or create provider/session clients
 yet. The legacy transcript path argument is accepted for command compatibility
 but ignored by the fake-gateway shell.
+
+The RTUIR-001D live-gateway adapter is available for the next reconnect wave:
+it translates preserved live controller snapshots and product commands into
+product events, while leaving actual Raygent runtime execution, provider
+clients, credentials, tool execution, and permission policy outside the TUI.
 
 The remaining old interactive commands still return an explicit renewal-state
 message instead of launching the removed Textual UI or creating a

@@ -45,6 +45,10 @@ work remain available as adapter/read-model foundation:
   diagnostic gateway logs; typed commands for prompt submit, abort, decisions,
   resume, selection, summary export, and model/profile metadata; and
   deterministic fake gateway fixtures for the next UI wave.
+- `ProductLiveGateway` maps preserved live SDK controller snapshots and
+  prompt/abort product commands into product events. Its tests use fakes only
+  and keep provider clients, credentials, network calls, tool execution, and
+  permission policy outside the TUI.
 
 This foundation does not attach to a daemon, mutate Raygent state, execute real
 tools, or bypass permission policy. Rich remains the enhanced CLI renderer.
@@ -91,6 +95,24 @@ call Raygent, create provider clients, read credentials, execute tools, mutate
 permission policy, persist transcripts, or add daemon/socket transport. The
 legacy transcript-path argument is accepted for CLI compatibility but ignored
 until replay/session surfaces are reconnected.
+
+## Product Live Gateway
+
+`ProductLiveGateway` is the RTUIR-001D adapter seam between preserved live SDK
+controller objects and the renewed product contract. It can:
+
+- convert live controller snapshots into gateway ready, session info, status,
+  transcript, permission/approval, tool, and diagnostic product events;
+- translate product prompt-submit commands by delegating to a controller
+  `run_turn(...)` or `begin_turn(...)` seam;
+- translate product abort commands by delegating to `request_abort(...)` or
+  `abort_attached(...)`;
+- keep provider/model/profile values as metadata-only session/status facts;
+- keep runtime and inspector diagnostics out of transcript events.
+
+The adapter does not create providers, read credentials, execute tools, mutate
+permission rules, persist transcripts, call Raygent directly, or introduce
+daemon/socket transport.
 
 ## First Adapter Mode: Replay
 

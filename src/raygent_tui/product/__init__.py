@@ -43,6 +43,12 @@ from raygent_tui.product.events import (
     transcript_events,
 )
 from raygent_tui.product.fake_gateway import FakeProductGateway, default_fake_events
+from raygent_tui.product.live_gateway import (
+    LiveGatewayCapabilities,
+    LiveGatewayCommandResult,
+    ProductLiveGateway,
+    live_snapshot_to_events,
+)
 from raygent_tui.product.shell_state import (
     ActivityRow,
     DiagnosticRow,
@@ -69,6 +75,8 @@ __all__ = [
     "FakeProductGateway",
     "GatewayLogEvent",
     "GatewayReadyEvent",
+    "LiveGatewayCapabilities",
+    "LiveGatewayCommandResult",
     "Metadata",
     "MetadataValue",
     "ObjectKind",
@@ -77,6 +85,7 @@ __all__ = [
     "PermissionResultEvent",
     "ProductCommand",
     "ProductEvent",
+    "ProductLiveGateway",
     "ProductShellState",
     "ResumeSessionCommand",
     "SelectObjectCommand",
@@ -96,5 +105,6 @@ __all__ = [
     "diagnostic_events",
     "event_to_dict",
     "is_transcript_event",
+    "live_snapshot_to_events",
     "transcript_events",
 ]
