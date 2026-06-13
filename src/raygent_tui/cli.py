@@ -55,13 +55,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     tui = subparsers.add_parser(
         "tui",
-        help="report renewed interactive product layer status",
+        help="open the renewed fake-gateway product shell",
     )
     tui.add_argument(
         "base_dir",
         nargs="?",
         default=".raygent/transcripts",
-        help="legacy Raygent transcript base directory; ignored during renewal",
+        help="legacy Raygent transcript base directory; ignored by the fake-gateway shell",
     )
 
     events = subparsers.add_parser("events", help="print recent runtime events")
@@ -267,7 +267,12 @@ def main(argv: list[str] | None = None) -> int:
         return _emit_json_payload(payload, output_path=args.output)
 
     if command == "tui":
-        return _renewed_product_unavailable("tui")
+        if not _terminal_available():
+            print("The TUI requires a terminal.", file=sys.stderr)
+            return 2
+        from .tui import run_tui
+
+        return run_tui(args.base_dir)
 
     if command == "live":
         return _renewed_product_unavailable("live")

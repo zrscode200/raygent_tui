@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from raygent_tui.cli import main
 
@@ -31,8 +32,6 @@ class CliTests(unittest.TestCase):
 
     def test_renewed_interactive_commands_are_disabled(self) -> None:
         cases = (
-            ["tui"],
-            ["tui", ".raygent/transcripts"],
             ["live"],
             ["control"],
             ["decisions"],
@@ -60,6 +59,32 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(stream.getvalue(), "")
                 self.assertIn("renewed Raygent TUI product layer", error_stream.getvalue())
                 self.assertIn("old interactive Textual UI has been removed", error_stream.getvalue())
+
+    def test_tui_requires_terminal_before_launching(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with redirect_stdout(stream), redirect_stderr(error_stream):
+            code = main(["tui"])
+
+        self.assertEqual(code, 2)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertIn("The TUI requires a terminal.", error_stream.getvalue())
+
+    def test_tui_routes_to_renewed_shell_when_terminal_is_available(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch("raygent_tui.tui.run_tui", return_value=0) as run_tui,
+        ):
+            code = main(["tui", "/tmp/transcripts"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertEqual(error_stream.getvalue(), "")
+        run_tui.assert_called_once_with("/tmp/transcripts")
 
     def test_live_sdk_renewed_state_does_not_load_provider_or_session(self) -> None:
         stream = io.StringIO()

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sys
 
+from raygent_tui.product.shell import run_renewed_product_shell
+
 
 _RENEWED_PRODUCT_MESSAGE = (
     "The renewed Raygent TUI product layer is under construction on "
@@ -12,7 +14,7 @@ _RENEWED_PRODUCT_MESSAGE = (
 
 
 def run_tui(base_dir: str) -> int:
-    return _renewed_product_unavailable("tui")
+    return run_renewed_product_shell()
 
 
 def run_live() -> int:

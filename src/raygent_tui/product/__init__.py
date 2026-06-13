@@ -43,9 +43,17 @@ from raygent_tui.product.events import (
     transcript_events,
 )
 from raygent_tui.product.fake_gateway import FakeProductGateway, default_fake_events
+from raygent_tui.product.shell_state import (
+    ActivityRow,
+    DiagnosticRow,
+    ProductShellState,
+    TranscriptRow,
+    build_shell_state,
+)
 
 __all__ = [
     "AbortTurnCommand",
+    "ActivityRow",
     "ApprovalDecisionCommand",
     "ApprovalRequestEvent",
     "ApprovalResultEvent",
@@ -53,6 +61,7 @@ __all__ = [
     "AssistantDeltaEvent",
     "AssistantResultEvent",
     "DecisionChoice",
+    "DiagnosticRow",
     "ErrorEvent",
     "EventChannel",
     "EventSeverity",
@@ -68,6 +77,7 @@ __all__ = [
     "PermissionResultEvent",
     "ProductCommand",
     "ProductEvent",
+    "ProductShellState",
     "ResumeSessionCommand",
     "SelectObjectCommand",
     "SessionInfoEvent",
@@ -78,7 +88,9 @@ __all__ = [
     "ToolStartedEvent",
     "ToolStatus",
     "ToolUpdatedEvent",
+    "TranscriptRow",
     "UserMessageEvent",
+    "build_shell_state",
     "command_to_dict",
     "default_fake_events",
     "diagnostic_events",

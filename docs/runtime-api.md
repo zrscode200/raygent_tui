@@ -48,8 +48,9 @@ work remain available as adapter/read-model foundation:
 
 This foundation does not attach to a daemon, mutate Raygent state, execute real
 tools, or bypass permission policy. Rich remains the enhanced CLI renderer.
-The old Textual product screens were removed in RTUIR-001A; the renewed
-interactive surface will be rebuilt in later RTUIR waves.
+The old Textual product screens were removed in RTUIR-001A. RTUIR-001C added
+the first renewed fake-gateway shell for `raygent-tui tui`; live Raygent attach
+and the other old interactive commands remain staged for later RTUIR waves.
 
 ## Renewed Product Contract
 
@@ -71,6 +72,25 @@ and any Textual screen:
 This contract does not import Raygent, Textual, provider SDKs, read credentials,
 run network calls, execute tools, mutate permission policy, persist
 transcripts, or add daemon/socket transport.
+
+## Renewed Fake-Gateway Shell
+
+`raygent-tui tui` now opens the first renewed product shell when a terminal is
+available. It renders deterministic fake product events through:
+
+- a chat-forward transcript center for user and assistant rows;
+- a compact live activity lane for status, tools, permission results, and
+  artifacts;
+- a status rule with session, repo, provider/model, status, and diagnostic
+  count;
+- a diagnostics inspector that keeps gateway logs out of the transcript;
+- a bottom composer placeholder for the future live submit flow.
+
+This shell is a product-surface scaffold, not live runtime control. It does not
+call Raygent, create provider clients, read credentials, execute tools, mutate
+permission policy, persist transcripts, or add daemon/socket transport. The
+legacy transcript-path argument is accepted for CLI compatibility but ignored
+until replay/session surfaces are reconnected.
 
 ## First Adapter Mode: Replay
 

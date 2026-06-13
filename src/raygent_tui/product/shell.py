@@ -1,0 +1,120 @@
+from __future__ import annotations
+
+from textual.app import App, ComposeResult
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+from textual.widgets import Footer, Header, Input, Static
+
+from raygent_tui.product.fake_gateway import default_fake_events
+from raygent_tui.product.shell_state import ProductShellState, build_shell_state
+
+
+class RenewedProductApp(App[None]):
+    CSS = """
+    Screen {
+        background: #111318;
+        color: #edf2f7;
+    }
+
+    #workspace {
+        height: 1fr;
+    }
+
+    #status-rule {
+        height: 3;
+        padding: 0 1;
+        background: #1d2430;
+        border-bottom: solid #4f7cff;
+    }
+
+    #body {
+        height: 1fr;
+    }
+
+    #transcript {
+        width: 1fr;
+        padding: 1 2;
+    }
+
+    #activity {
+        width: 34;
+        padding: 1;
+        border-left: solid #2d3648;
+        background: #151a22;
+    }
+
+    #inspector {
+        height: 7;
+        padding: 0 2;
+        border-top: solid #2d3648;
+        background: #10151d;
+    }
+
+    #composer {
+        height: 3;
+        margin: 0 1 1 1;
+    }
+
+    .section-title {
+        color: #8fb3ff;
+    }
+
+    .muted {
+        color: #9aa8bb;
+    }
+    """
+
+    BINDINGS = [("q", "quit", "Quit")]
+
+    def __init__(self, state: ProductShellState | None = None) -> None:
+        super().__init__()
+        self.state = state or build_shell_state(default_fake_events())
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with Container(id="workspace"):
+            yield Static(self._status_text(), id="status-rule", markup=False)
+            with Horizontal(id="body"):
+                with VerticalScroll(id="transcript"):
+                    yield Static("Transcript", classes="section-title")
+                    for row in self.state.transcript:
+                        prefix = "You" if row.role == "user" else "Raygent"
+                        suffix = " streaming" if row.streaming else ""
+                        yield Static(
+                            f"{prefix}{suffix} [{row.object_id}]\n{row.text}\n",
+                            markup=False,
+                        )
+                with Vertical(id="activity"):
+                    yield Static("Live Activity", classes="section-title")
+                    for row in self.state.activity:
+                        yield Static(
+                            f"{row.label}\n{row.detail}\n",
+                            classes=row.tone,
+                            markup=False,
+                        )
+            with Vertical(id="inspector"):
+                yield Static(self.state.inspector_title, classes="section-title")
+                for line in self.state.inspector_lines:
+                    yield Static(line, classes="muted", markup=False)
+            yield Input(
+                placeholder="Composer placeholder - live submit reconnects in RTUIR-001D",
+                id="composer",
+            )
+        yield Footer()
+
+    def _status_text(self) -> str:
+        return (
+            f"{self.state.title}\n"
+            f"{self.state.repo} | {self.state.provider_model} | "
+            f"{self.state.status} | diagnostics {self.state.diagnostic_count}"
+        )
+
+
+def run_renewed_product_shell() -> int:
+    RenewedProductApp().run()
+    return 0
+
+
+__all__ = [
+    "RenewedProductApp",
+    "run_renewed_product_shell",
+]

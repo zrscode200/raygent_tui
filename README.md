@@ -41,24 +41,37 @@ When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
 formatting with colors, tables, and panels. Piped or redirected output falls
 back to plain text automatically.
 
-The renewed interactive product layer is under construction. These old
-interactive commands now return an explicit renewal-state message instead of
-launching the removed Textual UI or creating a provider/session:
+The first renewed interactive shell is available through the fake product
+gateway:
 
 ```sh
 .venv/bin/python -m raygent_tui tui path/to/.raygent/transcripts
+```
+
+This shell renders the RTUIR-001B product contract as a chat-forward transcript,
+live activity lane, status rule, diagnostics inspector, and bottom composer
+placeholder. It does not attach to Raygent or create provider/session clients
+yet. The legacy transcript path argument is accepted for command compatibility
+but ignored by the fake-gateway shell.
+
+The remaining old interactive commands still return an explicit renewal-state
+message instead of launching the removed Textual UI or creating a
+provider/session:
+
+```sh
 .venv/bin/python -m raygent_tui control --base-dir path/to/.raygent/transcripts
 .venv/bin/python -m raygent_tui live
 .venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .
 .venv/bin/python -m raygent_tui decisions
 ```
 
-The new product contract is UI-framework independent. It models transcript
-events, live activity, permission/approval prompts, artifacts, status notices,
-errors, and diagnostic gateway logs separately from operator commands such as
-prompt submission, abort, permission decisions, session resume, object
-selection, summary export, and model/profile metadata changes. It does not
-import Raygent, Textual, provider SDKs, or credentials.
+The product contract underneath the shell remains UI-framework independent. It
+models transcript events, live activity, permission/approval prompts,
+artifacts, status notices, errors, and diagnostic gateway logs separately from
+operator commands such as prompt submission, abort, permission decisions,
+session resume, object selection, summary export, and model/profile metadata
+changes. The contract does not import Raygent, Textual, provider SDKs, or
+credentials.
 
 The adapter modules for live Raygent SDK attach remain in the source tree for
 the renewed product layer to reconnect later. Provider imports must resolve to
