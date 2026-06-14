@@ -7,14 +7,18 @@ from unittest.mock import patch
 from raygent_tui.adapters.discovery import DiscoveredSession, SessionDiscovery
 from raygent_tui.domain import SessionSummary
 from raygent_tui.product import (
+    AbortTurnCommand,
+    AssistantResultEvent,
     GatewayLogEvent,
     ProductShellState,
+    StatusNoticeEvent,
+    SubmitPromptCommand,
     UserMessageEvent,
     build_shell_state,
     default_fake_events,
     session_discovery_to_events,
 )
-from raygent_tui.product.shell import RenewedProductApp
+from raygent_tui.product.shell import ProductShellCommandRunner, RenewedProductApp
 from raygent_tui.tui import run_control
 
 
@@ -158,6 +162,78 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.session_id, "session-index")
         self.assertEqual(state.title, "Session Discovery")
         self.assertEqual(state.sessions, ())
+
+
+class FakeCommandGateway:
+    def __init__(self) -> None:
+        self.commands: list[object] = []
+
+    async def handle_command(
+        self,
+        command: object,
+        *,
+        seq_start: int,
+    ) -> tuple[object, ...]:
+        self.commands.append(command)
+        if isinstance(command, SubmitPromptCommand):
+            return (
+                UserMessageEvent(
+                    event_id=f"fake-{seq_start:03d}",
+                    seq=seq_start,
+                    message_id=f"user-{seq_start:03d}",
+                    text=command.prompt,
+                    session_id=command.session_id or "session",
+                ),
+                AssistantResultEvent(
+                    event_id=f"fake-{seq_start + 1:03d}",
+                    seq=seq_start + 1,
+                    message_id=f"assistant-{seq_start + 1:03d}",
+                    text="fake response",
+                    session_id=command.session_id or "session",
+                ),
+            )
+        if isinstance(command, AbortTurnCommand):
+            return (
+                StatusNoticeEvent(
+                    event_id=f"fake-{seq_start:03d}",
+                    seq=seq_start,
+                    title="aborted",
+                    detail=command.reason,
+                ),
+            )
+        return ()
+
+
+class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_submit_prompt_appends_gateway_events_to_state(self) -> None:
+        gateway = FakeCommandGateway()
+        runner = ProductShellCommandRunner(gateway=gateway)
+
+        events = await runner.submit_prompt("hello")
+
+        self.assertIsInstance(gateway.commands[0], SubmitPromptCommand)
+        self.assertEqual(len(events), 2)
+        self.assertEqual(
+            tuple(row.text for row in runner.state.transcript),
+            ("hello", "fake response"),
+        )
+
+    async def test_abort_appends_gateway_status_to_state(self) -> None:
+        gateway = FakeCommandGateway()
+        runner = ProductShellCommandRunner(gateway=gateway, events=default_fake_events())
+
+        events = await runner.abort_turn(reason="stop")
+
+        self.assertIsInstance(gateway.commands[0], AbortTurnCommand)
+        self.assertEqual(events[0].type, "status.notice")
+        self.assertEqual(runner.state.status, "aborted")
+        self.assertIn("stop", runner.state.activity[-1].detail)
+
+    async def test_runner_requires_gateway_command_handler(self) -> None:
+        runner = ProductShellCommandRunner(gateway=object())
+
+        with self.assertRaises(TypeError):
+            await runner.submit_prompt("hello")
 
 
 class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):

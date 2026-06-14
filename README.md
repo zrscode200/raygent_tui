@@ -61,9 +61,11 @@ This shell renders the RTUIR-001B product contract as a session/workspace rail,
 chat-forward transcript, live activity lane, status rule, diagnostics
 inspector, and bottom composer placeholder. RTUIR-002A made this a reusable app
 frame that can accept explicit product events or prebuilt shell state; RTUIR-002B
-feeds safe replay-discovery events into that frame. It does not attach to
-Raygent or create provider/session clients yet. The `tui` transcript path is
-still accepted for command compatibility and ignored by the fake-gateway shell.
+feeds safe replay-discovery events into that frame. RTUIR-002C adds an internal
+command-runner seam for fake-gateway prompt submit and abort event flow. It
+does not attach to Raygent or create provider/session clients yet. The `tui`
+transcript path is still accepted for command compatibility and ignored by the
+fake-gateway shell.
 
 The RTUIR-001D live-gateway adapter is available for the next reconnect wave:
 it translates preserved live controller snapshots and product commands into

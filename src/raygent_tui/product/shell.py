@@ -1,12 +1,82 @@
 from __future__ import annotations
 
+from inspect import isawaitable
+
 from textual.app import App, ComposeResult
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.widgets import Footer, Header, Input, Static
 
+from raygent_tui.product.commands import (
+    AbortTurnCommand,
+    ProductCommand,
+    SubmitPromptCommand,
+)
 from raygent_tui.product.fake_gateway import default_fake_events
 from raygent_tui.product.events import ProductEvent
 from raygent_tui.product.shell_state import ProductShellState, build_shell_state
+
+
+class ProductShellCommandRunner:
+    """Append product-gateway command results into shell state."""
+
+    def __init__(
+        self,
+        *,
+        gateway: object,
+        events: tuple[ProductEvent, ...] = (),
+    ) -> None:
+        self.gateway = gateway
+        self.events = events
+        self.state = build_shell_state(events)
+
+    async def submit_prompt(
+        self,
+        prompt: str,
+        *,
+        cwd: str | None = None,
+    ) -> tuple[ProductEvent, ...]:
+        seq = _next_event_seq(self.events)
+        command = SubmitPromptCommand(
+            command_id=f"prompt-{seq:03d}",
+            prompt=prompt,
+            session_id=self.state.session_id,
+            cwd=cwd,
+        )
+        return await self.handle_command(command, seq_start=seq)
+
+    async def abort_turn(
+        self,
+        *,
+        reason: str = "operator requested abort",
+    ) -> tuple[ProductEvent, ...]:
+        seq = _next_event_seq(self.events)
+        command = AbortTurnCommand(
+            command_id=f"abort-{seq:03d}",
+            session_id=self.state.session_id,
+            reason=reason,
+        )
+        return await self.handle_command(command, seq_start=seq)
+
+    async def handle_command(
+        self,
+        command: ProductCommand,
+        *,
+        seq_start: int | None = None,
+    ) -> tuple[ProductEvent, ...]:
+        handle_command = getattr(self.gateway, "handle_command", None)
+        if not callable(handle_command):
+            raise TypeError("product gateway must expose handle_command(...)")
+
+        result = handle_command(
+            command,
+            seq_start=seq_start or _next_event_seq(self.events),
+        )
+        if isawaitable(result):
+            result = await result
+        returned = tuple(result)
+        self.events = (*self.events, *returned)
+        self.state = build_shell_state(self.events)
+        return returned
 
 
 class RenewedProductApp(App[None]):
@@ -153,7 +223,14 @@ def run_renewed_product_shell(
     return 0
 
 
+def _next_event_seq(events: tuple[ProductEvent, ...]) -> int:
+    if not events:
+        return 1
+    return max(event.seq for event in events) + 1
+
+
 __all__ = [
+    "ProductShellCommandRunner",
     "RenewedProductApp",
     "run_renewed_product_shell",
 ]

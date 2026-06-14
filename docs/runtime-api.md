@@ -107,6 +107,13 @@ persist transcripts, or add daemon/socket transport. `control --base-dir`
 reads Raygent transcript JSONL through the existing replay discovery adapter
 only; it does not read raw artifact content or dereference artifact URIs.
 
+RTUIR-002C adds `ProductShellCommandRunner`, a small product-layer seam for
+testing prompt-submit and abort flow against a gateway object that exposes
+`handle_command(...)`. It appends returned product events and rebuilds shell
+state. This is not a public live attach path: tests use fake gateways, and live
+provider/session creation remains staged until a later reconnect wave can do it
+honestly through Raygent-owned SDK surfaces.
+
 ## Product Live Gateway
 
 `ProductLiveGateway` is the RTUIR-001D adapter seam between preserved live SDK
@@ -425,9 +432,11 @@ command now opens the renewed product shell instead of launching the old UI.
 RTUIR-001 defined the Hermes-inspired gateway/product contract, fake shell,
 live gateway seam, and replay/artifact gateway seam. RTUIR-002A added the
 reusable app frame and command routing. RTUIR-002B feeds replay-discovery
-events from `--base-dir` into a session/workspace rail. Later RTUIR-002 waves
-will reconnect selected replay session opening, live composer submit/abort,
-and selected-object inspector details through those contracts.
+events from `--base-dir` into a session/workspace rail. RTUIR-002C adds an
+internal command-runner seam for fake-gateway prompt submit and abort event
+flow. Later RTUIR-002 waves will reconnect selected replay session opening,
+public live composer submit/abort, and selected-object inspector details
+through those contracts.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
