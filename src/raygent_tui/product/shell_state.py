@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from raygent_tui.product.events import (
@@ -26,6 +26,24 @@ from raygent_tui.product.events import (
 
 TranscriptRole = Literal["user", "assistant"]
 ActivityTone = Literal["info", "waiting", "success", "error"]
+UNSAFE_DETAIL_KEYS = frozenset(
+    {
+        "api_key",
+        "body",
+        "content",
+        "credential",
+        "credentials",
+        "input",
+        "output",
+        "password",
+        "payload",
+        "private_key",
+        "prompt",
+        "secret",
+        "secrets",
+        "token",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -64,6 +82,15 @@ class SessionRow:
 
 
 @dataclass(frozen=True)
+class ObjectDetail:
+    object_id: str
+    kind: str
+    title: str
+    lines: tuple[str, ...]
+    event_id: str
+
+
+@dataclass(frozen=True)
 class ProductShellState:
     session_id: str
     title: str
@@ -74,17 +101,31 @@ class ProductShellState:
     transcript: tuple[TranscriptRow, ...]
     activity: tuple[ActivityRow, ...]
     diagnostics: tuple[DiagnosticRow, ...]
+    object_details: tuple[ObjectDetail, ...]
+    selected_object_id: str | None = None
 
     @property
     def diagnostic_count(self) -> int:
         return len(self.diagnostics)
 
     @property
+    def selected_detail(self) -> ObjectDetail | None:
+        if self.selected_object_id is None:
+            return None
+        return object_detail_for_id(self, self.selected_object_id)
+
+    @property
     def inspector_title(self) -> str:
+        selected = self.selected_detail
+        if selected is not None:
+            return selected.title
         return "Diagnostics" if self.diagnostics else "Selection"
 
     @property
     def inspector_lines(self) -> tuple[str, ...]:
+        selected = self.selected_detail
+        if selected is not None:
+            return selected.lines
         if self.diagnostics:
             return tuple(
                 f"{row.source}: {row.message}"
@@ -93,7 +134,11 @@ class ProductShellState:
         return ("Select an activity or transcript row for details.",)
 
 
-def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
+def build_shell_state(
+    events: tuple[ProductEvent, ...],
+    *,
+    selected_object_id: str | None = None,
+) -> ProductShellState:
     session_id = "renewed"
     title = "Renewed Raygent Session"
     repo = "(no repo)"
@@ -102,6 +147,8 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
     discovery_mode = False
     sessions: list[SessionRow] = []
     session_indexes: dict[str, int] = {}
+    object_details: list[ObjectDetail] = []
+    object_detail_indexes: dict[str, int] = {}
     transcript: list[TranscriptRow] = []
     activity: list[ActivityRow] = []
     diagnostics: list[DiagnosticRow] = []
@@ -120,6 +167,21 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                 repo = event.repo or repo
                 provider_model = _provider_model(event.provider_profile, event.model)
                 status = "gateway ready"
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.session_id,
+                    kind="session",
+                    title=f"Session: {event.session_id}",
+                    lines=_clean_lines(
+                        f"repo: {event.repo or '(no repo)'}",
+                        f"provider: {_provider_model(event.provider_profile, event.model)}",
+                        f"capabilities: {', '.join(event.capabilities) or 'none'}",
+                    ),
+                    event_id=event.event_id,
+                ),
+            )
         elif isinstance(event, SessionInfoEvent):
             row_repo = event.repo or event.cwd or "(no repo)"
             row_provider_model = _provider_model(event.provider_profile, event.model)
@@ -131,6 +193,21 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                     title=event.title,
                     repo=row_repo,
                     provider_model=row_provider_model,
+                    event_id=event.event_id,
+                ),
+            )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.session_id,
+                    kind="session",
+                    title=f"Session: {event.title}",
+                    lines=_clean_lines(
+                        f"id: {event.session_id}",
+                        f"repo: {row_repo}",
+                        f"provider: {row_provider_model}",
+                    ),
                     event_id=event.event_id,
                 ),
             )
@@ -148,6 +225,17 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                     event_id=event.event_id,
                 )
             )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                _message_detail(
+                    object_id=event.message_id,
+                    role="user",
+                    text=event.text,
+                    event_id=event.event_id,
+                    turn_id=event.turn_id,
+                ),
+            )
         elif isinstance(event, AssistantDeltaEvent):
             transcript.append(
                 TranscriptRow(
@@ -157,6 +245,17 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                     event_id=event.event_id,
                     streaming=True,
                 )
+            )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                _message_detail(
+                    object_id=event.message_id,
+                    role="assistant streaming",
+                    text=event.text,
+                    event_id=event.event_id,
+                    turn_id=event.turn_id,
+                ),
             )
         elif isinstance(event, AssistantResultEvent):
             transcript.append(
@@ -169,6 +268,17 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                 )
             )
             status = event.status
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                _message_detail(
+                    object_id=event.message_id,
+                    role=f"assistant {event.status}",
+                    text=event.text,
+                    event_id=event.event_id,
+                    turn_id=event.turn_id,
+                ),
+            )
         elif isinstance(event, ToolStartedEvent):
             activity.append(
                 ActivityRow(
@@ -179,6 +289,21 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                 )
             )
             status = f"{event.name} running"
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.tool_call_id,
+                    kind="tool",
+                    title=f"Tool: {event.name}",
+                    lines=_clean_lines(
+                        f"status: running",
+                        f"input: {event.input_summary or 'not provided'}",
+                        f"turn: {event.turn_id or 'unknown'}",
+                    ),
+                    event_id=event.event_id,
+                ),
+            )
         elif isinstance(event, ToolUpdatedEvent):
             activity.append(
                 ActivityRow(
@@ -188,6 +313,21 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                     event_id=event.event_id,
                     tone=_tool_tone(event.status),
                 )
+            )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.tool_call_id,
+                    kind="tool",
+                    title="Tool Update",
+                    lines=_clean_lines(
+                        f"status: {event.status}",
+                        f"output: {event.output_summary or 'not provided'}",
+                        f"turn: {event.turn_id or 'unknown'}",
+                    ),
+                    event_id=event.event_id,
+                ),
             )
         elif isinstance(event, ToolFinishedEvent):
             detail = event.output_summary or event.status
@@ -202,6 +342,22 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                     tone=_tool_tone(event.status),
                 )
             )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.tool_call_id,
+                    kind="tool",
+                    title=f"Tool: {event.name}",
+                    lines=_clean_lines(
+                        f"status: {event.status}",
+                        f"output: {event.output_summary or 'not provided'}",
+                        _duration_line(event.duration_ms),
+                        f"turn: {event.turn_id or 'unknown'}",
+                    ),
+                    event_id=event.event_id,
+                ),
+            )
         elif isinstance(event, PermissionRequestEvent):
             activity.append(
                 ActivityRow(
@@ -213,6 +369,21 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                 )
             )
             status = "waiting for permission"
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.request_id,
+                    kind="permission",
+                    title=f"Permission: {event.tool_name}",
+                    lines=_clean_lines(
+                        f"reason: {event.reason}",
+                        f"input: {event.input_summary or 'not provided'}",
+                        _choices_line(event.choices),
+                    ),
+                    event_id=event.event_id,
+                ),
+            )
         elif isinstance(event, PermissionResultEvent):
             activity.append(
                 ActivityRow(
@@ -222,6 +393,21 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                     event_id=event.event_id,
                     tone="success" if event.decision == "allow" else "error",
                 )
+            )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.request_id,
+                    kind="permission",
+                    title="Permission Result",
+                    lines=_clean_lines(
+                        f"decision: {event.decision}",
+                        f"reason: {event.reason or 'not provided'}",
+                        f"choice: {event.choice_id or 'not provided'}",
+                    ),
+                    event_id=event.event_id,
+                ),
             )
         elif isinstance(event, ApprovalRequestEvent):
             activity.append(
@@ -234,6 +420,17 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                 )
             )
             status = "waiting for approval"
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.request_id,
+                    kind="approval",
+                    title=f"Approval: {event.title}",
+                    lines=_clean_lines(event.reason, _choices_line(event.choices)),
+                    event_id=event.event_id,
+                ),
+            )
         elif isinstance(event, ApprovalResultEvent):
             activity.append(
                 ActivityRow(
@@ -244,6 +441,21 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                     tone="success" if event.decision == "approve" else "error",
                 )
             )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.request_id,
+                    kind="approval",
+                    title="Approval Result",
+                    lines=_clean_lines(
+                        f"decision: {event.decision}",
+                        f"reason: {event.reason or 'not provided'}",
+                        f"choice: {event.choice_id or 'not provided'}",
+                    ),
+                    event_id=event.event_id,
+                ),
+            )
         elif isinstance(event, ArtifactAvailableEvent):
             activity.append(
                 ActivityRow(
@@ -252,6 +464,23 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                     detail=event.summary or event.status,
                     event_id=event.event_id,
                 )
+            )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.artifact_id,
+                    kind="artifact",
+                    title=f"Artifact: {event.kind}",
+                    lines=_clean_lines(
+                        f"status: {event.status}",
+                        f"summary: {event.summary or 'not provided'}",
+                        f"path: {event.path or 'not provided'}",
+                        f"uri: {event.uri or 'not provided'}",
+                        *_metadata_lines(event.metadata),
+                    ),
+                    event_id=event.event_id,
+                ),
             )
         elif isinstance(event, StatusNoticeEvent):
             status = event.title
@@ -264,6 +493,20 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                     tone="error" if event.severity == "error" else "info",
                 )
             )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.event_id,
+                    kind="status",
+                    title=f"Status: {event.title}",
+                    lines=_clean_lines(
+                        f"severity: {event.severity}",
+                        event.detail,
+                    ),
+                    event_id=event.event_id,
+                ),
+            )
         elif isinstance(event, ErrorEvent):
             status = event.title
             activity.append(
@@ -275,6 +518,21 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                     tone="error",
                 )
             )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.event_id,
+                    kind="error",
+                    title=f"Error: {event.title}",
+                    lines=_clean_lines(
+                        f"code: {event.code}",
+                        f"recoverable: {event.recoverable}",
+                        event.detail,
+                    ),
+                    event_id=event.event_id,
+                ),
+            )
         elif isinstance(event, GatewayLogEvent):
             diagnostics.append(
                 DiagnosticRow(
@@ -283,6 +541,21 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
                     message=event.message,
                     event_id=event.event_id,
                 )
+            )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.event_id,
+                    kind="diagnostic",
+                    title=f"Diagnostic: {event.source}",
+                    lines=_clean_lines(
+                        f"severity: {event.severity}",
+                        event.message,
+                        *_metadata_lines(event.metadata),
+                    ),
+                    event_id=event.event_id,
+                ),
             )
 
     return ProductShellState(
@@ -295,6 +568,29 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
         transcript=tuple(transcript),
         activity=tuple(activity),
         diagnostics=tuple(diagnostics),
+        object_details=tuple(object_details),
+        selected_object_id=selected_object_id,
+    )
+
+
+def select_shell_object(
+    state: ProductShellState,
+    object_id: str | None,
+) -> ProductShellState:
+    if object_id is None:
+        return replace(state, selected_object_id=None)
+    if object_detail_for_id(state, object_id) is None:
+        return replace(state, selected_object_id=None)
+    return replace(state, selected_object_id=object_id)
+
+
+def object_detail_for_id(
+    state: ProductShellState,
+    object_id: str,
+) -> ObjectDetail | None:
+    return next(
+        (detail for detail in state.object_details if detail.object_id == object_id),
+        None,
     )
 
 
@@ -309,6 +605,67 @@ def _upsert_session_row(
         sessions.append(row)
         return
     sessions[existing] = row
+
+
+def _upsert_object_detail(
+    details: list[ObjectDetail],
+    indexes: dict[str, int],
+    detail: ObjectDetail,
+) -> None:
+    existing = indexes.get(detail.object_id)
+    if existing is None:
+        indexes[detail.object_id] = len(details)
+        details.append(detail)
+        return
+    details[existing] = detail
+
+
+def _message_detail(
+    *,
+    object_id: str,
+    role: str,
+    text: str,
+    event_id: str,
+    turn_id: str | None,
+) -> ObjectDetail:
+    return ObjectDetail(
+        object_id=object_id,
+        kind="message",
+        title=f"Message: {role}",
+        lines=_clean_lines(
+            f"turn: {turn_id or 'unknown'}",
+            text,
+        ),
+        event_id=event_id,
+    )
+
+
+def _clean_lines(*lines: str | None) -> tuple[str, ...]:
+    return tuple(line for line in lines if line)
+
+
+def _duration_line(duration_ms: int | None) -> str | None:
+    if duration_ms is None:
+        return None
+    return f"duration: {duration_ms}ms"
+
+
+def _choices_line(choices: tuple[object, ...]) -> str | None:
+    labels = tuple(getattr(choice, "label", "") for choice in choices)
+    labels = tuple(label for label in labels if label)
+    if not labels:
+        return None
+    return f"choices: {', '.join(labels)}"
+
+
+def _metadata_lines(metadata: tuple[tuple[str, object], ...]) -> tuple[str, ...]:
+    lines: list[str] = []
+    for key, value in metadata:
+        if key.lower() in UNSAFE_DETAIL_KEYS:
+            continue
+        if isinstance(value, str | int | float | bool) or value is None:
+            lines.append(f"{key}: {value}")
+    return tuple(lines)
 
 
 def _provider_model(provider_profile: str | None, model: str | None) -> str:
@@ -327,8 +684,11 @@ def _tool_tone(status: str) -> ActivityTone:
 __all__ = [
     "ActivityRow",
     "DiagnosticRow",
+    "ObjectDetail",
     "ProductShellState",
     "SessionRow",
     "TranscriptRow",
     "build_shell_state",
+    "object_detail_for_id",
+    "select_shell_object",
 ]

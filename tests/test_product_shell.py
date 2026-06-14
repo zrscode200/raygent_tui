@@ -9,6 +9,7 @@ from raygent_tui.domain import SessionSummary
 from raygent_tui.product import (
     AbortTurnCommand,
     AssistantResultEvent,
+    ArtifactAvailableEvent,
     GatewayLogEvent,
     ProductShellState,
     StatusNoticeEvent,
@@ -16,6 +17,8 @@ from raygent_tui.product import (
     UserMessageEvent,
     build_shell_state,
     default_fake_events,
+    object_detail_for_id,
+    select_shell_object,
     session_discovery_to_events,
 )
 from raygent_tui.product.shell import ProductShellCommandRunner, RenewedProductApp
@@ -81,6 +84,7 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.session_id, "renewed")
         self.assertEqual(state.title, "Renewed Raygent Session")
         self.assertEqual(state.sessions, ())
+        self.assertEqual(state.object_details, ())
         self.assertEqual(state.transcript, ())
         self.assertEqual(state.activity, ())
         self.assertEqual(state.inspector_lines, ("Select an activity or transcript row for details.",))
@@ -113,6 +117,82 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.sessions[0].repo, "/repo")
         self.assertEqual(state.sessions[0].provider_model, "debug")
         self.assertEqual(state.transcript, ())
+
+    def test_select_shell_object_shows_safe_artifact_details(self) -> None:
+        state = select_shell_object(
+            build_shell_state(default_fake_events()),
+            "artifact-001",
+        )
+
+        self.assertEqual(state.selected_object_id, "artifact-001")
+        self.assertEqual(state.inspector_title, "Artifact: summary")
+        rendered = "\n".join(state.inspector_lines)
+        self.assertIn("summary: inspection summary", rendered)
+        self.assertIn("path: artifacts/summary.json", rendered)
+        self.assertIn("line_count: 42", rendered)
+        self.assertNotIn("raw", rendered.lower())
+
+    def test_selected_artifact_detail_filters_unsafe_scalar_metadata(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    ArtifactAvailableEvent(
+                        event_id="artifact-event",
+                        seq=1,
+                        artifact_id="artifact-secret",
+                        kind="summary",
+                        session_id="session",
+                        summary="safe summary",
+                        metadata=(
+                            ("line_count", 10),
+                            ("api_key", "hidden"),
+                            ("token", "hidden-token"),
+                            ("output", "raw output"),
+                        ),
+                    ),
+                )
+            ),
+            "artifact-secret",
+        )
+
+        rendered = "\n".join(state.inspector_lines)
+        self.assertIn("line_count: 10", rendered)
+        self.assertNotIn("api_key", rendered)
+        self.assertNotIn("hidden-token", rendered)
+        self.assertNotIn("raw output", rendered)
+
+    def test_select_shell_object_can_show_message_and_permission_details(self) -> None:
+        state = build_shell_state(default_fake_events())
+
+        message_state = select_shell_object(state, "msg-user-001")
+        permission_state = select_shell_object(state, "perm-001")
+
+        self.assertEqual(message_state.inspector_title, "Message: user")
+        self.assertIn("Review this project", message_state.inspector_lines)
+        self.assertEqual(permission_state.inspector_title, "Permission Result")
+        self.assertIn("decision: allow", permission_state.inspector_lines)
+
+    def test_diagnostic_detail_stays_out_of_transcript(self) -> None:
+        state = select_shell_object(
+            build_shell_state(default_fake_events()),
+            "evt-011",
+        )
+
+        self.assertEqual(state.inspector_title, "Diagnostic: gateway.rpc")
+        self.assertIn("received provider heartbeat", state.inspector_lines)
+        self.assertNotIn(
+            "received provider heartbeat",
+            tuple(row.text for row in state.transcript),
+        )
+
+    def test_unknown_selection_clears_selected_detail(self) -> None:
+        state = select_shell_object(
+            build_shell_state(default_fake_events()),
+            "missing",
+        )
+
+        self.assertIsNone(state.selected_object_id)
+        self.assertIsNone(object_detail_for_id(state, "missing"))
 
     def test_renewed_app_accepts_explicit_events_and_mode_label(self) -> None:
         events = (

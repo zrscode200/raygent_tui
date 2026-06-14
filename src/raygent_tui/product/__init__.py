@@ -61,10 +61,13 @@ from raygent_tui.product.replay_gateway import (
 from raygent_tui.product.shell_state import (
     ActivityRow,
     DiagnosticRow,
+    ObjectDetail,
     ProductShellState,
     SessionRow,
     TranscriptRow,
     build_shell_state,
+    object_detail_for_id,
+    select_shell_object,
 )
 
 __all__ = [
@@ -90,6 +93,7 @@ __all__ = [
     "Metadata",
     "MetadataValue",
     "ObjectKind",
+    "ObjectDetail",
     "PermissionDecisionCommand",
     "PermissionRequestEvent",
     "PermissionResultEvent",
@@ -122,7 +126,9 @@ __all__ = [
     "export_summary_to_events",
     "is_transcript_event",
     "live_snapshot_to_events",
+    "object_detail_for_id",
     "replay_session_to_events",
+    "select_shell_object",
     "session_discovery_to_events",
     "transcript_events",
 ]

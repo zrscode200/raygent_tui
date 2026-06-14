@@ -114,6 +114,13 @@ state. This is not a public live attach path: tests use fake gateways, and live
 provider/session creation remains staged until a later reconnect wave can do it
 honestly through Raygent-owned SDK surfaces.
 
+RTUIR-002D adds safe selected-object detail models for the inspector. Shell
+state can select sessions, transcript messages, tools, permissions, approvals,
+artifacts, status/error notices, and diagnostics. Detail lines are built from
+product summaries and safe scalar metadata only. Gateway logs stay out of the
+transcript, raw artifact bodies and URI/file contents are not read, and hidden
+model reasoning is not represented.
+
 ## Product Live Gateway
 
 `ProductLiveGateway` is the RTUIR-001D adapter seam between preserved live SDK
@@ -434,9 +441,9 @@ live gateway seam, and replay/artifact gateway seam. RTUIR-002A added the
 reusable app frame and command routing. RTUIR-002B feeds replay-discovery
 events from `--base-dir` into a session/workspace rail. RTUIR-002C adds an
 internal command-runner seam for fake-gateway prompt submit and abort event
-flow. Later RTUIR-002 waves will reconnect selected replay session opening,
-public live composer submit/abort, and selected-object inspector details
-through those contracts.
+flow. RTUIR-002D adds safe selected-object inspector details. Later RTUIR-002
+waves will reconnect selected replay session opening and public live composer
+submit/abort through those contracts.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
