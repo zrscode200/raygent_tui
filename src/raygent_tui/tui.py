@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sys
 
+from raygent_tui.adapters.discovery import discover_transcript_sessions
+from raygent_tui.product.replay_gateway import session_discovery_to_events
 from raygent_tui.product.shell import run_renewed_product_shell
 
 
@@ -25,7 +27,11 @@ def run_control(
     *,
     state_path: str | None = None,
 ) -> int:
-    return run_renewed_product_shell(mode_label="control fake gateway")
+    discovery = discover_transcript_sessions(base_dir)
+    return run_renewed_product_shell(
+        events=session_discovery_to_events(discovery),
+        mode_label="control replay discovery",
+    )
 
 
 def run_live_sdk(

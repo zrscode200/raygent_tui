@@ -31,6 +31,13 @@ class RenewedProductApp(App[None]):
         height: 1fr;
     }
 
+    #sessions {
+        width: 30;
+        padding: 1;
+        border-right: solid #2d3648;
+        background: #151a22;
+    }
+
     #transcript {
         width: 1fr;
         padding: 1 2;
@@ -85,6 +92,18 @@ class RenewedProductApp(App[None]):
         with Container(id="workspace"):
             yield Static(self._status_text(), id="status-rule", markup=False)
             with Horizontal(id="body"):
+                with Vertical(id="sessions"):
+                    yield Static("Sessions", classes="section-title")
+                    if self.state.sessions:
+                        for row in self.state.sessions:
+                            yield Static(
+                                f"{row.title}\n"
+                                f"{row.repo}\n"
+                                f"{row.provider_model} | {row.session_id}\n",
+                                markup=False,
+                            )
+                    else:
+                        yield Static("No sessions discovered.", classes="muted")
                 with VerticalScroll(id="transcript"):
                     yield Static("Transcript", classes="section-title")
                     for row in self.state.transcript:

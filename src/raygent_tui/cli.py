@@ -121,7 +121,7 @@ def build_parser() -> argparse.ArgumentParser:
     control.add_argument(
         "--base-dir",
         default=".raygent/transcripts",
-        help="legacy Raygent transcript base directory; replay reconnects later",
+        help="Raygent transcript base directory for replay discovery",
     )
     control.add_argument(
         "--state-path",

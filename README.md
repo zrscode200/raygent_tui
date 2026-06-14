@@ -48,21 +48,22 @@ formatting with colors, tables, and panels. Piped or redirected output falls
 back to plain text automatically.
 
 The first renewed interactive shell is available through the fake product
-gateway. `tui` and `control` currently open the same renewed product app frame
-with different mode labels:
+gateway and read-only replay discovery. `tui` opens the deterministic fake
+event stream; `control` opens the same renewed product app frame and feeds
+session-discovery events from a Raygent transcript directory:
 
 ```sh
 .venv/bin/python -m raygent_tui tui path/to/.raygent/transcripts
 .venv/bin/python -m raygent_tui control --base-dir path/to/.raygent/transcripts
 ```
 
-This shell renders the RTUIR-001B product contract as a chat-forward transcript,
-live activity lane, status rule, diagnostics inspector, and bottom composer
-placeholder. RTUIR-002A makes this a reusable app frame that can accept
-explicit product events or prebuilt shell state for later replay/live waves. It
-does not attach to Raygent or create provider/session clients yet. The legacy
-transcript path arguments are accepted for command compatibility but ignored by
-the fake-gateway shell.
+This shell renders the RTUIR-001B product contract as a session/workspace rail,
+chat-forward transcript, live activity lane, status rule, diagnostics
+inspector, and bottom composer placeholder. RTUIR-002A made this a reusable app
+frame that can accept explicit product events or prebuilt shell state; RTUIR-002B
+feeds safe replay-discovery events into that frame. It does not attach to
+Raygent or create provider/session clients yet. The `tui` transcript path is
+still accepted for command compatibility and ignored by the fake-gateway shell.
 
 The RTUIR-001D live-gateway adapter is available for the next reconnect wave:
 it translates preserved live controller snapshots and product commands into
@@ -194,8 +195,8 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
    Hermes-style product references. Done for RTUIR-001B.
 6. Rebuild richer TUI navigation for objectives, tasks, decisions, artifacts,
    and long-running workers on the renewed contract. In progress for
-   RTUIR-002; RTUIR-002A routes `control` into the renewed fake-gateway app
-   frame.
+   RTUIR-002; `control` now opens the renewed app frame and shows replay
+   discovery sessions in a workspace rail.
 7. Add exports and replay tools for long-term work review. Safe session and
    artifact JSON summary export is available for replay transcripts, and
    RTUIR-001E maps those summaries into renewed product events; richer search

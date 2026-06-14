@@ -55,12 +55,22 @@ class DiagnosticRow:
 
 
 @dataclass(frozen=True)
+class SessionRow:
+    session_id: str
+    title: str
+    repo: str
+    provider_model: str
+    event_id: str
+
+
+@dataclass(frozen=True)
 class ProductShellState:
     session_id: str
     title: str
     repo: str
     provider_model: str
     status: str
+    sessions: tuple[SessionRow, ...]
     transcript: tuple[TranscriptRow, ...]
     activity: tuple[ActivityRow, ...]
     diagnostics: tuple[DiagnosticRow, ...]
@@ -89,21 +99,46 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
     repo = "(no repo)"
     provider_model = "demo"
     status = "ready"
+    discovery_mode = False
+    sessions: list[SessionRow] = []
+    session_indexes: dict[str, int] = {}
     transcript: list[TranscriptRow] = []
     activity: list[ActivityRow] = []
     diagnostics: list[DiagnosticRow] = []
 
     for event in events:
         if isinstance(event, GatewayReadyEvent):
-            session_id = event.session_id
-            repo = event.repo or repo
-            provider_model = _provider_model(event.provider_profile, event.model)
-            status = "gateway ready"
+            if event.session_id == "session-index":
+                discovery_mode = True
+                session_id = event.session_id
+                title = "Session Discovery"
+                repo = event.repo or repo
+                provider_model = _provider_model(event.provider_profile, event.model)
+                status = "session discovery"
+            elif not discovery_mode:
+                session_id = event.session_id
+                repo = event.repo or repo
+                provider_model = _provider_model(event.provider_profile, event.model)
+                status = "gateway ready"
         elif isinstance(event, SessionInfoEvent):
-            session_id = event.session_id
-            title = event.title
-            repo = event.repo or event.cwd or repo
-            provider_model = _provider_model(event.provider_profile, event.model)
+            row_repo = event.repo or event.cwd or "(no repo)"
+            row_provider_model = _provider_model(event.provider_profile, event.model)
+            _upsert_session_row(
+                sessions,
+                session_indexes,
+                SessionRow(
+                    session_id=event.session_id,
+                    title=event.title,
+                    repo=row_repo,
+                    provider_model=row_provider_model,
+                    event_id=event.event_id,
+                ),
+            )
+            if not discovery_mode:
+                session_id = event.session_id
+                title = event.title
+                repo = row_repo
+                provider_model = row_provider_model
         elif isinstance(event, UserMessageEvent):
             transcript.append(
                 TranscriptRow(
@@ -256,10 +291,24 @@ def build_shell_state(events: tuple[ProductEvent, ...]) -> ProductShellState:
         repo=repo,
         provider_model=provider_model,
         status=status,
+        sessions=tuple(sessions),
         transcript=tuple(transcript),
         activity=tuple(activity),
         diagnostics=tuple(diagnostics),
     )
+
+
+def _upsert_session_row(
+    sessions: list[SessionRow],
+    indexes: dict[str, int],
+    row: SessionRow,
+) -> None:
+    existing = indexes.get(row.session_id)
+    if existing is None:
+        indexes[row.session_id] = len(sessions)
+        sessions.append(row)
+        return
+    sessions[existing] = row
 
 
 def _provider_model(provider_profile: str | None, model: str | None) -> str:
@@ -279,6 +328,7 @@ __all__ = [
     "ActivityRow",
     "DiagnosticRow",
     "ProductShellState",
+    "SessionRow",
     "TranscriptRow",
     "build_shell_state",
 ]

@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 
+from raygent_tui.adapters.discovery import DiscoveredSession, SessionDiscovery
+from raygent_tui.domain import SessionSummary
 from raygent_tui.product import (
     GatewayLogEvent,
     ProductShellState,
     UserMessageEvent,
     build_shell_state,
     default_fake_events,
+    session_discovery_to_events,
 )
 from raygent_tui.product.shell import RenewedProductApp
+from raygent_tui.tui import run_control
 
 
 class ProductShellTests(unittest.TestCase):
@@ -20,6 +26,7 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.title, "Renewed Raygent session")
         self.assertEqual(state.provider_model, "demo:demo-model")
         self.assertEqual(state.status, "complete")
+        self.assertEqual(tuple(row.session_id for row in state.sessions), ("demo-session",))
         self.assertEqual(tuple(row.role for row in state.transcript), ("user", "assistant", "assistant"))
         self.assertIn("Review this project", state.transcript[0].text)
         self.assertTrue(state.transcript[1].streaming)
@@ -69,9 +76,39 @@ class ProductShellTests(unittest.TestCase):
         self.assertIsInstance(state, ProductShellState)
         self.assertEqual(state.session_id, "renewed")
         self.assertEqual(state.title, "Renewed Raygent Session")
+        self.assertEqual(state.sessions, ())
         self.assertEqual(state.transcript, ())
         self.assertEqual(state.activity, ())
         self.assertEqual(state.inspector_lines, ("Select an activity or transcript row for details.",))
+
+    def test_shell_state_maps_discovered_sessions_to_workspace_rows(self) -> None:
+        events = session_discovery_to_events(
+            SessionDiscovery(
+                base_dir=Path("/repo/.raygent/transcripts"),
+                sessions=(
+                    DiscoveredSession(
+                        summary=SessionSummary(
+                            id="sess-1",
+                            source="replay",
+                            label="Replay session",
+                            cwd="/repo",
+                            mode="debug",
+                        ),
+                        transcript_path=Path("/repo/.raygent/transcripts/session.jsonl"),
+                    ),
+                ),
+            )
+        )
+
+        state = build_shell_state(events)
+
+        self.assertEqual(state.session_id, "session-index")
+        self.assertEqual(state.title, "Session Discovery")
+        self.assertEqual(tuple(row.session_id for row in state.sessions), ("sess-1",))
+        self.assertEqual(state.sessions[0].title, "Replay session")
+        self.assertEqual(state.sessions[0].repo, "/repo")
+        self.assertEqual(state.sessions[0].provider_model, "debug")
+        self.assertEqual(state.transcript, ())
 
     def test_renewed_app_accepts_explicit_events_and_mode_label(self) -> None:
         events = (
@@ -110,6 +147,18 @@ class ProductShellTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             RenewedProductApp(state=state, events=default_fake_events())
 
+    def test_run_control_feeds_discovery_events_to_shell(self) -> None:
+        with patch("raygent_tui.tui.run_renewed_product_shell", return_value=0) as run_shell:
+            code = run_control("/missing/transcripts")
+
+        self.assertEqual(code, 0)
+        kwargs = run_shell.call_args.kwargs
+        self.assertEqual(kwargs["mode_label"], "control replay discovery")
+        state = build_shell_state(kwargs["events"])
+        self.assertEqual(state.session_id, "session-index")
+        self.assertEqual(state.title, "Session Discovery")
+        self.assertEqual(state.sessions, ())
+
 
 class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
     async def test_renewed_product_app_mounts_headlessly(self) -> None:
@@ -117,6 +166,7 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
 
         async with app.run_test():
             self.assertEqual(app.query_one("#status-rule").id, "status-rule")
+            self.assertEqual(app.query_one("#sessions").id, "sessions")
             self.assertEqual(app.query_one("#transcript").id, "transcript")
             self.assertEqual(app.query_one("#activity").id, "activity")
             self.assertEqual(app.query_one("#composer").id, "composer")

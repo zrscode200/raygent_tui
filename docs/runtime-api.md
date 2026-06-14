@@ -85,10 +85,11 @@ transcripts, or add daemon/socket transport.
 ## Renewed Fake-Gateway Shell
 
 `raygent-tui tui` now opens the first renewed product shell when a terminal is
-available. As of RTUIR-002A, `raygent-tui control` routes to the same reusable
-product app frame with a control mode label. Both commands render
-deterministic fake product events through:
+available. `raygent-tui control` routes to the same reusable product app frame
+and feeds read-only replay-discovery product events from `--base-dir`. The
+shell can render:
 
+- a session/workspace rail for discovered replay sessions;
 - a chat-forward transcript center for user and assistant rows;
 - a compact live activity lane for status, tools, permission results, and
   artifacts;
@@ -98,12 +99,13 @@ deterministic fake product events through:
 - a bottom composer placeholder for the future live submit flow.
 
 This shell is a product-surface scaffold, not live runtime control. It can be
-constructed from explicit product events or a prebuilt shell state so later
-replay/live waves can feed it without changing the app frame. It does not call
-Raygent, create provider clients, read credentials, execute tools, mutate
-permission policy, persist transcripts, or add daemon/socket transport. The
-legacy transcript/base-dir arguments are accepted for CLI compatibility but
-ignored by this first fake shell.
+constructed from explicit product events or a prebuilt shell state, and the
+control path now uses `session_discovery_to_events(...)` over
+`discover_transcript_sessions(base_dir)`. It does not call Raygent, create
+provider clients, read credentials, execute tools, mutate permission policy,
+persist transcripts, or add daemon/socket transport. `control --base-dir`
+reads Raygent transcript JSONL through the existing replay discovery adapter
+only; it does not read raw artifact content or dereference artifact URIs.
 
 ## Product Live Gateway
 
@@ -419,12 +421,13 @@ The preserved attach modules keep the runtime boundary conservative:
 ## Renewed Control Workspace Status
 
 The old `raygent-tui control` cockpit was removed on `epic/renewed`. The public
-command now opens the renewed fake-gateway product shell instead of launching
-the old UI. RTUIR-001 defined the Hermes-inspired gateway/product contract,
-fake shell, live gateway seam, and replay/artifact gateway seam. RTUIR-002A
-adds the reusable app frame and command routing; later RTUIR-002 waves will
-reconnect replay sessions, live composer submit/abort, and selected-object
-inspector details through those contracts.
+command now opens the renewed product shell instead of launching the old UI.
+RTUIR-001 defined the Hermes-inspired gateway/product contract, fake shell,
+live gateway seam, and replay/artifact gateway seam. RTUIR-002A added the
+reusable app frame and command routing. RTUIR-002B feeds replay-discovery
+events from `--base-dir` into a session/workspace rail. Later RTUIR-002 waves
+will reconnect selected replay session opening, live composer submit/abort,
+and selected-object inspector details through those contracts.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:

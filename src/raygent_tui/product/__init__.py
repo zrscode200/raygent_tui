@@ -62,6 +62,7 @@ from raygent_tui.product.shell_state import (
     ActivityRow,
     DiagnosticRow,
     ProductShellState,
+    SessionRow,
     TranscriptRow,
     build_shell_state,
 )
@@ -99,6 +100,7 @@ __all__ = [
     "ReplayCapabilities",
     "ResumeSessionCommand",
     "SelectObjectCommand",
+    "SessionRow",
     "SessionInfoEvent",
     "SetModelProfileCommand",
     "StatusNoticeEvent",
