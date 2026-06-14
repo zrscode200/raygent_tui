@@ -5,6 +5,7 @@ from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.widgets import Footer, Header, Input, Static
 
 from raygent_tui.product.fake_gateway import default_fake_events
+from raygent_tui.product.events import ProductEvent
 from raygent_tui.product.shell_state import ProductShellState, build_shell_state
 
 
@@ -65,9 +66,19 @@ class RenewedProductApp(App[None]):
 
     BINDINGS = [("q", "quit", "Quit")]
 
-    def __init__(self, state: ProductShellState | None = None) -> None:
+    def __init__(
+        self,
+        state: ProductShellState | None = None,
+        *,
+        events: tuple[ProductEvent, ...] | None = None,
+        mode_label: str = "fake gateway",
+    ) -> None:
+        if state is not None and events is not None:
+            raise ValueError("pass either state or events, not both")
         super().__init__()
-        self.state = state or build_shell_state(default_fake_events())
+        resolved_events = events if events is not None else default_fake_events()
+        self.state = state or build_shell_state(resolved_events)
+        self.mode_label = mode_label
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
@@ -103,14 +114,23 @@ class RenewedProductApp(App[None]):
 
     def _status_text(self) -> str:
         return (
-            f"{self.state.title}\n"
+            f"{self.state.title} [{self.mode_label}]\n"
             f"{self.state.repo} | {self.state.provider_model} | "
             f"{self.state.status} | diagnostics {self.state.diagnostic_count}"
         )
 
 
-def run_renewed_product_shell() -> int:
-    RenewedProductApp().run()
+def run_renewed_product_shell(
+    *,
+    state: ProductShellState | None = None,
+    events: tuple[ProductEvent, ...] | None = None,
+    mode_label: str = "fake gateway",
+) -> int:
+    RenewedProductApp(
+        state=state,
+        events=events,
+        mode_label=mode_label,
+    ).run()
     return 0
 
 

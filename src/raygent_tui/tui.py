@@ -6,15 +6,14 @@ from raygent_tui.product.shell import run_renewed_product_shell
 
 
 _RENEWED_PRODUCT_MESSAGE = (
-    "The renewed Raygent TUI product layer is under construction on "
-    "epic/renewed. The old interactive Textual UI has been removed; use "
-    "status, events, review, sessions, and export while RTUIR-001 rebuilds "
-    "the product surface."
+    "The renewed Raygent TUI live control console is being rebuilt on "
+    "epic/renewed. Use tui/control for the renewed fake-gateway product shell; "
+    "this command remains staged until a later RTUIR-002 wave reconnects it."
 )
 
 
 def run_tui(base_dir: str) -> int:
-    return run_renewed_product_shell()
+    return run_renewed_product_shell(mode_label="tui fake gateway")
 
 
 def run_live() -> int:
@@ -26,7 +25,7 @@ def run_control(
     *,
     state_path: str | None = None,
 ) -> int:
-    return _renewed_product_unavailable("control")
+    return run_renewed_product_shell(mode_label="control fake gateway")
 
 
 def run_live_sdk(

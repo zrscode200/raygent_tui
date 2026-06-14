@@ -48,17 +48,21 @@ formatting with colors, tables, and panels. Piped or redirected output falls
 back to plain text automatically.
 
 The first renewed interactive shell is available through the fake product
-gateway:
+gateway. `tui` and `control` currently open the same renewed product app frame
+with different mode labels:
 
 ```sh
 .venv/bin/python -m raygent_tui tui path/to/.raygent/transcripts
+.venv/bin/python -m raygent_tui control --base-dir path/to/.raygent/transcripts
 ```
 
 This shell renders the RTUIR-001B product contract as a chat-forward transcript,
 live activity lane, status rule, diagnostics inspector, and bottom composer
-placeholder. It does not attach to Raygent or create provider/session clients
-yet. The legacy transcript path argument is accepted for command compatibility
-but ignored by the fake-gateway shell.
+placeholder. RTUIR-002A makes this a reusable app frame that can accept
+explicit product events or prebuilt shell state for later replay/live waves. It
+does not attach to Raygent or create provider/session clients yet. The legacy
+transcript path arguments are accepted for command compatibility but ignored by
+the fake-gateway shell.
 
 The RTUIR-001D live-gateway adapter is available for the next reconnect wave:
 it translates preserved live controller snapshots and product commands into
@@ -72,12 +76,11 @@ Artifact summaries carry only safe scalar metadata, path/URI references, and
 counts/status fields; raw bodies, prompts, inputs, outputs, payloads,
 credentials, tokens, and API keys are excluded.
 
-The remaining old interactive commands still return an explicit renewal-state
+The remaining old interactive commands still return an explicit staged-state
 message instead of launching the removed Textual UI or creating a
 provider/session:
 
 ```sh
-.venv/bin/python -m raygent_tui control --base-dir path/to/.raygent/transcripts
 .venv/bin/python -m raygent_tui live
 .venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .
 .venv/bin/python -m raygent_tui decisions
@@ -190,7 +193,9 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
 5. Define the renewed product/gateway contract from Raygent runtime facts and
    Hermes-style product references. Done for RTUIR-001B.
 6. Rebuild richer TUI navigation for objectives, tasks, decisions, artifacts,
-   and long-running workers on the renewed contract.
+   and long-running workers on the renewed contract. In progress for
+   RTUIR-002; RTUIR-002A routes `control` into the renewed fake-gateway app
+   frame.
 7. Add exports and replay tools for long-term work review. Safe session and
    artifact JSON summary export is available for replay transcripts, and
    RTUIR-001E maps those summaries into renewed product events; richer search

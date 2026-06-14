@@ -33,7 +33,6 @@ class CliTests(unittest.TestCase):
     def test_renewed_interactive_commands_are_disabled(self) -> None:
         cases = (
             ["live"],
-            ["control"],
             ["decisions"],
             ["live-sdk"],
             [
@@ -57,8 +56,8 @@ class CliTests(unittest.TestCase):
 
                 self.assertEqual(code, 2)
                 self.assertEqual(stream.getvalue(), "")
-                self.assertIn("renewed Raygent TUI product layer", error_stream.getvalue())
-                self.assertIn("old interactive Textual UI has been removed", error_stream.getvalue())
+                self.assertIn("renewed Raygent TUI live control console", error_stream.getvalue())
+                self.assertIn("this command remains staged", error_stream.getvalue())
 
     def test_tui_requires_terminal_before_launching(self) -> None:
         stream = io.StringIO()
@@ -86,6 +85,32 @@ class CliTests(unittest.TestCase):
         self.assertEqual(error_stream.getvalue(), "")
         run_tui.assert_called_once_with("/tmp/transcripts")
 
+    def test_control_requires_terminal_before_launching(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with redirect_stdout(stream), redirect_stderr(error_stream):
+            code = main(["control"])
+
+        self.assertEqual(code, 2)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertIn("The TUI requires a terminal.", error_stream.getvalue())
+
+    def test_control_routes_to_renewed_shell_when_terminal_is_available(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch("raygent_tui.tui.run_control", return_value=0) as run_control,
+        ):
+            code = main(["control", "--base-dir", "/tmp/transcripts"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertEqual(error_stream.getvalue(), "")
+        run_control.assert_called_once_with("/tmp/transcripts", state_path=None)
+
     def test_live_sdk_renewed_state_does_not_load_provider_or_session(self) -> None:
         stream = io.StringIO()
         error_stream = io.StringIO()
@@ -106,7 +131,7 @@ class CliTests(unittest.TestCase):
 
         self.assertEqual(code, 2)
         self.assertEqual(stream.getvalue(), "")
-        self.assertIn("old interactive Textual UI has been removed", error_stream.getvalue())
+        self.assertIn("this command remains staged", error_stream.getvalue())
         self.assertNotIn("could not load provider", error_stream.getvalue())
 
     def test_live_sdk_does_not_expose_bypass_permissions_mode(self) -> None:

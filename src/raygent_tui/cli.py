@@ -20,10 +20,9 @@ from .runtime import RuntimeCommand
 
 
 _RENEWED_PRODUCT_MESSAGE = (
-    "The renewed Raygent TUI product layer is under construction on "
-    "epic/renewed. The old interactive Textual UI has been removed; use "
-    "status, events, review, sessions, and export while RTUIR-001 rebuilds "
-    "the product surface."
+    "The renewed Raygent TUI live control console is being rebuilt on "
+    "epic/renewed. Use tui/control for the renewed fake-gateway product shell; "
+    "this command remains staged until a later RTUIR-002 wave reconnects it."
 )
 
 
@@ -117,16 +116,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     control = subparsers.add_parser(
         "control",
-        help="report renewed control-console status",
+        help="open the renewed fake-gateway control shell",
     )
     control.add_argument(
         "--base-dir",
         default=".raygent/transcripts",
-        help="legacy Raygent transcript base directory; ignored during renewal",
+        help="legacy Raygent transcript base directory; replay reconnects later",
     )
     control.add_argument(
         "--state-path",
-        help="legacy local JSON path for control-console UI state; ignored during renewal",
+        help="legacy local JSON path for control-console UI state; ignored",
     )
 
     live_sdk = subparsers.add_parser(
@@ -278,7 +277,12 @@ def main(argv: list[str] | None = None) -> int:
         return _renewed_product_unavailable("live")
 
     if command == "control":
-        return _renewed_product_unavailable("control")
+        if not _terminal_available():
+            print("The TUI requires a terminal.", file=sys.stderr)
+            return 2
+        from .tui import run_control
+
+        return run_control(args.base_dir, state_path=args.state_path)
 
     if command == "live-sdk":
         return _renewed_product_unavailable("live-sdk")

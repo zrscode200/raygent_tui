@@ -85,7 +85,9 @@ transcripts, or add daemon/socket transport.
 ## Renewed Fake-Gateway Shell
 
 `raygent-tui tui` now opens the first renewed product shell when a terminal is
-available. It renders deterministic fake product events through:
+available. As of RTUIR-002A, `raygent-tui control` routes to the same reusable
+product app frame with a control mode label. Both commands render
+deterministic fake product events through:
 
 - a chat-forward transcript center for user and assistant rows;
 - a compact live activity lane for status, tools, permission results, and
@@ -95,11 +97,13 @@ available. It renders deterministic fake product events through:
 - a diagnostics inspector that keeps gateway logs out of the transcript;
 - a bottom composer placeholder for the future live submit flow.
 
-This shell is a product-surface scaffold, not live runtime control. It does not
-call Raygent, create provider clients, read credentials, execute tools, mutate
+This shell is a product-surface scaffold, not live runtime control. It can be
+constructed from explicit product events or a prebuilt shell state so later
+replay/live waves can feed it without changing the app frame. It does not call
+Raygent, create provider clients, read credentials, execute tools, mutate
 permission policy, persist transcripts, or add daemon/socket transport. The
-legacy transcript-path argument is accepted for CLI compatibility but ignored
-by this first fake shell.
+legacy transcript/base-dir arguments are accepted for CLI compatibility but
+ignored by this first fake shell.
 
 ## Product Live Gateway
 
@@ -412,13 +416,15 @@ The preserved attach modules keep the runtime boundary conservative:
   permission policy, execute tools directly, or expose raw payloads in the
   default inspector.
 
-## Removed Control Workspace
+## Renewed Control Workspace Status
 
 The old `raygent-tui control` cockpit was removed on `epic/renewed`. The public
-command now reports the renewal state instead of launching the old UI.
-RTUIR-001 has defined the Hermes-inspired gateway/product contract, fake shell,
-live gateway seam, and replay/artifact gateway seam. Later RTUIR waves will
-rebuild the richer live control console on those contracts.
+command now opens the renewed fake-gateway product shell instead of launching
+the old UI. RTUIR-001 defined the Hermes-inspired gateway/product contract,
+fake shell, live gateway seam, and replay/artifact gateway seam. RTUIR-002A
+adds the reusable app frame and command routing; later RTUIR-002 waves will
+reconnect replay sessions, live composer submit/abort, and selected-object
+inspector details through those contracts.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
