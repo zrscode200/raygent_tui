@@ -160,6 +160,22 @@ class ProductShellState:
         return len(self.diagnostics)
 
     @property
+    def workspace_label(self) -> str:
+        active = next(
+            (row for row in self.sessions if row.session_id == self.session_id),
+            None,
+        )
+        if active is not None:
+            if active.kind == "live":
+                return "Live SDK workspace"
+            if active.kind == "discovery":
+                return "Replay discovery workspace"
+            return "Replay session workspace"
+        if self.session_id == "session-index":
+            return "Replay discovery workspace"
+        return "Demo workspace"
+
+    @property
     def selected_detail(self) -> ObjectDetail | None:
         if self.selected_object_id is None:
             return None

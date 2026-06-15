@@ -351,7 +351,10 @@ class RenewedProductApp(App[None]):
                                 classes=f"{row.tone} {self._selection_class(row.action_id)}",
                             )
                     else:
-                        yield Static("No live controls available.", classes="muted")
+                        yield Static(
+                            f"No controls for {self._workspace_label().lower()}.",
+                            classes="muted",
+                        )
                     yield Static("Live Activity", classes="section-title")
                     for row in self.state.activity:
                         yield SelectableRow(
@@ -597,7 +600,7 @@ class RenewedProductApp(App[None]):
 
     def _status_text(self) -> str:
         return (
-            f"{self.state.title} [{self.mode_label}]\n"
+            f"{self.state.title} [{self.mode_label} | {self._workspace_label()}]\n"
             f"{self.state.repo} | {self.state.provider_model} | "
             f"{self.state.status} | diagnostics {self.state.diagnostic_count}"
         )
@@ -608,6 +611,18 @@ class RenewedProductApp(App[None]):
     def _apply_search(self) -> None:
         self.search_result = search_shell_state(self.base_state, self.search_query)
         self.state = self.search_result.state
+
+    def _workspace_label(self) -> str:
+        label = self.mode_label.casefold()
+        if "fake" in label:
+            return "Demo workspace"
+        if "live" in label:
+            return "Live SDK workspace"
+        if "replay discovery" in label:
+            return "Replay discovery workspace"
+        if "replay session" in label:
+            return "Replay session workspace"
+        return self.state.workspace_label
 
     def _composer_placeholder(self) -> str:
         if self.command_runner is not None:

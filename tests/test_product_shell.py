@@ -166,6 +166,7 @@ class ProductShellTests(unittest.TestCase):
         self.assertIsInstance(state, ProductShellState)
         self.assertEqual(state.session_id, "renewed")
         self.assertEqual(state.title, "Renewed Raygent Session")
+        self.assertEqual(state.workspace_label, "Demo workspace")
         self.assertEqual(state.sessions, ())
         self.assertEqual(state.actions, ())
         self.assertEqual(state.object_details, ())
@@ -196,6 +197,7 @@ class ProductShellTests(unittest.TestCase):
 
         self.assertEqual(state.session_id, "session-index")
         self.assertEqual(state.title, "Session Discovery")
+        self.assertEqual(state.workspace_label, "Replay discovery workspace")
         self.assertEqual(tuple(row.session_id for row in state.sessions), ("sess-1",))
         self.assertEqual(state.sessions[0].title, "Replay session")
         self.assertEqual(state.sessions[0].repo, "/repo")
@@ -240,6 +242,7 @@ class ProductShellTests(unittest.TestCase):
         )
 
         self.assertEqual(state.session_id, "sdk-live")
+        self.assertEqual(state.workspace_label, "Live SDK workspace")
         self.assertEqual(tuple(row.session_id for row in state.sessions), ("sdk-live",))
         row = state.sessions[0]
         self.assertEqual(row.kind, "live")
@@ -568,6 +571,29 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(tuple(row.label for row in app.state.activity), ("artifact: summary",))
         self.assertEqual(app.state.transcript, ())
 
+    def test_status_text_names_demo_and_live_workspace_modes(self) -> None:
+        demo = RenewedProductApp(events=(), mode_label="fake gateway")
+        live = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    capabilities=("prompt.submit",),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
+            ),
+            mode_label="live sdk",
+        )
+
+        self.assertIn("Demo workspace", demo._status_text())
+        self.assertIn("Live SDK workspace", live._status_text())
+
     def test_replay_commands_list_search_and_reset(self) -> None:
         app = RenewedProductApp()
 
@@ -684,6 +710,7 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(kwargs["mode_label"], "control replay session")
         state = build_shell_state(kwargs["events"])
         self.assertEqual(state.session_id, "sess-open")
+        self.assertEqual(state.workspace_label, "Replay session workspace")
         self.assertEqual(tuple(row.text for row in state.transcript), ("open selected replay",))
 
     def test_run_live_sdk_feeds_initial_snapshot_to_shell(self) -> None:
@@ -703,6 +730,7 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.title, "Raygent SDK: demo-model")
         self.assertEqual(state.repo, "/repo")
         self.assertEqual(state.provider_model, "custom:demo-model")
+        self.assertEqual(state.workspace_label, "Live SDK workspace")
         self.assertEqual(tuple(row.session_id for row in state.sessions), ("sdk-live",))
         self.assertEqual(state.sessions[0].kind, "live")
         self.assertEqual(state.sessions[0].status, "ready")
@@ -860,6 +888,35 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.command, "refresh")
         self.assertIsInstance(gateway.commands[0], RefreshLiveCommand)
         self.assertEqual(app.state.status, "refreshed")
+
+    async def test_live_app_reset_preserves_workspace_identity(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    capabilities=("prompt.submit", "turn.abort"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live sdk",
+            search_query="refresh",
+        )
+
+        result = await app.execute_composer_command("/reset")
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(app.state.session_id, "sdk-live")
+        self.assertEqual(app.state.workspace_label, "Live SDK workspace")
+        self.assertEqual(app.search_query, "")
 
     async def test_live_app_visible_action_refreshes_through_gateway(self) -> None:
         gateway = FakeCommandGateway()
