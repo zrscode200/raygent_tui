@@ -147,6 +147,14 @@ class SDKAttachedSession:
         return getattr(self.session, "handles", None)
 
     @property
+    def goal_runtime(self) -> object | None:
+        return _nested_attr(self.session, "handles", "goal_runtime")
+
+    @property
+    def has_goal_runtime(self) -> bool:
+        return self.goal_runtime is not None
+
+    @property
     def cwd(self) -> str | None:
         return _display_str(
             _nested_attr(self.session, "handles", "cwd")

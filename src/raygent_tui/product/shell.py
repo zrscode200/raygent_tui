@@ -204,14 +204,26 @@ class RenewedProductApp(App[None]):
         state: ProductShellState | None = None,
         *,
         events: tuple[ProductEvent, ...] | None = None,
+        gateway: object | None = None,
         mode_label: str = "fake gateway",
         search_query: str | None = None,
     ) -> None:
         if state is not None and events is not None:
             raise ValueError("pass either state or events, not both")
+        if state is not None and gateway is not None:
+            raise ValueError("pass events, not prebuilt state, with a live gateway")
         super().__init__()
         resolved_events = events if events is not None else default_fake_events()
-        self.base_state = state or build_shell_state(resolved_events)
+        self.command_runner = (
+            ProductShellCommandRunner(gateway=gateway, events=resolved_events)
+            if gateway is not None
+            else None
+        )
+        self.base_state = (
+            self.command_runner.state
+            if self.command_runner is not None
+            else state or build_shell_state(resolved_events)
+        )
         self.search_query = search_query or ""
         self.search_result: ShellSearchResult = search_shell_state(
             self.base_state,
@@ -265,7 +277,7 @@ class RenewedProductApp(App[None]):
                         classes="muted inspector-detail",
                     )
             yield Input(
-                placeholder="Composer placeholder - live submit reconnects in RTUIR-001D",
+                placeholder=self._composer_placeholder(),
                 id="composer",
             )
         yield Footer()
@@ -348,11 +360,47 @@ class RenewedProductApp(App[None]):
             state=self.state,
         )
 
+    async def execute_composer_command(self, text: str) -> ReplayShellCommandResult:
+        raw = text.strip()
+        if not raw:
+            return ReplayShellCommandResult(
+                command="empty",
+                status="ok",
+                detail="empty composer input ignored",
+                state=self.state,
+            )
+        if self.command_runner is None:
+            return self.execute_replay_command(raw)
+
+        if raw in {"/abort", "abort"}:
+            await self.command_runner.abort_turn()
+            detail = "abort requested"
+            command = "abort"
+        else:
+            await self.command_runner.submit_prompt(raw)
+            detail = "prompt submitted"
+            command = "prompt"
+        self.base_state = self.command_runner.state
+        self._apply_search()
+        if self.is_mounted:
+            self.refresh(recompose=True)
+        return ReplayShellCommandResult(
+            command=command,
+            status="ok",
+            detail=detail,
+            state=self.state,
+        )
+
     def on_click(self, event: events.Click) -> None:
         object_id = getattr(event.widget, "selection_object_id", None)
         if object_id:
             self.select_object(object_id)
             event.stop()
+
+    async def on_input_submitted(self, event: Input.Submitted) -> None:
+        await self.execute_composer_command(event.value)
+        event.input.value = ""
+        event.stop()
 
     def _status_text(self) -> str:
         return (
@@ -368,16 +416,23 @@ class RenewedProductApp(App[None]):
         self.search_result = search_shell_state(self.base_state, self.search_query)
         self.state = self.search_result.state
 
+    def _composer_placeholder(self) -> str:
+        if self.command_runner is not None:
+            return "Message Raygent, or type /abort"
+        return "Replay commands: /sessions, /search <query>, /export, /reset"
+
 
 def run_renewed_product_shell(
     *,
     state: ProductShellState | None = None,
     events: tuple[ProductEvent, ...] | None = None,
+    gateway: object | None = None,
     mode_label: str = "fake gateway",
 ) -> int:
     RenewedProductApp(
         state=state,
         events=events,
+        gateway=gateway,
         mode_label=mode_label,
     ).run()
     return 0

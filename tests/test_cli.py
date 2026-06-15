@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from raygent_tui.cli import main
@@ -34,18 +35,6 @@ class CliTests(unittest.TestCase):
         cases = (
             ["live"],
             ["decisions"],
-            ["live-sdk"],
-            [
-                "live-sdk",
-                "--provider",
-                "provider_module:build_provider",
-                "--model",
-                "demo-model",
-                "--prompt",
-                "hello",
-                "--cwd",
-                "/work",
-            ],
         )
         for argv in cases:
             with self.subTest(command=argv[0]):
@@ -143,7 +132,7 @@ class CliTests(unittest.TestCase):
             session_id="sess-open",
         )
 
-    def test_live_sdk_renewed_state_does_not_load_provider_or_session(self) -> None:
+    def test_live_sdk_requires_terminal_before_loading_provider_or_session(self) -> None:
         stream = io.StringIO()
         error_stream = io.StringIO()
         with redirect_stdout(stream), redirect_stderr(error_stream):
@@ -163,8 +152,67 @@ class CliTests(unittest.TestCase):
 
         self.assertEqual(code, 2)
         self.assertEqual(stream.getvalue(), "")
-        self.assertIn("this command remains staged", error_stream.getvalue())
+        self.assertIn("The TUI requires a terminal.", error_stream.getvalue())
         self.assertNotIn("could not load provider", error_stream.getvalue())
+
+    def test_live_sdk_routes_to_renewed_shell_when_terminal_is_available(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        captured: dict[str, object] = {}
+        attached = SimpleNamespace(model="demo-model")
+
+        def fake_create_live_sdk_session(config: object, **kwargs: object) -> object:
+            captured["config"] = config
+            captured.update(kwargs)
+            return attached
+
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch(
+                "raygent_tui.live_sdk.create_live_sdk_session",
+                side_effect=fake_create_live_sdk_session,
+            ),
+            patch("raygent_tui.tui.run_live_sdk", return_value=0) as run_live_sdk,
+        ):
+            code = main(
+                [
+                    "live-sdk",
+                    "--provider",
+                    "provider_module:build_provider",
+                    "--model",
+                    "demo-model",
+                    "--prompt",
+                    "hello",
+                    "--cwd",
+                    "/work",
+                    "--session-id",
+                    "session-live",
+                    "--enable-goal-runtime",
+                    "--goal-runtime-install-on-create",
+                ]
+            )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertEqual(error_stream.getvalue(), "")
+        config = captured["config"]
+        self.assertEqual(getattr(config, "provider"), "provider_module:build_provider")
+        self.assertEqual(getattr(config, "model"), "demo-model")
+        self.assertEqual(getattr(config, "prompt"), "hello")
+        self.assertEqual(getattr(config, "cwd"), "/work")
+        self.assertEqual(getattr(config, "session_id"), "session-live")
+        self.assertTrue(getattr(config, "enable_goal_runtime"))
+        self.assertTrue(getattr(config, "goal_runtime_install_on_create"))
+        self.assertIsNone(captured["permission_responder"])
+        run_live_sdk.assert_called_once_with(
+            attached,
+            "hello",
+            label="Raygent SDK: demo-model",
+            session_id="session-live",
+            permission_controller=None,
+        )
 
     def test_live_sdk_does_not_expose_bypass_permissions_mode(self) -> None:
         stream = io.StringIO()
@@ -209,6 +257,8 @@ class CliTests(unittest.TestCase):
             "--tools",
             "--enable-bash",
             "--permission-mode",
+            "--enable-goal-runtime",
+            "--goal-runtime-install-on-create",
         ):
             self.assertIn(option, output)
         self.assertIn("bypassPermissions is not exposed", output)

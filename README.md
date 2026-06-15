@@ -35,9 +35,11 @@ The repo keeps the useful Raygent-facing foundation:
 - a renewed product contract under `raygent_tui.product` with typed
   gateway/product events, operator commands, diagnostic log isolation, and
   deterministic fake gateway fixtures for the next UI wave;
-- a product live-gateway adapter that maps preserved live SDK controller
-  snapshots, prompt-submit commands, abort commands, permission decisions, and
-  approval decisions into the product contract using fakes in tests;
+- a renewed live SDK attach path that maps a local Raygent SDK session through
+  `LiveSDKController` and `ProductLiveGateway` into the product shell;
+- product-owned goal commands/events over Raygent's opt-in
+  `session.handles.goal_runtime` handle, with Raygent still owning goal
+  lifecycle, store state, continuation, tools, and context;
 - a product replay-gateway adapter that maps replay sessions, discovered
   transcript sessions, safe export summaries, and artifact summaries into the
   product contract without reading raw artifact files or artifact URIs;
@@ -80,13 +82,32 @@ lines. Search does not inspect raw payloads, raw artifact bodies, unsafe
 metadata, hidden reasoning, or credential-like values. RTUIR-003D adds
 replay-only shell command actions for `/sessions`, `/search <query>`,
 `/export`, and `/reset`; selected-object export emits safe detail payloads and
-live prompt submit remains staged. The `tui` transcript path is still accepted
-for command compatibility and ignored by the fake-gateway shell.
+RTUIR-004 reconnects live prompt submit and abort through `live-sdk`. The
+`tui` transcript path is still accepted for command compatibility and ignored
+by the fake-gateway shell.
 
-The RTUIR-001D live-gateway adapter is available for the next reconnect wave:
-it translates preserved live controller snapshots and product commands into
-product events, while leaving actual Raygent runtime execution, provider
-clients, credentials, tool execution, and permission policy outside the TUI.
+`live-sdk` now opens the renewed product shell around a local Raygent SDK
+session. It constructs `LiveSDKLaunchConfig`, creates the session through the
+existing SDK attach helper, feeds an initial `ProductLiveGateway` snapshot into
+the shell, and routes composer prompts plus `/abort` through the live gateway:
+
+```sh
+.venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .
+```
+
+Goal runtime attach is explicit and opt-in:
+
+```sh
+.venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --enable-goal-runtime
+```
+
+When enabled, the TUI passes Raygent's `RaygentGoalRuntimeOptions` through the
+SDK factory path and exposes product `goal.action`, `goal.status`, and
+`goal.event` records only if the attached session has
+`session.handles.goal_runtime`. Goal start/resume/pause/cancel/status and
+bounded `run_until_idle` commands are product-layer commands over the attached
+Raygent runtime handle. They do not make the TUI a second goal lifecycle owner
+and they do not add a product `/goal` parser to Raygent core.
 
 The RTUIR-001E replay-gateway adapter is also available for the renewed product
 layer: it translates `OperatorSession`, transcript discovery rows, safe session
@@ -96,26 +117,24 @@ counts/status fields; raw bodies, prompts, inputs, outputs, payloads,
 credentials, tokens, and API keys are excluded.
 
 The remaining old interactive commands still return an explicit staged-state
-message instead of launching the removed Textual UI or creating a
-provider/session:
+message instead of launching the removed Textual UI:
 
 ```sh
 .venv/bin/python -m raygent_tui live
-.venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .
 .venv/bin/python -m raygent_tui decisions
 ```
 
 The product contract underneath the shell remains UI-framework independent. It
 models transcript events, live activity, permission/approval prompts,
 artifacts, status notices, errors, and diagnostic gateway logs separately from
-operator commands such as prompt submission, abort, permission decisions,
-session resume, object selection, summary export, and model/profile metadata
-changes. The contract does not import Raygent, Textual, provider SDKs, or
-credentials.
+operator commands such as prompt submission, abort, goal actions, permission
+decisions, session resume, object selection, summary export, and model/profile
+metadata changes. The contract does not import Raygent, Textual, provider
+SDKs, or credentials.
 
-The adapter modules for live Raygent SDK attach remain in the source tree for
-the renewed product layer to reconnect later. Provider imports must resolve to
-a Raygent `ModelProvider` instance, class, or zero-argument factory.
+The adapter modules for live Raygent SDK attach remain conservative. Provider
+imports must resolve to a Raygent `ModelProvider` instance, class, or
+zero-argument factory.
 `--provider-profile custom` requires an explicit `--model` and `--provider`.
 `--provider-profile deepseek`, `openai`, and `anthropic` supply default model
 and provider-factory imports for code paths that call the adapter directly:
@@ -128,8 +147,10 @@ and provider-factory imports for code paths that call the adapter directly:
 
 The DeepSeek factory uses DeepSeek's Anthropic-compatible endpoint and default
 model `deepseek-v4-flash`. OpenAI defaults to `gpt-5.5`; Anthropic defaults to
-`claude-sonnet-4-6`. The renewed CLI does not construct those clients from the
-removed interactive commands during RTUIR-001A.
+`claude-sonnet-4-6`. The renewed CLI constructs those clients only when the
+operator launches `live-sdk` with a matching provider profile or explicit
+provider import; replay/help/core import paths still do not read credentials or
+create provider clients.
 
 For a no-network local SDK smoke run, install the optional local SDK group and
 use the copyable fake provider through the test suite:
@@ -223,3 +244,7 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
    RTUIR-001E maps those summaries into renewed product events. RTUIR-003 adds
    selected-object safe detail export inside the renewed shell; runtime-backed
    artifact stores remain future work.
+8. Reconnect local live Raygent execution through the renewed shell. Done for
+   RTUIR-004: `live-sdk` launches the renewed product shell, composer prompts
+   and `/abort` route through `ProductLiveGateway`, and opt-in goal actions map
+   to Raygent's attached `GoalRuntime` handle.

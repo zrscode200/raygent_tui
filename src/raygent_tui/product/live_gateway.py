@@ -1,16 +1,25 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from inspect import isawaitable
 from typing import TypeAlias
 
 from raygent_tui.domain import DecisionSummary, OperatorSession, TimelineEvent
-from raygent_tui.product.commands import AbortTurnCommand, ProductCommand, SubmitPromptCommand
+from raygent_tui.product.commands import (
+    AbortTurnCommand,
+    GoalActionCommand,
+    ProductCommand,
+    SubmitPromptCommand,
+)
 from raygent_tui.product.events import (
     ApprovalRequestEvent,
     ApprovalResultEvent,
     GatewayLogEvent,
     GatewayReadyEvent,
+    GoalRuntimeEvent,
+    GoalStatusEvent,
+    Metadata,
     PermissionRequestEvent,
     PermissionResultEvent,
     ProductEvent,
@@ -23,6 +32,25 @@ from raygent_tui.product.events import (
 
 
 LiveGatewayCommandResult: TypeAlias = tuple[ProductEvent, ...]
+GoalInvokeResult: TypeAlias = tuple[str, object | None]
+UNSAFE_GOAL_METADATA_KEYS = frozenset(
+    {
+        "api_key",
+        "body",
+        "content",
+        "credential",
+        "credentials",
+        "input",
+        "output",
+        "password",
+        "payload",
+        "private_key",
+        "prompt",
+        "secret",
+        "secrets",
+        "token",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -30,6 +58,7 @@ class LiveGatewayCapabilities:
     can_submit: bool = True
     can_abort: bool = True
     can_answer_permissions: bool = True
+    can_goal_actions: bool = False
 
     def as_tuple(self) -> tuple[str, ...]:
         values: list[str] = []
@@ -39,6 +68,8 @@ class LiveGatewayCapabilities:
             values.append("turn.abort")
         if self.can_answer_permissions:
             values.append("permission.decide")
+        if self.can_goal_actions:
+            values.append("goal.action")
         return tuple(values)
 
 
@@ -52,7 +83,9 @@ class ProductLiveGateway:
         capabilities: LiveGatewayCapabilities | None = None,
     ) -> None:
         self.controller = controller
-        self.capabilities = capabilities or LiveGatewayCapabilities()
+        self.capabilities = capabilities or LiveGatewayCapabilities(
+            can_goal_actions=_controller_has_goal_runtime(controller)
+        )
 
     def snapshot_events(
         self,
@@ -74,19 +107,29 @@ class ProductLiveGateway:
         seq_start: int = 1,
     ) -> LiveGatewayCommandResult:
         if isinstance(command, SubmitPromptCommand):
-            snapshot = await self._submit_prompt(command)
-            return live_snapshot_to_events(
-                snapshot,
-                capabilities=self.capabilities,
-                seq_start=seq_start,
-            )
+            try:
+                snapshot = await self._submit_prompt(command)
+            except Exception as exc:
+                return _command_error_event(exc, command_type=command.type, seq=seq_start)
+            else:
+                return live_snapshot_to_events(
+                    snapshot,
+                    capabilities=self.capabilities,
+                    seq_start=seq_start,
+                )
         if isinstance(command, AbortTurnCommand):
-            snapshot = self._abort(command)
-            return live_snapshot_to_events(
-                snapshot,
-                capabilities=self.capabilities,
-                seq_start=seq_start,
-            )
+            try:
+                snapshot = self._abort(command)
+            except Exception as exc:
+                return _command_error_event(exc, command_type=command.type, seq=seq_start)
+            else:
+                return live_snapshot_to_events(
+                    snapshot,
+                    capabilities=self.capabilities,
+                    seq_start=seq_start,
+                )
+        if isinstance(command, GoalActionCommand):
+            return await self._handle_goal_action(command, seq_start=seq_start)
         return (
             StatusNoticeEvent(
                 event_id=f"live-command-{seq_start:03d}",
@@ -96,6 +139,48 @@ class ProductLiveGateway:
                 severity="warning",
             ),
         )
+
+    async def _handle_goal_action(
+        self,
+        command: GoalActionCommand,
+        *,
+        seq_start: int,
+    ) -> LiveGatewayCommandResult:
+        runtime = _controller_goal_runtime(self.controller)
+        if runtime is None:
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-goal-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Goal runtime unavailable",
+                    detail="Attach the Raygent GoalRuntime handle before using goals.",
+                    severity="warning",
+                ),
+            )
+        session_id = command.session_id or str(
+            getattr(self.controller, "session_id", "live-sdk")
+        )
+        if command.action == "start" and not (command.objective or "").strip():
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-goal-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Goal objective required",
+                    detail="Goal start requires an objective.",
+                    severity="error",
+                ),
+            )
+        try:
+            detail, state_hint = await _invoke_goal_action(runtime, command)
+            return _goal_runtime_snapshot_events(
+                runtime,
+                session_id=session_id,
+                seq_start=seq_start,
+                detail=detail,
+                state_hint=state_hint,
+            )
+        except Exception as exc:
+            return _command_error_event(exc, command_type=command.type, seq=seq_start)
 
     def _snapshot(self, *, state: str) -> object:
         snapshot = getattr(self.controller, "snapshot", None)
@@ -210,6 +295,271 @@ def live_snapshot_to_events(
             )
         )
     return tuple(events)
+
+
+def _command_error_event(
+    exc: Exception,
+    *,
+    command_type: str,
+    seq: int,
+) -> LiveGatewayCommandResult:
+    return (
+        StatusNoticeEvent(
+            event_id=f"live-command-{seq:03d}",
+            seq=seq,
+            title="Live command failed",
+            detail=f"{command_type}: {exc}",
+            severity="error",
+        ),
+    )
+
+
+async def _invoke_goal_action(
+    runtime: object,
+    command: GoalActionCommand,
+) -> GoalInvokeResult:
+    if command.action == "status":
+        return ("goal status refreshed", None)
+    if command.action == "start":
+        result = await _call_goal_method(
+            runtime,
+            "start",
+            (command.objective or "").strip(),
+            goal_id=command.goal_id,
+        )
+        return ("goal started", result)
+    if command.action == "resume":
+        result = await _call_goal_method(
+            runtime,
+            "resume",
+            command.goal_id,
+            reason=command.reason or None,
+        )
+        return ("goal resumed", result)
+    if command.action == "pause":
+        result = await _call_goal_method(
+            runtime,
+            "pause",
+            reason=command.reason or None,
+        )
+        return ("goal paused", result)
+    if command.action == "cancel":
+        result = await _call_goal_method(
+            runtime,
+            "cancel",
+            command.goal_id,
+            reason=command.reason or None,
+        )
+        return ("goal cancelled", result)
+    if command.action == "run_until_idle":
+        result = await _call_goal_method(
+            runtime,
+            "run_until_idle",
+            max_continuations=command.max_continuations,
+        )
+        return (
+            f"goal continued: {getattr(result, 'stop_reason', 'unknown')}",
+            getattr(result, "state", None),
+        )
+    raise ValueError(f"unsupported goal action: {command.action}")
+
+
+async def _call_goal_method(
+    runtime: object,
+    name: str,
+    *args: object,
+    **kwargs: object,
+) -> object:
+    method = getattr(runtime, name, None)
+    if not callable(method):
+        raise TypeError(f"goal runtime must expose {name}(...)")
+    clean_kwargs = {
+        key: value
+        for key, value in kwargs.items()
+        if value is not None
+    }
+    result = method(*args, **clean_kwargs)
+    if isawaitable(result):
+        return await result
+    return result
+
+
+def _goal_runtime_snapshot_events(
+    runtime: object,
+    *,
+    session_id: str,
+    seq_start: int,
+    detail: str,
+    state_hint: object | None,
+) -> LiveGatewayCommandResult:
+    states = _goal_states_for_session(runtime, session_id, state_hint=state_hint)
+    if not states:
+        return (
+            StatusNoticeEvent(
+                event_id=f"live-goal-{seq_start:03d}",
+                seq=seq_start,
+                title="No goals for session",
+                detail=session_id,
+            ),
+        )
+
+    events: list[ProductEvent] = []
+    seq = seq_start
+    for index, state in enumerate(states):
+        events.append(
+            _goal_state_event(
+                state,
+                seq=seq,
+                detail=detail if index == 0 else "",
+            )
+        )
+        seq += 1
+        for goal_event in _goal_events_for_state(runtime, state)[-5:]:
+            events.append(_goal_runtime_event(goal_event, seq=seq))
+            seq += 1
+    return tuple(events)
+
+
+def _goal_states_for_session(
+    runtime: object,
+    session_id: str,
+    *,
+    state_hint: object | None,
+) -> tuple[object, ...]:
+    store = getattr(runtime, "store", None)
+    states: list[object] = []
+    if state_hint is not None:
+        states.append(state_hint)
+    active = _store_call(store, "get_active_for_session", session_id)
+    if active is not None:
+        states.append(active)
+    listed = _store_call(store, "list_for_session", session_id)
+    if listed is not None:
+        states.extend(tuple(listed))
+    by_goal_id: dict[str, object] = {}
+    for state in states:
+        goal_id = _required_str(getattr(state, "goal_id", ""))
+        if goal_id:
+            by_goal_id[goal_id] = state
+    return tuple(by_goal_id.values())
+
+
+def _goal_events_for_state(runtime: object, state: object) -> tuple[object, ...]:
+    store = getattr(runtime, "store", None)
+    goal_id = _required_str(getattr(state, "goal_id", ""))
+    listed = _store_call(store, "list_events", goal_id)
+    return tuple(listed or ())
+
+
+def _store_call(store: object, name: str, *args: object) -> object | None:
+    method = getattr(store, name, None)
+    if not callable(method):
+        return None
+    return method(*args)
+
+
+def _goal_state_event(
+    state: object,
+    *,
+    seq: int,
+    detail: str,
+) -> GoalStatusEvent:
+    goal_id = _required_str(getattr(state, "goal_id", "goal"))
+    session_id = _required_str(getattr(state, "session_id", "live-sdk"))
+    status = _required_str(getattr(state, "status", "unknown"))
+    return GoalStatusEvent(
+        event_id=f"live-goal-{seq:03d}",
+        seq=seq,
+        goal_id=goal_id,
+        session_id=session_id,
+        status=status,
+        objective=_short_goal_text(_goal_objective(state)),
+        detail=detail or _required_str(getattr(state, "last_reason", "")),
+        turn_count=_optional_int(getattr(state, "turn_count", None)),
+        tokens_used=_optional_int(getattr(state, "tokens_used", None)),
+        token_budget=_optional_int(getattr(state, "token_budget", None)),
+        blocked_turn_count=_optional_int(getattr(state, "blocked_turn_count", None)),
+        metadata=_safe_metadata(
+            ("time_used_s", getattr(state, "time_used_s", None)),
+            ("last_reason", getattr(state, "last_reason", None)),
+            ("artifact_count", len(tuple(getattr(state, "artifacts", ()) or ()))),
+            (
+                "pending_task_count",
+                len(tuple(getattr(state, "pending_task_ids", ()) or ())),
+            ),
+        ),
+    )
+
+
+def _goal_runtime_event(event: object, *, seq: int) -> GoalRuntimeEvent:
+    data = getattr(event, "data", {})
+    metadata = _metadata_from_mapping(data if isinstance(data, Mapping) else {})
+    return GoalRuntimeEvent(
+        event_id=f"live-goal-event-{seq:03d}",
+        seq=seq,
+        goal_id=_required_str(getattr(event, "goal_id", "goal")),
+        session_id=_required_str(getattr(event, "session_id", "live-sdk")),
+        event_type=_required_str(getattr(event, "type", "goal_event")),
+        status=_required_str(getattr(event, "status", "unknown")),
+        detail=f"sequence {getattr(event, 'sequence', seq)}",
+        metadata=metadata,
+    )
+
+
+def _controller_has_goal_runtime(controller: object) -> bool:
+    return _controller_goal_runtime(controller) is not None
+
+
+def _controller_goal_runtime(controller: object) -> object | None:
+    runtime = getattr(controller, "goal_runtime", None)
+    if runtime is not None:
+        return runtime
+    if bool(getattr(controller, "has_goal_runtime", False)):
+        return runtime
+    return None
+
+
+def _goal_objective(state: object) -> str:
+    spec = getattr(state, "spec", None)
+    return _required_str(getattr(spec, "objective", ""))
+
+
+def _short_goal_text(value: str, *, limit: int = 160) -> str:
+    if len(value) <= limit:
+        return value
+    return value[: max(0, limit - 1)] + "..."
+
+
+def _required_str(value: object) -> str:
+    return str(value) if value not in (None, "") else ""
+
+
+def _optional_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    return None
+
+
+def _safe_metadata(*items: tuple[str, object]) -> Metadata:
+    return tuple(
+        (key, value)
+        for key, value in items
+        if isinstance(value, str | int | float | bool) or value is None
+    )
+
+
+def _metadata_from_mapping(
+    mapping: Mapping[str, object],
+) -> Metadata:
+    return _safe_metadata(
+        *(
+            (str(key), value)
+            for key, value in mapping.items()
+            if isinstance(key, str) and key.lower() not in UNSAFE_GOAL_METADATA_KEYS
+        )
+    )
 
 
 def _timeline_event_to_product(

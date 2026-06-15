@@ -12,6 +12,9 @@ from raygent_tui.product import (
     FakeProductGateway,
     GatewayLogEvent,
     GatewayReadyEvent,
+    GoalActionCommand,
+    GoalRuntimeEvent,
+    GoalStatusEvent,
     PermissionDecisionCommand,
     PermissionRequestEvent,
     PermissionResultEvent,
@@ -108,6 +111,13 @@ class ProductContractTests(unittest.TestCase):
                 turn_id="turn-1",
                 reason="operator requested abort",
             ),
+            GoalActionCommand(
+                command_id="cmd-goal",
+                action="start",
+                session_id="session-1",
+                objective="ship RTUIR-004",
+                max_continuations=2,
+            ),
             ResumeSessionCommand(
                 command_id="cmd-005",
                 session_id="session-1",
@@ -140,6 +150,7 @@ class ProductContractTests(unittest.TestCase):
                 "permission.decide",
                 "approval.decide",
                 "turn.abort",
+                "goal.action",
                 "session.resume",
                 "object.select",
                 "summary.export",
@@ -150,11 +161,46 @@ class ProductContractTests(unittest.TestCase):
         self.assertEqual(payloads[1]["decision"], "allow")
         self.assertEqual(payloads[2]["decision"], "reject")
         self.assertEqual(payloads[3]["reason"], "operator requested abort")
-        self.assertEqual(payloads[4]["session_id"], "session-1")
-        self.assertEqual(payloads[5]["object_kind"], "artifact")
-        self.assertEqual(payloads[6]["destination"], "artifact.json")
-        self.assertEqual(payloads[7]["metadata"], {"source": "operator"})
+        self.assertEqual(payloads[4]["action"], "start")
+        self.assertEqual(payloads[4]["max_continuations"], 2)
+        self.assertEqual(payloads[5]["session_id"], "session-1")
+        self.assertEqual(payloads[6]["object_kind"], "artifact")
+        self.assertEqual(payloads[7]["destination"], "artifact.json")
+        self.assertEqual(payloads[8]["metadata"], {"source": "operator"})
         self.assertNotIn("bypassPermissions", repr(payloads))
+
+    def test_goal_events_are_activity_events_not_transcript(self) -> None:
+        status = GoalStatusEvent(
+            event_id="evt-goal",
+            seq=1,
+            goal_id="goal-1",
+            session_id="session-1",
+            status="active",
+            objective="ship RTUIR-004",
+            turn_count=1,
+            tokens_used=42,
+            metadata=(("artifact_count", 0),),
+        )
+        runtime_event = GoalRuntimeEvent(
+            event_id="evt-goal-runtime",
+            seq=2,
+            goal_id="goal-1",
+            session_id="session-1",
+            event_type="goal_created",
+            status="active",
+            metadata=(("turn_count", 1),),
+        )
+
+        status_payload = event_to_dict(status)
+        runtime_payload = event_to_dict(runtime_event)
+
+        self.assertEqual(status_payload["type"], "goal.status")
+        self.assertEqual(status_payload["channel"], "activity")
+        self.assertEqual(status_payload["metadata"], {"artifact_count": 0})
+        self.assertEqual(runtime_payload["type"], "goal.event")
+        self.assertEqual(runtime_payload["channel"], "activity")
+        self.assertFalse(is_transcript_event(status))
+        self.assertFalse(is_transcript_event(runtime_event))
 
     def test_gateway_logs_are_diagnostic_not_transcript(self) -> None:
         user = UserMessageEvent(

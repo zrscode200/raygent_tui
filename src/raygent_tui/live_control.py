@@ -75,6 +75,16 @@ class LiveSDKController:
         return self._attached
 
     @property
+    def goal_runtime(self) -> object | None:
+        return getattr(self._attached, "goal_runtime", None)
+
+    @property
+    def has_goal_runtime(self) -> bool:
+        return self.goal_runtime is not None or bool(
+            getattr(self._attached, "has_goal_runtime", False)
+        )
+
+    @property
     def permission_controller(self) -> LivePermissionController | None:
         return self._permission_controller
 
@@ -124,6 +134,7 @@ class LiveSDKController:
         *,
         on_recorded: Callable[[object], None] | None = None,
     ) -> LiveControlSnapshot:
+        self.begin_turn(prompt)
         adapter = await self._attached.run_prompt(
             prompt,
             callbacks=self.callbacks(on_recorded=on_recorded),

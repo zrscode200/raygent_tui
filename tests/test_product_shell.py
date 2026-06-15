@@ -13,6 +13,8 @@ from raygent_tui.product import (
     AssistantResultEvent,
     ArtifactAvailableEvent,
     GatewayLogEvent,
+    GoalRuntimeEvent,
+    GoalStatusEvent,
     ProductShellState,
     StatusNoticeEvent,
     SubmitPromptCommand,
@@ -29,7 +31,33 @@ from raygent_tui.product.shell import (
     RenewedProductApp,
     SelectableRow,
 )
-from raygent_tui.tui import run_control
+from raygent_tui.tui import run_control, run_live_sdk
+
+
+class FakeAttachedSDKSession:
+    session_id = "sdk-live"
+    model = "demo-model"
+    cwd = "/repo"
+    output_dir = "/tmp/raygent-tasks"
+    transcript_path = "/tmp/raygent-transcript.jsonl"
+    is_closed = False
+    tool_profile = "none"
+    context_profile = "none"
+    factory_mode = "raygent_factory"
+
+    def runtime_metadata_value(self, name: str) -> object | None:
+        values = {
+            "provider_profile": "custom",
+            "provider_import": "provider_module:build_provider",
+            "model": "demo-model",
+            "permissions": "default",
+            "persistence": "default",
+            "memory": "default",
+            "coordinator": "disabled",
+            "observability": "default",
+            "goal_runtime": "disabled",
+        }
+        return values.get(name)
 
 
 class ProductShellTests(unittest.TestCase):
@@ -71,6 +99,44 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.diagnostic_count, 1)
         self.assertEqual(state.inspector_title, "Diagnostics")
         self.assertEqual(state.inspector_lines, ("gateway.rpc: rpc heartbeat",))
+
+    def test_goal_events_render_in_activity_and_inspector(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    GoalStatusEvent(
+                        event_id="goal-status",
+                        seq=1,
+                        goal_id="goal-1",
+                        session_id="session-1",
+                        status="active",
+                        objective="ship RTUIR-004",
+                        turn_count=1,
+                        tokens_used=42,
+                    ),
+                    GoalRuntimeEvent(
+                        event_id="goal-event",
+                        seq=2,
+                        goal_id="goal-1",
+                        session_id="session-1",
+                        event_type="goal_created",
+                        status="active",
+                    ),
+                )
+            ),
+            "goal-1",
+        )
+
+        self.assertEqual(state.transcript, ())
+        self.assertIn("goal: active", tuple(row.label for row in state.activity))
+        self.assertIn(
+            "goal event: goal_created",
+            tuple(row.label for row in state.activity),
+        )
+        self.assertEqual(state.inspector_title, "Goal: goal-1")
+        rendered = "\n".join(state.inspector_lines)
+        self.assertIn("objective: ship RTUIR-004", rendered)
+        self.assertIn("tokens used: 42", rendered)
 
     def test_shell_state_has_stable_object_ids_for_selection(self) -> None:
         state = build_shell_state(default_fake_events())
@@ -400,6 +466,25 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.session_id, "sess-open")
         self.assertEqual(tuple(row.text for row in state.transcript), ("open selected replay",))
 
+    def test_run_live_sdk_feeds_initial_snapshot_to_shell(self) -> None:
+        with patch("raygent_tui.tui.run_renewed_product_shell", return_value=0) as run_shell:
+            code = run_live_sdk(
+                FakeAttachedSDKSession(),
+                "hello",
+                label="Raygent SDK: demo-model",
+                session_id="sdk-live",
+            )
+
+        self.assertEqual(code, 0)
+        kwargs = run_shell.call_args.kwargs
+        self.assertEqual(kwargs["mode_label"], "live sdk")
+        state = build_shell_state(kwargs["events"])
+        self.assertEqual(state.session_id, "sdk-live")
+        self.assertEqual(state.title, "Raygent SDK: demo-model")
+        self.assertEqual(state.repo, "/repo")
+        self.assertEqual(state.provider_model, "custom:demo-model")
+        self.assertEqual(state.transcript, ())
+
 
 class FakeCommandGateway:
     def __init__(self) -> None:
@@ -471,6 +556,35 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(TypeError):
             await runner.submit_prompt("hello")
+
+    async def test_live_app_composer_submits_prompt_through_gateway(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(events=(), gateway=gateway, mode_label="live")
+
+        result = await app.execute_composer_command("hello")
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.command, "prompt")
+        self.assertIsInstance(gateway.commands[0], SubmitPromptCommand)
+        self.assertEqual(
+            tuple(row.text for row in app.state.transcript),
+            ("hello", "fake response"),
+        )
+
+    async def test_live_app_composer_aborts_through_gateway(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(events=(), gateway=gateway, mode_label="live")
+
+        result = await app.execute_composer_command("/abort")
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.command, "abort")
+        self.assertIsInstance(gateway.commands[0], AbortTurnCommand)
+        self.assertEqual(app.state.status, "aborted")
+
+    async def test_live_app_requires_events_when_gateway_is_present(self) -> None:
+        with self.assertRaises(ValueError):
+            RenewedProductApp(state=build_shell_state(()), gateway=FakeCommandGateway())
 
 
 class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):

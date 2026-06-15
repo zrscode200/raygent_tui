@@ -58,12 +58,18 @@ class FakeSubmitOnlySession:
 
 
 class FakeLifecycleSession(FakeRaygentSession):
-    def __init__(self, events: list[object]) -> None:
+    def __init__(
+        self,
+        events: list[object],
+        *,
+        goal_runtime: object | None = None,
+    ) -> None:
         super().__init__(events)
         self.handles = SimpleNamespace(
             cwd="/repo-from-handles",
             output_dir="/tmp/raygent-tasks",
             transcript_path="/tmp/raygent-transcript.jsonl",
+            goal_runtime=goal_runtime,
         )
         self.is_closed = False
         self.aborted = False
@@ -223,6 +229,8 @@ class SDKSessionAdapterTests(unittest.TestCase):
         self.assertEqual(attached.cwd, "/repo-from-handles")
         self.assertEqual(attached.output_dir, "/tmp/raygent-tasks")
         self.assertEqual(attached.transcript_path, "/tmp/raygent-transcript.jsonl")
+        self.assertIsNone(attached.goal_runtime)
+        self.assertFalse(attached.has_goal_runtime)
         self.assertFalse(attached.is_closed)
         self.assertEqual(attached.tool_profile, "project")
         self.assertEqual(attached.context_profile, "environment")
@@ -239,6 +247,19 @@ class SDKSessionAdapterTests(unittest.TestCase):
         )
         self.assertEqual(session.close_kwargs, {"drain_memory_extractions_timeout_s": 1.0})
         self.assertTrue(attached.is_closed)
+
+    def test_factory_attach_exposes_goal_runtime_capability(self) -> None:
+        goal_runtime = object()
+        session = FakeLifecycleSession([], goal_runtime=goal_runtime)
+
+        attached = create_raygent_sdk_session(
+            create_raygent=lambda **_kwargs: session,
+            provider=object(),
+            model="demo-model",
+        )
+
+        self.assertIs(attached.goal_runtime, goal_runtime)
+        self.assertTrue(attached.has_goal_runtime)
 
     def test_factory_attach_can_add_permission_flow_to_config(self) -> None:
         original_config = FakeRaygentFactoryConfig(

@@ -9,8 +9,8 @@ from raygent_tui.product.shell import run_renewed_product_shell
 
 _RENEWED_PRODUCT_MESSAGE = (
     "The renewed Raygent TUI live control console is being rebuilt on "
-    "epic/renewed. Use tui/control for the renewed fake-gateway product shell; "
-    "this command remains staged until a later RTUIR-002 wave reconnects it."
+    "epic/renewed. Use live-sdk for local Raygent SDK attach, or control for "
+    "the replay workspace; this command remains staged."
 )
 
 
@@ -50,7 +50,22 @@ def run_live_sdk(
     session_id: str | None = None,
     permission_controller: object | None = None,
 ) -> int:
-    return _renewed_product_unavailable("live-sdk")
+    from raygent_tui.live_control import LiveSDKController
+    from raygent_tui.product.live_gateway import ProductLiveGateway
+
+    controller = LiveSDKController(
+        attached,  # type: ignore[arg-type]
+        prompt,
+        label=label,
+        session_id=session_id,
+        permission_controller=permission_controller,  # type: ignore[arg-type]
+    )
+    gateway = ProductLiveGateway(controller)
+    return run_renewed_product_shell(
+        events=gateway.snapshot_events(),
+        gateway=gateway,
+        mode_label="live sdk",
+    )
 
 
 def run_decisions() -> int:

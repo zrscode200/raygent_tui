@@ -12,6 +12,8 @@ from raygent_tui.product.events import (
     ErrorEvent,
     GatewayLogEvent,
     GatewayReadyEvent,
+    GoalRuntimeEvent,
+    GoalStatusEvent,
     PermissionRequestEvent,
     PermissionResultEvent,
     ProductEvent,
@@ -482,6 +484,64 @@ def build_shell_state(
                     event_id=event.event_id,
                 ),
             )
+        elif isinstance(event, GoalStatusEvent):
+            activity.append(
+                ActivityRow(
+                    object_id=event.goal_id,
+                    label=f"goal: {event.status}",
+                    detail=event.detail or event.objective or event.goal_id,
+                    event_id=event.event_id,
+                    tone=_goal_tone(event.status),
+                )
+            )
+            status = f"goal {event.status}"
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.goal_id,
+                    kind="goal",
+                    title=f"Goal: {event.goal_id}",
+                    lines=_clean_lines(
+                        f"status: {event.status}",
+                        f"objective: {event.objective or 'not provided'}",
+                        f"detail: {event.detail or 'not provided'}",
+                        _count_line("turns", event.turn_count),
+                        _count_line("tokens used", event.tokens_used),
+                        _count_line("token budget", event.token_budget),
+                        _count_line("blocked turns", event.blocked_turn_count),
+                        *_metadata_lines(event.metadata),
+                    ),
+                    event_id=event.event_id,
+                ),
+            )
+        elif isinstance(event, GoalRuntimeEvent):
+            object_id = event.event_id
+            activity.append(
+                ActivityRow(
+                    object_id=object_id,
+                    label=f"goal event: {event.event_type}",
+                    detail=event.detail or event.status,
+                    event_id=event.event_id,
+                    tone=_goal_tone(event.status),
+                )
+            )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=object_id,
+                    kind="goal",
+                    title=f"Goal Event: {event.event_type}",
+                    lines=_clean_lines(
+                        f"goal: {event.goal_id}",
+                        f"status: {event.status}",
+                        event.detail,
+                        *_metadata_lines(event.metadata),
+                    ),
+                    event_id=event.event_id,
+                ),
+            )
         elif isinstance(event, ArtifactAvailableEvent):
             activity.append(
                 ActivityRow(
@@ -793,6 +853,12 @@ def _duration_line(duration_ms: int | None) -> str | None:
     return f"duration: {duration_ms}ms"
 
 
+def _count_line(label: str, value: int | None) -> str | None:
+    if value is None:
+        return None
+    return f"{label}: {value}"
+
+
 def _choices_line(choices: tuple[object, ...]) -> str | None:
     labels = tuple(getattr(choice, "label", "") for choice in choices)
     labels = tuple(label for label in labels if label)
@@ -832,6 +898,14 @@ def _tool_tone(status: str) -> ActivityTone:
     if status == "failed":
         return "error"
     if status in {"succeeded", "cancelled"}:
+        return "success"
+    return "info"
+
+
+def _goal_tone(status: str) -> ActivityTone:
+    if status in {"failed", "blocked", "cancelled"}:
+        return "error"
+    if status in {"complete", "paused", "budget_limited", "usage_limited"}:
         return "success"
     return "info"
 

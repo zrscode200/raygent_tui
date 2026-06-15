@@ -39,6 +39,8 @@ class LiveSDKLaunchConfig:
     enable_bash: bool = False
     permission_mode: LiveSDKPermissionMode = "default"
     provider_profile: ProviderProfileId = "custom"
+    enable_goal_runtime: bool = False
+    goal_runtime_install_on_create: bool = False
 
 
 @dataclass
@@ -147,13 +149,24 @@ def create_live_sdk_session(
         factory_kwargs["permission_context"] = _permission_context(
             mode=config.permission_mode
         )
+    if config.enable_goal_runtime:
+        factory_kwargs["goal_runtime_options"] = _goal_runtime_options(
+            install_on_create=config.goal_runtime_install_on_create
+        )
     if permission_responder is not None and config.tools != "none":
         factory_kwargs["permission_responder"] = permission_responder
+    runtime_metadata = runtime_profile.runtime_metadata()
+    runtime_metadata["goal_runtime"] = (
+        "enabled" if config.enable_goal_runtime else "disabled"
+    )
+    runtime_metadata["goal_runtime_install_on_create"] = (
+        config.enable_goal_runtime and config.goal_runtime_install_on_create
+    )
     return create_raygent_sdk_session(
         **factory_kwargs,
         tool_profile=config.tools,
         context_profile=config.context,
-        runtime_metadata=runtime_profile.runtime_metadata(),
+        runtime_metadata=runtime_metadata,
     )
 
 
@@ -259,3 +272,18 @@ def _permission_context(*, mode: LiveSDKPermissionMode) -> object:
             "raygent_harness.core.permissions does not expose ToolPermissionContext."
         )
     return context(mode=mode)
+
+
+def _goal_runtime_options(*, install_on_create: bool) -> object:
+    try:
+        sdk_module = import_module("raygent_harness.sdk")
+    except ModuleNotFoundError as exc:
+        raise ProviderLoadError(
+            "raygent_harness.sdk is required for Raygent goal runtime options."
+        ) from exc
+    options = getattr(sdk_module, "RaygentGoalRuntimeOptions", None)
+    if not callable(options):
+        raise ProviderLoadError(
+            "raygent_harness.sdk does not expose RaygentGoalRuntimeOptions."
+        )
+    return options(install_on_create=install_on_create)

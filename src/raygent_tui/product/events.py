@@ -189,6 +189,38 @@ class PermissionResultEvent:
 
 
 @dataclass(frozen=True)
+class GoalStatusEvent:
+    event_id: str
+    seq: int
+    goal_id: str
+    session_id: str
+    status: str
+    objective: str = ""
+    detail: str = ""
+    turn_count: int | None = None
+    tokens_used: int | None = None
+    token_budget: int | None = None
+    blocked_turn_count: int | None = None
+    metadata: Metadata = ()
+    type: Literal["goal.status"] = field(default="goal.status", init=False)
+    channel: Literal["activity"] = field(default="activity", init=False)
+
+
+@dataclass(frozen=True)
+class GoalRuntimeEvent:
+    event_id: str
+    seq: int
+    goal_id: str
+    session_id: str
+    event_type: str
+    status: str
+    detail: str = ""
+    metadata: Metadata = ()
+    type: Literal["goal.event"] = field(default="goal.event", init=False)
+    channel: Literal["activity"] = field(default="activity", init=False)
+
+
+@dataclass(frozen=True)
 class ArtifactAvailableEvent:
     event_id: str
     seq: int
@@ -254,6 +286,8 @@ ProductEvent: TypeAlias = Union[
     ApprovalResultEvent,
     PermissionRequestEvent,
     PermissionResultEvent,
+    GoalStatusEvent,
+    GoalRuntimeEvent,
     ArtifactAvailableEvent,
     StatusNoticeEvent,
     ErrorEvent,
@@ -324,6 +358,8 @@ __all__ = [
     "EventSeverity",
     "GatewayLogEvent",
     "GatewayReadyEvent",
+    "GoalRuntimeEvent",
+    "GoalStatusEvent",
     "Metadata",
     "MetadataValue",
     "PermissionRequestEvent",

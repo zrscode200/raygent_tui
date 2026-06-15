@@ -17,6 +17,14 @@ ObjectKind: TypeAlias = Literal[
     "run",
     "goal",
 ]
+GoalAction: TypeAlias = Literal[
+    "start",
+    "resume",
+    "pause",
+    "cancel",
+    "status",
+    "run_until_idle",
+]
 
 
 @dataclass(frozen=True)
@@ -36,6 +44,18 @@ class AbortTurnCommand:
     turn_id: str | None = None
     reason: str = ""
     type: Literal["turn.abort"] = field(default="turn.abort", init=False)
+
+
+@dataclass(frozen=True)
+class GoalActionCommand:
+    command_id: str
+    action: GoalAction
+    session_id: str | None = None
+    objective: str | None = None
+    goal_id: str | None = None
+    reason: str = ""
+    max_continuations: int | None = None
+    type: Literal["goal.action"] = field(default="goal.action", init=False)
 
 
 @dataclass(frozen=True)
@@ -95,6 +115,7 @@ class SetModelProfileCommand:
 ProductCommand: TypeAlias = Union[
     SubmitPromptCommand,
     AbortTurnCommand,
+    GoalActionCommand,
     PermissionDecisionCommand,
     ApprovalDecisionCommand,
     ResumeSessionCommand,
@@ -143,6 +164,8 @@ __all__ = [
     "AbortTurnCommand",
     "ApprovalDecisionCommand",
     "ExportSummaryCommand",
+    "GoalAction",
+    "GoalActionCommand",
     "ObjectKind",
     "PermissionDecisionCommand",
     "ProductCommand",

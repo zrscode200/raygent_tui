@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 from raygent_tui.domain import (
     DecisionSummary,
@@ -11,8 +12,10 @@ from raygent_tui.domain import (
 )
 from raygent_tui.product import (
     AbortTurnCommand,
+    GoalActionCommand,
     ProductLiveGateway,
     SubmitPromptCommand,
+    build_shell_state,
     event_to_dict,
     live_snapshot_to_events,
     transcript_events,
@@ -88,6 +91,118 @@ class FakeLiveController:
         self.aborted = True
 
 
+class FailingLiveController(FakeLiveController):
+    async def run_turn(self, prompt: str) -> FakeSnapshot:
+        raise RuntimeError(f"failed prompt: {prompt}")
+
+
+@dataclass(frozen=True)
+class FakeGoalSpec:
+    objective: str
+
+
+@dataclass(frozen=True)
+class FakeGoalState:
+    goal_id: str
+    session_id: str
+    status: str
+    spec: FakeGoalSpec
+    turn_count: int = 0
+    tokens_used: int = 0
+    token_budget: int | None = None
+    blocked_turn_count: int = 0
+    time_used_s: float = 0.0
+    last_reason: str | None = None
+    artifacts: tuple[object, ...] = ()
+    pending_task_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class FakeGoalEvent:
+    goal_id: str
+    session_id: str
+    type: str = "goal_created"
+    status: str = "active"
+    sequence: int = 1
+    data: dict[str, object] | None = None
+
+
+class FakeGoalStore:
+    def __init__(self) -> None:
+        self.states: list[FakeGoalState] = []
+        self.events: list[FakeGoalEvent] = []
+
+    def get_active_for_session(self, session_id: str) -> FakeGoalState | None:
+        return next(
+            (
+                state
+                for state in self.states
+                if state.session_id == session_id and state.status == "active"
+            ),
+            None,
+        )
+
+    def list_for_session(self, session_id: str) -> tuple[FakeGoalState, ...]:
+        return tuple(state for state in self.states if state.session_id == session_id)
+
+    def list_events(self, goal_id: str | None = None) -> tuple[FakeGoalEvent, ...]:
+        if goal_id is None:
+            return tuple(self.events)
+        return tuple(event for event in self.events if event.goal_id == goal_id)
+
+
+class FakeGoalRuntime:
+    def __init__(self) -> None:
+        self.store = FakeGoalStore()
+        self.started: list[str] = []
+        self.max_continuations: int | None = None
+
+    def start(self, objective: str, *, goal_id: str | None = None) -> FakeGoalState:
+        self.started.append(objective)
+        state = FakeGoalState(
+            goal_id=goal_id or "goal-1",
+            session_id="sdk-session",
+            status="active",
+            spec=FakeGoalSpec(objective),
+            turn_count=1,
+            tokens_used=42,
+        )
+        self.store.states.append(state)
+        self.store.events.append(
+            FakeGoalEvent(
+                goal_id=state.goal_id,
+                session_id=state.session_id,
+                data={
+                    "turn_count": state.turn_count,
+                    "tokens_used": state.tokens_used,
+                    "prompt": "raw objective must stay out",
+                },
+            )
+        )
+        return state
+
+    async def run_until_idle(
+        self,
+        *,
+        max_continuations: int | None = None,
+    ) -> object:
+        self.max_continuations = max_continuations
+        state = self.store.get_active_for_session("sdk-session")
+        return SimpleNamespace(
+            state=state,
+            stop_reason="max_continuations_reached",
+        )
+
+
+class FakeGoalController(FakeLiveController):
+    session_id = "sdk-session"
+
+    def __init__(self, runtime: FakeGoalRuntime) -> None:
+        super().__init__()
+        self.goal_runtime = runtime
+        self.has_goal_runtime = True
+
+
 class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
     def test_live_snapshot_maps_runtime_facts_to_product_events(self) -> None:
         events = live_snapshot_to_events(FakeSnapshot(), seq_start=10)
@@ -130,6 +245,78 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(controller.aborted)
         self.assertEqual(controller.snapshot_states[-1], "aborted")
         self.assertEqual(events[0].seq, 20)
+
+    async def test_controller_errors_become_status_events(self) -> None:
+        gateway = ProductLiveGateway(FailingLiveController())
+
+        events = await gateway.handle_command(
+            SubmitPromptCommand(command_id="cmd-err", prompt="hello"),
+            seq_start=30,
+        )
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].type, "status.notice")
+        self.assertEqual(events[0].seq, 30)
+        self.assertEqual(events[0].severity, "error")
+        self.assertIn("prompt.submit", events[0].detail)
+
+    async def test_goal_action_without_runtime_returns_warning(self) -> None:
+        gateway = ProductLiveGateway(FakeLiveController())
+
+        events = await gateway.handle_command(
+            GoalActionCommand(command_id="goal-status", action="status"),
+            seq_start=40,
+        )
+
+        self.assertEqual(events[0].type, "status.notice")
+        self.assertEqual(events[0].severity, "warning")
+        self.assertIn("unavailable", events[0].title.lower())
+
+    async def test_goal_start_maps_runtime_state_and_events(self) -> None:
+        runtime = FakeGoalRuntime()
+        gateway = ProductLiveGateway(FakeGoalController(runtime))
+
+        events = await gateway.handle_command(
+            GoalActionCommand(
+                command_id="goal-start",
+                action="start",
+                objective="ship RTUIR-004",
+                session_id="sdk-session",
+            ),
+            seq_start=50,
+        )
+        payloads = tuple(event_to_dict(event) for event in events)
+        shell_state = build_shell_state(events)
+
+        self.assertEqual(runtime.started, ["ship RTUIR-004"])
+        self.assertIn("goal.action", gateway.capabilities.as_tuple())
+        self.assertIn("goal.status", tuple(payload["type"] for payload in payloads))
+        self.assertIn("goal.event", tuple(payload["type"] for payload in payloads))
+        goal_event_payload = next(
+            payload for payload in payloads if payload["type"] == "goal.event"
+        )
+        self.assertNotIn("prompt", goal_event_payload["metadata"])
+        self.assertEqual(shell_state.transcript, ())
+        self.assertIn("goal: active", tuple(row.label for row in shell_state.activity))
+
+    async def test_goal_run_until_idle_is_explicit_and_bounded(self) -> None:
+        runtime = FakeGoalRuntime()
+        runtime.start("ship RTUIR-004")
+        gateway = ProductLiveGateway(FakeGoalController(runtime))
+
+        events = await gateway.handle_command(
+            GoalActionCommand(
+                command_id="goal-idle",
+                action="run_until_idle",
+                session_id="sdk-session",
+                max_continuations=2,
+            ),
+            seq_start=60,
+        )
+
+        self.assertEqual(runtime.max_continuations, 2)
+        status = next(event for event in events if event.type == "goal.status")
+        self.assertIn("continued", status.detail)
 
     def test_permission_results_map_to_allow_or_deny(self) -> None:
         snapshot = FakeSnapshot(

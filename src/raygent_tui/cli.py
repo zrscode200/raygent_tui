@@ -21,8 +21,8 @@ from .runtime import RuntimeCommand
 
 _RENEWED_PRODUCT_MESSAGE = (
     "The renewed Raygent TUI live control console is being rebuilt on "
-    "epic/renewed. Use tui/control for the renewed fake-gateway product shell; "
-    "this command remains staged until a later RTUIR-002 wave reconnects it."
+    "epic/renewed. Use live-sdk for local Raygent SDK attach, or control for "
+    "the replay workspace; this command remains staged."
 )
 
 
@@ -134,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     live_sdk = subparsers.add_parser(
         "live-sdk",
-        help="report renewed live SDK product layer status",
+        help="open the renewed live SDK product shell",
     )
     live_sdk.add_argument(
         "--provider",
@@ -153,8 +153,8 @@ def build_parser() -> argparse.ArgumentParser:
             "credentials, and network policy"
         ),
     )
-    live_sdk.add_argument("--prompt", help="legacy prompt to run; ignored during renewal")
-    live_sdk.add_argument("--cwd", help="legacy Raygent session cwd; ignored during renewal")
+    live_sdk.add_argument("--prompt", help="initial prompt for the renewed live shell")
+    live_sdk.add_argument("--cwd", help="Raygent session cwd")
     live_sdk.add_argument("--session-id", help="optional Raygent session id")
     live_sdk.add_argument(
         "--context",
@@ -178,6 +178,16 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("default", "acceptEdits", "dontAsk", "plan"),
         default="default",
         help="Raygent permission mode for live SDK tools; bypassPermissions is not exposed",
+    )
+    live_sdk.add_argument(
+        "--enable-goal-runtime",
+        action="store_true",
+        help="attach Raygent's opt-in GoalRuntime handle to the live SDK session",
+    )
+    live_sdk.add_argument(
+        "--goal-runtime-install-on-create",
+        action="store_true",
+        help="install goal tools/context when the GoalRuntime handle is attached",
     )
 
     decisions = subparsers.add_parser(
@@ -293,7 +303,53 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if command == "live-sdk":
-        return _renewed_product_unavailable("live-sdk")
+        if not _terminal_available():
+            print("The TUI requires a terminal.", file=sys.stderr)
+            return 2
+        from .live_sdk import (
+            LivePermissionController,
+            LiveSDKLaunchConfig,
+            ProviderLoadError,
+            create_live_sdk_session,
+        )
+        from .tui import run_live_sdk
+
+        config = LiveSDKLaunchConfig(
+            provider=args.provider,
+            model=args.model,
+            prompt=args.prompt or "",
+            cwd=args.cwd or ".",
+            session_id=args.session_id,
+            context=args.context,
+            tools=args.tools,
+            enable_bash=args.enable_bash,
+            permission_mode=args.permission_mode,
+            provider_profile=args.provider_profile,
+            enable_goal_runtime=args.enable_goal_runtime,
+            goal_runtime_install_on_create=args.goal_runtime_install_on_create,
+        )
+        permission_controller = (
+            LivePermissionController() if args.tools != "none" else None
+        )
+        try:
+            attached = create_live_sdk_session(
+                config,
+                permission_responder=(
+                    permission_controller.respond
+                    if permission_controller is not None
+                    else None
+                ),
+            )
+        except (ProviderLoadError, ValueError) as exc:
+            print(f"could not create live SDK session: {exc}", file=sys.stderr)
+            return 2
+        return run_live_sdk(
+            attached,
+            config.prompt,
+            label=f"Raygent SDK: {attached.model or config.model}",
+            session_id=args.session_id,
+            permission_controller=permission_controller,
+        )
 
     if command == "decisions":
         return _renewed_product_unavailable("decisions")
