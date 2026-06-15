@@ -1227,6 +1227,27 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(len(reset.state.transcript), 0)
         self.assertEqual(gateway.commands, [])
 
+    async def test_live_app_composer_keeps_safe_artifact_commands_local(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=default_fake_events(),
+            gateway=gateway,
+            mode_label="live",
+        )
+
+        artifacts = await app.execute_composer_command("/artifacts")
+        export = await app.execute_composer_command("/export artifact artifact-001")
+        sessions = await app.execute_composer_command("/sessions")
+
+        self.assertEqual(artifacts.status, "ok")
+        self.assertEqual(artifacts.command, "artifacts")
+        self.assertIn("artifact-001 [summary/available]", artifacts.detail)
+        self.assertEqual(export.status, "ok")
+        self.assertEqual(export.command, "export")
+        self.assertIsNotNone(export.export_payload)
+        self.assertEqual(sessions.status, "ok")
+        self.assertEqual(gateway.commands, [])
+
     async def test_live_app_composer_can_decide_selected_permission(self) -> None:
         gateway = FakeCommandGateway()
         app = RenewedProductApp(

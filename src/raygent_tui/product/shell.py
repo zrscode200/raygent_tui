@@ -481,8 +481,8 @@ class RenewedProductApp(App[None]):
             command="unknown",
             status="error",
             detail=(
-                "replay commands: /sessions, /search <query>, /export, /reset; "
-                "live prompt submit remains staged"
+                "replay commands: /sessions, /artifacts, /search <query>, "
+                "/export, /open, /reset; live prompt submit remains staged"
             ),
             state=self.state,
         )
@@ -498,6 +498,10 @@ class RenewedProductApp(App[None]):
             )
         if self.command_runner is None:
             return self.execute_replay_command(raw)
+
+        safe_result = self._safe_local_command(raw)
+        if safe_result is not None:
+            return safe_result
 
         if raw == "/open" or raw.startswith("/open ") or raw.startswith("open "):
             target = raw.removeprefix("/open").removeprefix("open").strip()
@@ -652,6 +656,17 @@ class RenewedProductApp(App[None]):
         self.search_result = search_shell_state(self.base_state, self.search_query)
         self.state = self.search_result.state
 
+    def _safe_local_command(self, raw: str) -> ReplayShellCommandResult | None:
+        if raw in {"/sessions", "sessions", "/artifacts", "artifacts"}:
+            return self.execute_replay_command(raw)
+        if raw in {"/export", "/export selected", "export"}:
+            return self.execute_replay_command(raw)
+        if raw.startswith("/export artifact ") or raw.startswith("export artifact "):
+            return self.execute_replay_command(raw)
+        if raw.startswith("/export ") or raw.startswith("export "):
+            return self.execute_replay_command(raw)
+        return None
+
     def _workspace_label(self) -> str:
         label = self.mode_label.casefold()
         if "fake" in label:
@@ -667,10 +682,13 @@ class RenewedProductApp(App[None]):
     def _composer_placeholder(self) -> str:
         if self.command_runner is not None:
             return (
-                "Message Raygent; /refresh /abort /search /reset "
-                "/allow selected /deny selected /goal"
+                "Message Raygent; /refresh /abort /search /artifacts /export "
+                "/reset /allow selected /deny selected /goal"
             )
-        return "Replay commands: /sessions, /search <query>, /export, /reset"
+        return (
+            "Replay commands: /sessions, /artifacts, /search <query>, "
+            "/export, /open, /reset"
+        )
 
 
 def run_renewed_product_shell(
