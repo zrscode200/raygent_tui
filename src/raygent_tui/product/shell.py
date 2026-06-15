@@ -165,11 +165,13 @@ class SelectableRow(Static):
         content: str,
         *,
         object_id: str,
+        action_command: str | None = None,
         classes: str | None = None,
     ) -> None:
         row_classes = "selectable" if classes is None else f"selectable {classes}"
         super().__init__(content, classes=row_classes, markup=False)
         self.selection_object_id = object_id
+        self.action_command = action_command
 
 
 class RenewedProductApp(App[None]):
@@ -258,6 +260,18 @@ class RenewedProductApp(App[None]):
     .error {
         color: #ff8d8d;
     }
+
+    .primary {
+        color: #8fb3ff;
+    }
+
+    .danger {
+        color: #ff8d8d;
+    }
+
+    .disabled {
+        color: #6f7b8d;
+    }
     """
 
     BINDINGS = [("q", "quit", "Quit")]
@@ -325,6 +339,19 @@ class RenewedProductApp(App[None]):
                             classes=self._selection_class(row.object_id),
                         )
                 with Vertical(id="activity"):
+                    yield Static("Controls", classes="section-title")
+                    if self.state.actions:
+                        for row in self.state.actions:
+                            command = row.command if row.enabled else None
+                            suffix = row.command if row.enabled else "unavailable"
+                            yield SelectableRow(
+                                f"{row.label}\n{row.detail}\n{suffix}\n",
+                                object_id=row.action_id,
+                                action_command=command,
+                                classes=f"{row.tone} {self._selection_class(row.action_id)}",
+                            )
+                    else:
+                        yield Static("No live controls available.", classes="muted")
                     yield Static("Live Activity", classes="section-title")
                     for row in self.state.activity:
                         yield SelectableRow(
@@ -541,7 +568,23 @@ class RenewedProductApp(App[None]):
             state=self.state,
         )
 
+    async def activate_action(self, action_id: str) -> ReplayShellCommandResult:
+        action = next(
+            (row for row in self.state.actions if row.action_id == action_id),
+            None,
+        )
+        if action is None:
+            return _live_command_error("action", f"unknown action: {action_id}", self.state)
+        if not action.enabled:
+            return _live_command_error("action", f"action unavailable: {action.label}", self.state)
+        return await self.execute_composer_command(action.command)
+
     def on_click(self, event: events.Click) -> None:
+        action_command = getattr(event.widget, "action_command", None)
+        if action_command:
+            self.run_worker(self.execute_composer_command(action_command))
+            event.stop()
+            return
         object_id = getattr(event.widget, "selection_object_id", None)
         if object_id:
             self.select_object(object_id)

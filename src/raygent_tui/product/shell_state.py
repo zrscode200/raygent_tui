@@ -28,7 +28,15 @@ from raygent_tui.product.events import (
 
 TranscriptRole = Literal["user", "assistant"]
 ActivityTone = Literal["info", "waiting", "success", "error"]
-SearchMatchKind = Literal["session", "transcript", "activity", "diagnostic", "detail"]
+ActionTone = Literal["primary", "normal", "danger", "disabled"]
+SearchMatchKind = Literal[
+    "session",
+    "action",
+    "transcript",
+    "activity",
+    "diagnostic",
+    "detail",
+]
 SessionKind = Literal["live", "replay", "discovery"]
 UNSAFE_DETAIL_KEYS = frozenset(
     {
@@ -90,6 +98,16 @@ class SessionRow:
 
 
 @dataclass(frozen=True)
+class ActionRow:
+    action_id: str
+    label: str
+    detail: str
+    command: str
+    enabled: bool = True
+    tone: ActionTone = "normal"
+
+
+@dataclass(frozen=True)
 class ObjectDetail:
     object_id: str
     kind: str
@@ -130,6 +148,7 @@ class ProductShellState:
     provider_model: str
     status: str
     sessions: tuple[SessionRow, ...]
+    actions: tuple[ActionRow, ...]
     transcript: tuple[TranscriptRow, ...]
     activity: tuple[ActivityRow, ...]
     diagnostics: tuple[DiagnosticRow, ...]
@@ -163,7 +182,7 @@ class ProductShellState:
                 f"{row.source}: {row.message}"
                 for row in self.diagnostics[:4]
             )
-        return ("Select an activity or transcript row for details.",)
+        return ("Select a workspace, action, activity, or transcript row for details.",)
 
 
 def build_shell_state(
@@ -684,17 +703,28 @@ def build_shell_state(
                 ),
             )
 
+    rendered_sessions = tuple(sessions)
+    rendered_object_details = tuple(object_details)
+    actions = _action_rows(
+        session_id=session_id,
+        status=status,
+        sessions=rendered_sessions,
+        selected_object_id=selected_object_id,
+        object_details=rendered_object_details,
+    )
+
     return ProductShellState(
         session_id=session_id,
         title=title,
         repo=repo,
         provider_model=provider_model,
         status=status,
-        sessions=tuple(sessions),
+        sessions=rendered_sessions,
+        actions=actions,
         transcript=tuple(transcript),
         activity=tuple(activity),
         diagnostics=tuple(diagnostics),
-        object_details=tuple(object_details),
+        object_details=rendered_object_details,
         selected_object_id=selected_object_id,
     )
 
@@ -704,10 +734,10 @@ def select_shell_object(
     object_id: str | None,
 ) -> ProductShellState:
     if object_id is None:
-        return replace(state, selected_object_id=None)
+        return _replace_selection(state, None)
     if object_detail_for_id(state, object_id) is None:
-        return replace(state, selected_object_id=None)
-    return replace(state, selected_object_id=object_id)
+        return _replace_selection(state, None)
+    return _replace_selection(state, object_id)
 
 
 def search_shell_state(
@@ -720,6 +750,7 @@ def search_shell_state(
 
     matches: list[SearchMatch] = []
     matched_object_ids: set[str] = set()
+    matched_action_ids: set[str] = set()
 
     for row in state.sessions:
         if _search_match(
@@ -739,6 +770,25 @@ def search_shell_state(
                 )
             )
             matched_object_ids.add(row.session_id)
+
+    for row in state.actions:
+        if _search_match(
+            normalized_query,
+            row.label,
+            row.detail,
+            row.command,
+            row.action_id,
+        ):
+            matches.append(
+                SearchMatch(
+                    object_id=row.action_id,
+                    kind="action",
+                    title=row.label,
+                    excerpt=row.detail,
+                    event_id=row.action_id,
+                )
+            )
+            matched_action_ids.add(row.action_id)
 
     for row in state.transcript:
         if _search_match(normalized_query, row.role, row.text, row.object_id):
@@ -798,6 +848,9 @@ def search_shell_state(
         sessions=tuple(
             row for row in state.sessions if row.session_id in matched_object_ids
         ),
+        actions=tuple(
+            row for row in state.actions if row.action_id in matched_action_ids
+        ),
         transcript=tuple(
             row for row in state.transcript if row.object_id in matched_object_ids
         ),
@@ -837,6 +890,23 @@ def object_detail_for_id(
     )
 
 
+def _replace_selection(
+    state: ProductShellState,
+    selected_object_id: str | None,
+) -> ProductShellState:
+    return replace(
+        state,
+        selected_object_id=selected_object_id,
+        actions=_action_rows(
+            session_id=state.session_id,
+            status=state.status,
+            sessions=state.sessions,
+            selected_object_id=selected_object_id,
+            object_details=state.object_details,
+        ),
+    )
+
+
 def _upsert_session_row(
     sessions: list[SessionRow],
     indexes: dict[str, int],
@@ -862,6 +932,112 @@ def _update_session_status(
         return
     row = sessions[existing]
     sessions[existing] = replace(row, status=status)
+
+
+def _action_rows(
+    *,
+    session_id: str,
+    status: str,
+    sessions: tuple[SessionRow, ...],
+    selected_object_id: str | None,
+    object_details: tuple[ObjectDetail, ...],
+) -> tuple[ActionRow, ...]:
+    active = next((row for row in sessions if row.session_id == session_id), None)
+    if active is None or active.kind != "live":
+        return ()
+    capabilities = active.capabilities
+    rows: list[ActionRow] = [
+        ActionRow(
+            action_id="action.refresh",
+            label="Refresh",
+            detail="Pull the latest live Raygent state.",
+            command="/refresh",
+            tone="primary",
+        ),
+        ActionRow(
+            action_id="action.search",
+            label="Search",
+            detail="Type /search <query> in the composer.",
+            command="/search ",
+            enabled=False,
+            tone="disabled",
+        ),
+        ActionRow(
+            action_id="action.reset",
+            label="Reset View",
+            detail="Clear selection and search filters.",
+            command="/reset",
+        ),
+    ]
+    if "turn.abort" in capabilities:
+        running = status == "running"
+        rows.append(
+            ActionRow(
+                action_id="action.abort",
+                label="Abort",
+                detail="Request abort for the active live turn.",
+                command="/abort",
+                enabled=running,
+                tone="danger" if running else "disabled",
+            )
+        )
+    selected_permission = _selected_pending_permission_id(
+        selected_object_id,
+        object_details,
+    )
+    if "permission.decide" in capabilities:
+        detail = (
+            f"Resolve selected request {selected_permission}."
+            if selected_permission
+            else "Select a pending permission request first."
+        )
+        rows.extend(
+            (
+                ActionRow(
+                    action_id="action.permission.allow",
+                    label="Allow Selected",
+                    detail=detail,
+                    command="/allow selected",
+                    enabled=selected_permission is not None,
+                    tone="primary" if selected_permission else "disabled",
+                ),
+                ActionRow(
+                    action_id="action.permission.deny",
+                    label="Deny Selected",
+                    detail=detail,
+                    command="/deny selected",
+                    enabled=selected_permission is not None,
+                    tone="danger" if selected_permission else "disabled",
+                ),
+            )
+        )
+    if "goal.action" in capabilities:
+        rows.append(
+            ActionRow(
+                action_id="action.goal.status",
+                label="Goal Status",
+                detail="Refresh Raygent-owned goal runtime state.",
+                command="/goal status",
+            )
+        )
+    return tuple(rows)
+
+
+def _selected_pending_permission_id(
+    selected_object_id: str | None,
+    object_details: tuple[ObjectDetail, ...],
+) -> str | None:
+    if selected_object_id is None:
+        return None
+    detail = next(
+        (item for item in object_details if item.object_id == selected_object_id),
+        None,
+    )
+    if detail is None or detail.kind != "permission":
+        return None
+    if not detail.title.startswith("Permission:"):
+        return None
+    return detail.object_id
 
 
 def _upsert_object_detail(
@@ -1030,6 +1206,7 @@ def _goal_tone(status: str) -> ActivityTone:
 
 
 __all__ = [
+    "ActionRow",
     "ActivityRow",
     "DiagnosticRow",
     "ObjectDetail",

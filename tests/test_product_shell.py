@@ -167,10 +167,11 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.session_id, "renewed")
         self.assertEqual(state.title, "Renewed Raygent Session")
         self.assertEqual(state.sessions, ())
+        self.assertEqual(state.actions, ())
         self.assertEqual(state.object_details, ())
         self.assertEqual(state.transcript, ())
         self.assertEqual(state.activity, ())
-        self.assertEqual(state.inspector_lines, ("Select an activity or transcript row for details.",))
+        self.assertEqual(state.inspector_lines, ("Select a workspace, action, activity, or transcript row for details.",))
 
     def test_shell_state_maps_discovered_sessions_to_workspace_rows(self) -> None:
         events = session_discovery_to_events(
@@ -201,6 +202,7 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.sessions[0].provider_model, "debug")
         self.assertEqual(state.sessions[0].kind, "discovery")
         self.assertEqual(state.sessions[0].status, "discovered")
+        self.assertEqual(state.actions, ())
         self.assertEqual(state.transcript, ())
 
     def test_shell_state_maps_live_session_to_workspace_row(self) -> None:
@@ -246,6 +248,15 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(row.cwd, "/repo")
         self.assertEqual(row.provider_model, "deepseek:deepseek-v4-flash")
         self.assertIn("prompt.submit", row.capabilities)
+        self.assertIn(
+            ("/refresh", "/search ", "/reset", "/abort"),
+            (tuple(action.command for action in state.actions[:4]),),
+        )
+        abort = next(action for action in state.actions if action.action_id == "action.abort")
+        self.assertTrue(abort.enabled)
+        self.assertEqual(abort.tone, "danger")
+        search = next(action for action in state.actions if action.action_id == "action.search")
+        self.assertFalse(search.enabled)
         self.assertEqual(state.transcript, ())
         self.assertEqual(state.inspector_title, "Session: Raygent SDK Live")
         rendered = "\n".join(state.inspector_lines)
@@ -253,6 +264,52 @@ class ProductShellTests(unittest.TestCase):
         self.assertIn("status: live", rendered)
         self.assertIn("provider: deepseek:deepseek-v4-flash", rendered)
         self.assertNotIn("secret", rendered.lower())
+
+    def test_selected_pending_permission_enables_visible_decision_actions(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    GatewayReadyEvent(
+                        event_id="gateway-live",
+                        seq=1,
+                        session_id="sdk-live",
+                        capabilities=("prompt.submit", "permission.decide"),
+                    ),
+                    SessionInfoEvent(
+                        event_id="session-live",
+                        seq=2,
+                        session_id="sdk-live",
+                        title="Raygent SDK Live",
+                    ),
+                    PermissionRequestEvent(
+                        event_id="permission-live",
+                        seq=3,
+                        request_id="permission:write-1",
+                        tool_name="Write",
+                        reason="README.md edit",
+                        session_id="sdk-live",
+                    ),
+                )
+            ),
+            "permission:write-1",
+        )
+
+        allow = next(
+            action
+            for action in state.actions
+            if action.action_id == "action.permission.allow"
+        )
+        deny = next(
+            action
+            for action in state.actions
+            if action.action_id == "action.permission.deny"
+        )
+
+        self.assertTrue(allow.enabled)
+        self.assertEqual(allow.command, "/allow selected")
+        self.assertTrue(deny.enabled)
+        self.assertEqual(deny.command, "/deny selected")
+        self.assertIn("permission:write-1", allow.detail)
 
     def test_select_shell_object_shows_safe_artifact_details(self) -> None:
         state = select_shell_object(
@@ -644,6 +701,7 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(tuple(row.session_id for row in state.sessions), ("sdk-live",))
         self.assertEqual(state.sessions[0].kind, "live")
         self.assertEqual(state.sessions[0].status, "ready")
+        self.assertIn("/refresh", tuple(action.command for action in state.actions))
         self.assertEqual(state.transcript, ())
 
 
@@ -797,6 +855,60 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.command, "refresh")
         self.assertIsInstance(gateway.commands[0], RefreshLiveCommand)
         self.assertEqual(app.state.status, "refreshed")
+
+    async def test_live_app_visible_action_refreshes_through_gateway(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    capabilities=("prompt.submit", "turn.abort", "permission.decide"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live",
+        )
+
+        result = await app.activate_action("action.refresh")
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.command, "refresh")
+        self.assertIsInstance(gateway.commands[0], RefreshLiveCommand)
+
+    async def test_live_app_disabled_action_does_not_call_gateway(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    capabilities=("prompt.submit", "turn.abort"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live",
+        )
+
+        result = await app.activate_action("action.abort")
+
+        self.assertEqual(result.status, "error")
+        self.assertIn("unavailable", result.detail)
+        self.assertEqual(gateway.commands, [])
 
     async def test_live_app_composer_allows_permission_through_gateway(self) -> None:
         gateway = FakeCommandGateway()

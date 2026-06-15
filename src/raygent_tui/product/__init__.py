@@ -65,11 +65,13 @@ from raygent_tui.product.replay_gateway import (
     session_discovery_to_events,
 )
 from raygent_tui.product.shell_state import (
+    ActionRow,
     ActivityRow,
     DiagnosticRow,
     ObjectDetail,
     ProductShellState,
     SearchMatch,
+    SessionKind,
     SessionRow,
     ShellSearchResult,
     TranscriptRow,
@@ -81,6 +83,7 @@ from raygent_tui.product.shell_state import (
 
 __all__ = [
     "AbortTurnCommand",
+    "ActionRow",
     "ActivityRow",
     "ApprovalDecisionCommand",
     "ApprovalRequestEvent",
@@ -119,6 +122,7 @@ __all__ = [
     "ResumeSessionCommand",
     "SearchMatch",
     "SelectObjectCommand",
+    "SessionKind",
     "SessionRow",
     "SessionInfoEvent",
     "SetModelProfileCommand",
