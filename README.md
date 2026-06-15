@@ -40,6 +40,9 @@ The repo keeps the useful Raygent-facing foundation:
 - a hardened live operator loop with nonblocking prompt submit, `/refresh`,
   `/abort`, safe rendered-state search/reset, and explicit allow/deny
   permission decisions through Raygent's permission handler seam;
+- productized live workspace rows, visible live controls, clearer
+  permission-decision details, and live/replay/demo workspace framing in the
+  renewed shell;
 - product-owned goal commands/events over Raygent's opt-in
   `session.handles.goal_runtime` handle, with Raygent still owning goal
   lifecycle, store state, continuation, tools, and context;
@@ -89,6 +92,17 @@ RTUIR-004 reconnects live prompt submit and abort through `live-sdk`.
 RTUIR-005 hardens that live loop with nonblocking prompt submit, `/refresh`,
 live `/search` and `/reset`, selectable permission details, `/allow` and
 `/deny`, and composer `/goal` commands over Raygent's attached goal runtime.
+RTUIR-006A-D productizes the live workspace surface: live SDK snapshots now
+render a first-class live workspace row with repo/cwd, provider/model,
+capabilities, and status; the shell shows visible Controls for refresh, reset,
+abort, selected allow/deny, and goal status when those capabilities are
+available; permission details show pending/resolved state, affected scope,
+stable choices, and action hints; and the header distinguishes demo, live SDK,
+replay discovery, and opened replay workspaces. These controls still route
+through the existing product command runner and gateway seams. They do not add
+provider clients, credential reads, direct tool execution, permission-policy
+mutation, transcript persistence, daemon transport, or TUI-owned goal
+lifecycle.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 

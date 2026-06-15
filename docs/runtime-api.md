@@ -68,7 +68,12 @@ live-sdk` through the renewed product shell and consumes Raygent's opt-in
 `session.handles.goal_runtime` seam without moving goal lifecycle ownership
 into the TUI. RTUIR-005 adds the nonblocking live loop, permission decision
 bridge, live activity/inspector affordances, and composer `/goal` commands on
-top of that attach seam.
+top of that attach seam. RTUIR-006A-D productizes that live shell into a
+clearer local control-console workspace: live SDK snapshots produce selectable
+live workspace rows, visible controls expose existing command paths,
+permission details show pending/resolved state plus affected scope and stable
+choice ids, and status/header text distinguishes demo, live SDK, replay
+discovery, and opened replay session workspaces.
 
 ## Renewed Product Contract
 
@@ -101,7 +106,11 @@ and feeds read-only replay-discovery product events from `--base-dir`; with
 workspace. The shell can render:
 
 - a session/workspace rail for discovered replay sessions;
+- visible workspace rows that distinguish live SDK, replay discovery, and
+  opened replay sessions;
 - a chat-forward transcript center for user and assistant rows;
+- a visible controls lane for existing safe live commands such as refresh,
+  reset, abort, selected allow/deny, and goal status when available;
 - a compact live activity lane for status, tools, permission results, and
   artifacts and goal status/events;
 - a status rule with session, repo, provider/model, status, and diagnostic
@@ -120,6 +129,14 @@ shell a `ProductLiveGateway` for prompt submit, refresh, abort, permission
 decisions, and goal commands. Neither path adds daemon/socket transport, and
 the TUI still does not execute tools directly or mutate Raygent permission
 policy.
+
+The visible controls are product-shell affordances over existing commands; they
+do not create a second runtime controller. Enabled controls route through the
+same composer command handler and `ProductLiveGateway` command path as slash
+commands. Disabled controls explain missing context, such as no selected
+pending permission request. Search remains a rendered-state filter, and reset
+clears selection/search while preserving the active live or replay workspace
+identity.
 
 RTUIR-002C added `ProductShellCommandRunner`, a small product-layer seam for
 testing prompt-submit and abort flow against a gateway object that exposes
@@ -193,6 +210,13 @@ permission rules, persist transcripts, or introduce daemon/socket transport.
 It delegates only to the live controller/attached Raygent session seams it was
 given. Goal actions remain product-layer commands over Raygent-owned lifecycle
 methods; Raygent core does not parse product `/goal` text.
+
+Permission request events now carry both a safe `input_summary` and explicit
+`affected_scope` when Raygent exposes one. The shell inspector renders pending
+permission state, affected scope, stable choice ids, direct allow/deny command
+hints, and resolved decision state. Resolver failures keep the pending ask in
+the gateway cache so the operator can retry through the same permission
+decision path.
 
 ## Product Replay Gateway
 
