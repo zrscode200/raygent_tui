@@ -27,6 +27,7 @@ from raygent_tui.product.shell_state import (
     SearchMatch,
     ShellSearchResult,
     build_shell_state,
+    object_detail_for_id,
     search_shell_state,
     select_shell_object,
     session_replay_handoff_command,
@@ -400,6 +401,13 @@ class RenewedProductApp(App[None]):
                 detail=_sessions_detail(self.base_state),
                 state=self.state,
             )
+        if raw in {"/artifacts", "artifacts"}:
+            return ReplayShellCommandResult(
+                command="artifacts",
+                status="ok",
+                detail=_artifacts_detail(self.base_state),
+                state=self.state,
+            )
         if raw.startswith("/search "):
             query = raw.removeprefix("/search ").strip()
             result = self.set_search_query(query)
@@ -436,6 +444,23 @@ class RenewedProductApp(App[None]):
                 base_state=self.base_state,
                 target=target,
             )
+        if raw.startswith("/export artifact ") or raw.startswith("export artifact "):
+            artifact_id = raw.removeprefix("/export artifact").removeprefix(
+                "export artifact"
+            ).strip()
+            return _export_artifact_command_result(
+                state=self.state,
+                base_state=self.base_state,
+                artifact_id=artifact_id,
+            )
+        if raw.startswith("/export ") or raw.startswith("export "):
+            artifact_id = raw.removeprefix("/export").removeprefix("export").strip()
+            if artifact_id not in {"", "selected"}:
+                return _export_artifact_command_result(
+                    state=self.state,
+                    base_state=self.base_state,
+                    artifact_id=artifact_id,
+                )
         if raw in {"/export", "/export selected", "export"}:
             detail = self.state.selected_detail
             if detail is None:
@@ -676,6 +701,47 @@ def _sessions_detail(state: ProductShellState) -> str:
     labels = ", ".join(row.title for row in state.sessions[:5])
     suffix = "" if len(state.sessions) <= 5 else f", +{len(state.sessions) - 5} more"
     return f"{len(state.sessions)} session(s): {labels}{suffix}"
+
+
+def _artifacts_detail(state: ProductShellState) -> str:
+    if not state.artifacts:
+        return "0 artifact(s)"
+    values = tuple(
+        f"{row.artifact_id} [{row.kind}/{row.status}]"
+        for row in state.artifacts[:5]
+    )
+    suffix = "" if len(state.artifacts) <= 5 else f", +{len(state.artifacts) - 5} more"
+    return f"{len(state.artifacts)} artifact(s): {', '.join(values)}{suffix}"
+
+
+def _export_artifact_command_result(
+    *,
+    state: ProductShellState,
+    base_state: ProductShellState,
+    artifact_id: str,
+) -> ReplayShellCommandResult:
+    if not artifact_id:
+        return ReplayShellCommandResult(
+            command="export",
+            status="error",
+            detail="usage: /export artifact <artifact-id>",
+            state=state,
+        )
+    detail = object_detail_for_id(base_state, artifact_id)
+    if detail is None or detail.kind != "artifact":
+        return ReplayShellCommandResult(
+            command="export",
+            status="error",
+            detail=f"unknown artifact: {artifact_id}",
+            state=state,
+        )
+    return ReplayShellCommandResult(
+        command="export",
+        status="ok",
+        detail=f"exported artifact: {artifact_id}",
+        state=state,
+        export_payload=_selected_object_export_payload(detail),
+    )
 
 
 def _open_replay_command_result(

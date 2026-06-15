@@ -67,6 +67,7 @@ from raygent_tui.product.replay_gateway import (
 from raygent_tui.product.shell_state import (
     ActionRow,
     ActivityRow,
+    ArtifactRow,
     DiagnosticRow,
     ObjectDetail,
     ProductShellState,
@@ -85,6 +86,7 @@ __all__ = [
     "AbortTurnCommand",
     "ActionRow",
     "ActivityRow",
+    "ArtifactRow",
     "ApprovalDecisionCommand",
     "ApprovalRequestEvent",
     "ApprovalResultEvent",

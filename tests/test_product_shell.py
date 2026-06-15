@@ -11,6 +11,7 @@ from raygent_tui.domain import SessionSummary
 from raygent_tui.product import (
     AbortTurnCommand,
     AssistantResultEvent,
+    ArtifactRow,
     ArtifactAvailableEvent,
     GatewayLogEvent,
     GatewayReadyEvent,
@@ -170,6 +171,7 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.workspace_label, "Demo workspace")
         self.assertEqual(state.sessions, ())
         self.assertEqual(state.actions, ())
+        self.assertEqual(state.artifacts, ())
         self.assertEqual(state.object_details, ())
         self.assertEqual(state.transcript, ())
         self.assertEqual(state.activity, ())
@@ -449,6 +451,20 @@ class ProductShellTests(unittest.TestCase):
         self.assertIn("line_count: 42", rendered)
         self.assertNotIn("raw", rendered.lower())
 
+    def test_shell_state_exposes_safe_artifact_rows(self) -> None:
+        state = build_shell_state(default_fake_events())
+
+        self.assertEqual(len(state.artifacts), 1)
+        row = state.artifacts[0]
+        self.assertIsInstance(row, ArtifactRow)
+        self.assertEqual(row.artifact_id, "artifact-001")
+        self.assertEqual(row.kind, "summary")
+        self.assertEqual(row.status, "available")
+        self.assertEqual(row.summary, "inspection summary")
+        self.assertEqual(row.owner_id, "turn-001")
+        self.assertEqual(row.path, "artifacts/summary.json")
+        self.assertEqual(row.metadata, (("safe", True), ("line_count", 42)))
+
     def test_selected_artifact_detail_filters_unsafe_scalar_metadata(self) -> None:
         state = select_shell_object(
             build_shell_state(
@@ -473,6 +489,7 @@ class ProductShellTests(unittest.TestCase):
         )
 
         rendered = "\n".join(state.inspector_lines)
+        self.assertEqual(state.artifacts[0].metadata, (("line_count", 10),))
         self.assertIn("line_count: 10", rendered)
         self.assertNotIn("api_key", rendered)
         self.assertNotIn("hidden-token", rendered)
@@ -617,9 +634,16 @@ class ProductShellTests(unittest.TestCase):
         self.assertTrue(result.active)
         self.assertGreaterEqual(result.match_count, 1)
         self.assertEqual(tuple(row.label for row in result.state.activity), ("artifact: summary",))
+        self.assertEqual(
+            tuple(row.artifact_id for row in result.state.artifacts),
+            ("artifact-001",),
+        )
         self.assertEqual(result.state.transcript, ())
         self.assertEqual(result.state.diagnostics, ())
-        self.assertIn("artifact-001", tuple(match.object_id for match in result.matches))
+        self.assertIn(
+            ("artifact", "artifact-001"),
+            tuple((match.kind, match.object_id) for match in result.matches),
+        )
 
     def test_search_shell_state_preserves_diagnostic_isolation(self) -> None:
         result = search_shell_state(build_shell_state(default_fake_events()), "heartbeat")
@@ -650,9 +674,14 @@ class ProductShellTests(unittest.TestCase):
         unsafe_result = search_shell_state(state, "hidden-token")
 
         self.assertEqual(tuple(row.object_id for row in safe_result.state.activity), ("artifact-secret",))
+        self.assertEqual(
+            tuple(row.artifact_id for row in safe_result.state.artifacts),
+            ("artifact-secret",),
+        )
         self.assertGreaterEqual(safe_result.match_count, 1)
         self.assertEqual(unsafe_result.match_count, 0)
         self.assertEqual(unsafe_result.state.activity, ())
+        self.assertEqual(unsafe_result.state.artifacts, ())
 
     def test_renewed_app_accepts_explicit_events_and_mode_label(self) -> None:
         events = (
@@ -748,6 +777,16 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(result.status, "error")
         self.assertIsNone(result.export_payload)
 
+    def test_replay_artifacts_command_lists_safe_artifact_rows(self) -> None:
+        app = RenewedProductApp()
+
+        result = app.execute_replay_command("/artifacts")
+
+        self.assertEqual(result.command, "artifacts")
+        self.assertEqual(result.status, "ok")
+        self.assertIn("1 artifact(s)", result.detail)
+        self.assertIn("artifact-001 [summary/available]", result.detail)
+
     def test_replay_export_command_uses_safe_selected_detail(self) -> None:
         state = select_shell_object(
             build_shell_state(
@@ -777,6 +816,40 @@ class ProductShellTests(unittest.TestCase):
         rendered = json.dumps(result.export_payload, sort_keys=True)
         self.assertIn("line_count: 10", rendered)
         self.assertNotIn("hidden-token", rendered)
+        self.assertNotIn("api_key", rendered)
+
+    def test_replay_export_artifact_command_uses_safe_artifact_detail(self) -> None:
+        app = RenewedProductApp(
+            events=(
+                ArtifactAvailableEvent(
+                    event_id="artifact-event",
+                    seq=1,
+                    artifact_id="artifact-secret",
+                    kind="summary",
+                    session_id="session",
+                    summary="safe summary",
+                    metadata=(
+                        ("line_count", 10),
+                        ("api_key", "hidden-token"),
+                        ("output", "raw output"),
+                    ),
+                ),
+            )
+        )
+
+        explicit = app.execute_replay_command("/export artifact artifact-secret")
+        shorthand = app.execute_replay_command("/export artifact-secret")
+        missing = app.execute_replay_command("/export artifact missing")
+
+        self.assertEqual(explicit.status, "ok")
+        self.assertEqual(explicit.detail, "exported artifact: artifact-secret")
+        self.assertIsNotNone(explicit.export_payload)
+        self.assertEqual(shorthand.status, "ok")
+        self.assertEqual(missing.status, "error")
+        rendered = json.dumps(explicit.export_payload, sort_keys=True)
+        self.assertIn("line_count: 10", rendered)
+        self.assertNotIn("hidden-token", rendered)
+        self.assertNotIn("raw output", rendered)
         self.assertNotIn("api_key", rendered)
 
     def test_renewed_app_rejects_state_and_events_together(self) -> None:

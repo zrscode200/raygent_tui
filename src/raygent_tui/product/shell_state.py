@@ -34,6 +34,7 @@ ActionTone = Literal["primary", "normal", "danger", "disabled"]
 SearchMatchKind = Literal[
     "session",
     "action",
+    "artifact",
     "transcript",
     "activity",
     "diagnostic",
@@ -84,6 +85,19 @@ class DiagnosticRow:
     source: str
     message: str
     event_id: str
+
+
+@dataclass(frozen=True)
+class ArtifactRow:
+    artifact_id: str
+    kind: str
+    status: str
+    summary: str
+    event_id: str
+    owner_id: str = ""
+    path: str = ""
+    uri: str = ""
+    metadata: tuple[tuple[str, object], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -152,6 +166,7 @@ class ProductShellState:
     status: str
     sessions: tuple[SessionRow, ...]
     actions: tuple[ActionRow, ...]
+    artifacts: tuple[ArtifactRow, ...]
     transcript: tuple[TranscriptRow, ...]
     activity: tuple[ActivityRow, ...]
     diagnostics: tuple[DiagnosticRow, ...]
@@ -223,6 +238,8 @@ def build_shell_state(
     transcript: list[TranscriptRow] = []
     activity: list[ActivityRow] = []
     diagnostics: list[DiagnosticRow] = []
+    artifacts: list[ArtifactRow] = []
+    artifact_indexes: dict[str, int] = {}
 
     for event in events:
         if isinstance(event, GatewayReadyEvent):
@@ -628,6 +645,21 @@ def build_shell_state(
                 ),
             )
         elif isinstance(event, ArtifactAvailableEvent):
+            _upsert_artifact_row(
+                artifacts,
+                artifact_indexes,
+                ArtifactRow(
+                    artifact_id=event.artifact_id,
+                    kind=event.kind,
+                    status=event.status,
+                    summary=event.summary or event.kind,
+                    event_id=event.event_id,
+                    owner_id=event.owner_id or "",
+                    path=event.path or "",
+                    uri=event.uri or "",
+                    metadata=_safe_metadata(event.metadata),
+                ),
+            )
             activity.append(
                 ActivityRow(
                     object_id=event.artifact_id,
@@ -754,6 +786,7 @@ def build_shell_state(
         status=status,
         sessions=rendered_sessions,
         actions=actions,
+        artifacts=tuple(artifacts),
         transcript=tuple(transcript),
         activity=tuple(activity),
         diagnostics=tuple(diagnostics),
@@ -824,6 +857,29 @@ def search_shell_state(
             )
             matched_action_ids.add(row.action_id)
 
+    for row in state.artifacts:
+        if _search_match(
+            normalized_query,
+            row.artifact_id,
+            row.kind,
+            row.status,
+            row.summary,
+            row.owner_id,
+            row.path,
+            row.uri,
+            *_metadata_search_values(row.metadata),
+        ):
+            matches.append(
+                SearchMatch(
+                    object_id=row.artifact_id,
+                    kind="artifact",
+                    title=f"Artifact: {row.kind}",
+                    excerpt=row.summary or row.status,
+                    event_id=row.event_id,
+                )
+            )
+            matched_object_ids.add(row.artifact_id)
+
     for row in state.transcript:
         if _search_match(normalized_query, row.role, row.text, row.object_id):
             matches.append(
@@ -884,6 +940,9 @@ def search_shell_state(
         ),
         actions=tuple(
             row for row in state.actions if row.action_id in matched_action_ids
+        ),
+        artifacts=tuple(
+            row for row in state.artifacts if row.artifact_id in matched_object_ids
         ),
         transcript=tuple(
             row for row in state.transcript if row.object_id in matched_object_ids
@@ -988,6 +1047,19 @@ def _update_session_status(
         return
     row = sessions[existing]
     sessions[existing] = replace(row, status=status)
+
+
+def _upsert_artifact_row(
+    artifacts: list[ArtifactRow],
+    indexes: dict[str, int],
+    row: ArtifactRow,
+) -> None:
+    existing = indexes.get(row.artifact_id)
+    if existing is None:
+        indexes[row.artifact_id] = len(artifacts)
+        artifacts.append(row)
+        return
+    artifacts[existing] = row
 
 
 def _action_rows(
@@ -1266,21 +1338,27 @@ def _status_from_notice(event: StatusNoticeEvent) -> str:
 
 def _metadata_lines(metadata: tuple[tuple[str, object], ...]) -> tuple[str, ...]:
     lines: list[str] = []
-    for key, value in metadata:
-        if key.lower() in UNSAFE_DETAIL_KEYS:
-            continue
-        if isinstance(value, str | int | float | bool) or value is None:
-            lines.append(f"{key}: {value}")
+    for key, value in _safe_metadata(metadata):
+        lines.append(f"{key}: {value}")
     return tuple(lines)
 
 
 def _metadata_search_values(metadata: tuple[tuple[str, object], ...]) -> tuple[object, ...]:
     values: list[object] = []
+    for key, value in _safe_metadata(metadata):
+        values.extend((key, value))
+    return tuple(values)
+
+
+def _safe_metadata(
+    metadata: tuple[tuple[str, object], ...],
+) -> tuple[tuple[str, object], ...]:
+    values: list[tuple[str, object]] = []
     for key, value in metadata:
         if key.lower() in UNSAFE_DETAIL_KEYS:
             continue
         if isinstance(value, str | int | float | bool) or value is None:
-            values.extend((key, value))
+            values.append((key, value))
     return tuple(values)
 
 
@@ -1348,6 +1426,7 @@ def _goal_tone(status: str) -> ActivityTone:
 __all__ = [
     "ActionRow",
     "ActivityRow",
+    "ArtifactRow",
     "DiagnosticRow",
     "ObjectDetail",
     "ProductShellState",
