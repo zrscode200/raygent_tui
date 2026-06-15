@@ -36,6 +36,7 @@ SearchMatchKind = Literal[
     "session",
     "action",
     "artifact",
+    "goal",
     "transcript",
     "activity",
     "diagnostic",
@@ -78,6 +79,21 @@ class ArtifactRow:
     owner_id: str = ""
     path: str = ""
     uri: str = ""
+    metadata: tuple[tuple[str, object], ...] = ()
+
+
+@dataclass(frozen=True)
+class GoalRow:
+    goal_id: str
+    session_id: str
+    status: str
+    objective: str
+    detail: str
+    event_id: str
+    turn_count: int | None = None
+    tokens_used: int | None = None
+    token_budget: int | None = None
+    blocked_turn_count: int | None = None
     metadata: tuple[tuple[str, object], ...] = ()
 
 
@@ -147,6 +163,7 @@ class ProductShellState:
     status: str
     sessions: tuple[SessionRow, ...]
     actions: tuple[ActionRow, ...]
+    goals: tuple[GoalRow, ...]
     artifacts: tuple[ArtifactRow, ...]
     transcript: tuple[TranscriptRow, ...]
     activity: tuple[ActivityRow, ...]
@@ -219,6 +236,8 @@ def build_shell_state(
     transcript: list[TranscriptRow] = []
     activity: list[ActivityRow] = []
     diagnostics: list[DiagnosticRow] = []
+    goals: list[GoalRow] = []
+    goal_indexes: dict[str, int] = {}
     artifacts: list[ArtifactRow] = []
     artifact_indexes: dict[str, int] = {}
 
@@ -568,6 +587,24 @@ def build_shell_state(
                 ),
             )
         elif isinstance(event, GoalStatusEvent):
+            _upsert_goal_row(
+                goals,
+                goal_indexes,
+                GoalRow(
+                    goal_id=event.goal_id,
+                    session_id=event.session_id,
+                    status=event.status,
+                    objective=event.objective,
+                    detail=event.detail,
+                    event_id=event.event_id,
+                    turn_count=event.turn_count,
+                    tokens_used=event.tokens_used,
+                    token_budget=event.token_budget,
+                    blocked_turn_count=event.blocked_turn_count,
+                    metadata=_safe_metadata(event.metadata),
+                ),
+            )
+            goal_row = goals[goal_indexes[event.goal_id]]
             activity.append(
                 ActivityRow(
                     object_id=event.goal_id,
@@ -586,14 +623,14 @@ def build_shell_state(
                     kind="goal",
                     title=f"Goal: {event.goal_id}",
                     lines=_clean_lines(
-                        f"status: {event.status}",
-                        f"objective: {event.objective or 'not provided'}",
-                        f"detail: {event.detail or 'not provided'}",
-                        _count_line("turns", event.turn_count),
-                        _count_line("tokens used", event.tokens_used),
-                        _count_line("token budget", event.token_budget),
-                        _count_line("blocked turns", event.blocked_turn_count),
-                        *_metadata_lines(event.metadata),
+                        f"status: {goal_row.status}",
+                        f"objective: {goal_row.objective or 'not provided'}",
+                        f"detail: {goal_row.detail or 'not provided'}",
+                        _count_line("turns", goal_row.turn_count),
+                        _count_line("tokens used", goal_row.tokens_used),
+                        _count_line("token budget", goal_row.token_budget),
+                        _count_line("blocked turns", goal_row.blocked_turn_count),
+                        *_metadata_lines(goal_row.metadata),
                     ),
                     event_id=event.event_id,
                 ),
@@ -767,6 +804,7 @@ def build_shell_state(
         status=status,
         sessions=rendered_sessions,
         actions=actions,
+        goals=tuple(goals),
         artifacts=tuple(artifacts),
         transcript=tuple(transcript),
         activity=tuple(activity),
@@ -861,6 +899,31 @@ def search_shell_state(
             )
             matched_object_ids.add(row.artifact_id)
 
+    for row in state.goals:
+        if _search_match(
+            normalized_query,
+            row.goal_id,
+            row.session_id,
+            row.status,
+            row.objective,
+            row.detail,
+            row.turn_count,
+            row.tokens_used,
+            row.token_budget,
+            row.blocked_turn_count,
+            *_metadata_search_values(row.metadata),
+        ):
+            matches.append(
+                SearchMatch(
+                    object_id=row.goal_id,
+                    kind="goal",
+                    title=f"Goal: {row.goal_id}",
+                    excerpt=row.detail or row.objective or row.status,
+                    event_id=row.event_id,
+                )
+            )
+            matched_object_ids.add(row.goal_id)
+
     for row in state.transcript:
         if _search_match(normalized_query, row.role, row.text, row.object_id):
             matches.append(
@@ -922,6 +985,7 @@ def search_shell_state(
         actions=tuple(
             row for row in state.actions if row.action_id in matched_action_ids
         ),
+        goals=tuple(row for row in state.goals if row.goal_id in matched_object_ids),
         artifacts=tuple(
             row for row in state.artifacts if row.artifact_id in matched_object_ids
         ),
@@ -1041,6 +1105,36 @@ def _upsert_artifact_row(
         artifacts.append(row)
         return
     artifacts[existing] = row
+
+
+def _upsert_goal_row(
+    goals: list[GoalRow],
+    indexes: dict[str, int],
+    row: GoalRow,
+) -> None:
+    existing = indexes.get(row.goal_id)
+    if existing is None:
+        indexes[row.goal_id] = len(goals)
+        goals.append(row)
+        return
+    previous = goals[existing]
+    goals[existing] = replace(
+        previous,
+        session_id=row.session_id or previous.session_id,
+        status=row.status or previous.status,
+        objective=row.objective or previous.objective,
+        detail=row.detail or previous.detail,
+        event_id=row.event_id,
+        turn_count=row.turn_count if row.turn_count is not None else previous.turn_count,
+        tokens_used=row.tokens_used if row.tokens_used is not None else previous.tokens_used,
+        token_budget=row.token_budget if row.token_budget is not None else previous.token_budget,
+        blocked_turn_count=(
+            row.blocked_turn_count
+            if row.blocked_turn_count is not None
+            else previous.blocked_turn_count
+        ),
+        metadata=_merge_metadata(previous.metadata, row.metadata),
+    )
 
 
 def _action_rows(
@@ -1409,6 +1503,7 @@ __all__ = [
     "ActivityRow",
     "ArtifactRow",
     "DiagnosticRow",
+    "GoalRow",
     "ObjectDetail",
     "ProductShellState",
     "SearchMatch",

@@ -16,6 +16,7 @@ from raygent_tui.product import (
     GatewayLogEvent,
     GatewayReadyEvent,
     GoalActionCommand,
+    GoalRow,
     GoalRuntimeEvent,
     GoalStatusEvent,
     DecisionChoice,
@@ -125,10 +126,23 @@ class ProductShellTests(unittest.TestCase):
                         objective="ship RTUIR-004",
                         turn_count=1,
                         tokens_used=42,
+                        metadata=(
+                            ("phase", "implementation"),
+                            ("access_token", "hidden-access-token"),
+                        ),
+                    ),
+                    GoalStatusEvent(
+                        event_id="goal-status-2",
+                        seq=2,
+                        goal_id="goal-1",
+                        session_id="session-1",
+                        status="paused",
+                        detail="paused for review",
+                        blocked_turn_count=1,
                     ),
                     GoalRuntimeEvent(
                         event_id="goal-event",
-                        seq=2,
+                        seq=3,
                         goal_id="goal-1",
                         session_id="session-1",
                         event_type="goal_created",
@@ -141,14 +155,58 @@ class ProductShellTests(unittest.TestCase):
 
         self.assertEqual(state.transcript, ())
         self.assertIn("goal: active", tuple(row.label for row in state.activity))
+        self.assertIn("goal: paused", tuple(row.label for row in state.activity))
         self.assertIn(
             "goal event: goal_created",
             tuple(row.label for row in state.activity),
         )
+        self.assertEqual(len(state.goals), 1)
+        goal = state.goals[0]
+        self.assertIsInstance(goal, GoalRow)
+        self.assertEqual(goal.goal_id, "goal-1")
+        self.assertEqual(goal.status, "paused")
+        self.assertEqual(goal.objective, "ship RTUIR-004")
+        self.assertEqual(goal.detail, "paused for review")
+        self.assertEqual(goal.turn_count, 1)
+        self.assertEqual(goal.tokens_used, 42)
+        self.assertEqual(goal.blocked_turn_count, 1)
+        self.assertEqual(goal.metadata, (("phase", "implementation"),))
         self.assertEqual(state.inspector_title, "Goal: goal-1")
         rendered = "\n".join(state.inspector_lines)
         self.assertIn("objective: ship RTUIR-004", rendered)
         self.assertIn("tokens used: 42", rendered)
+        self.assertIn("blocked turns: 1", rendered)
+        self.assertIn("phase: implementation", rendered)
+        self.assertNotIn("hidden-access-token", rendered)
+
+    def test_goal_rows_participate_in_safe_search(self) -> None:
+        state = build_shell_state(
+            (
+                GoalStatusEvent(
+                    event_id="goal-status",
+                    seq=1,
+                    goal_id="goal-1",
+                    session_id="session-1",
+                    status="active",
+                    objective="ship RTUIR-008",
+                    metadata=(
+                        ("project", "raygent-tui"),
+                        ("access_token", "hidden-access-token"),
+                    ),
+                ),
+            )
+        )
+
+        safe_result = search_shell_state(state, "raygent-tui")
+        unsafe_result = search_shell_state(state, "hidden-access-token")
+
+        self.assertEqual(tuple(row.goal_id for row in safe_result.state.goals), ("goal-1",))
+        self.assertIn(
+            ("goal", "goal-1"),
+            tuple((match.kind, match.object_id) for match in safe_result.matches),
+        )
+        self.assertEqual(unsafe_result.match_count, 0)
+        self.assertEqual(unsafe_result.state.goals, ())
 
     def test_shell_state_has_stable_object_ids_for_selection(self) -> None:
         state = build_shell_state(default_fake_events())
