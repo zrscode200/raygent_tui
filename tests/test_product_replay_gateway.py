@@ -164,6 +164,9 @@ class ProductReplayGatewayTests(unittest.TestCase):
         payloads = tuple(event_to_dict(event) for event in events)
 
         self.assertEqual(payloads[0]["type"], "gateway.ready")
+        self.assertEqual(payloads[1]["type"], "session.info")
+        self.assertEqual(payloads[1]["metadata"]["index_source"], "export.summary")
+        self.assertEqual(payloads[1]["metadata"]["artifact_count"], 1)
         artifact = next(
             payload for payload in payloads if payload["type"] == "artifact.available"
         )
@@ -217,7 +220,15 @@ class ProductReplayGatewayTests(unittest.TestCase):
         payloads = tuple(event_to_dict(event) for event in events)
 
         self.assertEqual(payloads[0]["session_id"], "session-index")
-        self.assertIn("session.info", tuple(payload["type"] for payload in payloads))
+        session_info = next(
+            payload for payload in payloads if payload["type"] == "session.info"
+        )
+        self.assertEqual(session_info["metadata"]["index_source"], "replay.discovery")
+        self.assertEqual(
+            session_info["metadata"]["transcript_path"],
+            "/repo/.raygent/transcripts/session.jsonl",
+        )
+        self.assertEqual(session_info["metadata"]["warning_count"], 1)
         self.assertIn("gateway.log", tuple(payload["type"] for payload in payloads))
         self.assertIn(
             "/repo/.raygent/transcripts/session.jsonl",

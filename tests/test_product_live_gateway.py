@@ -285,6 +285,9 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payloads[0]["seq"], 10)
         self.assertEqual(payloads[0]["provider_profile"], "deepseek")
         self.assertEqual(payloads[1]["type"], "session.info")
+        self.assertEqual(payloads[1]["metadata"]["index_source"], "live.sdk")
+        self.assertEqual(payloads[1]["metadata"]["status"], "ready - 2 events")
+        self.assertEqual(payloads[1]["metadata"]["decision_count"], 1)
         self.assertEqual(payloads[2]["type"], "status.notice")
         self.assertEqual(
             tuple(event.type for event in transcript_events(events)),

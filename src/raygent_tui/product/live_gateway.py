@@ -510,6 +510,7 @@ def live_snapshot_to_events(
             cwd=repo,
             provider_profile=provider_profile,
             model=model,
+            metadata=_live_session_metadata(snapshot, status=status),
         ),
         StatusNoticeEvent(
             event_id=f"live-{seq_start + 2:03d}",
@@ -805,6 +806,22 @@ def _controller_goal_runtime(controller: object) -> object | None:
     return None
 
 
+def _live_session_metadata(snapshot: object, *, status: str) -> Metadata:
+    return _safe_metadata(
+        ("index_source", "live.sdk"),
+        ("status", status),
+        ("cwd", _summary_value(snapshot, "cwd") or _line_value(snapshot, "Cwd")),
+        ("output_dir", _snapshot_value(snapshot, "output_dir", None)),
+        ("transcript_path", _snapshot_value(snapshot, "transcript_path", None)),
+        ("tool_profile", _snapshot_value(snapshot, "tool_profile", None)),
+        ("context_profile", _snapshot_value(snapshot, "context_profile", None)),
+        ("factory_mode", _snapshot_value(snapshot, "factory_mode", None)),
+        ("closed", _snapshot_value(snapshot, "is_closed", None)),
+        ("task_count", _snapshot_count(snapshot, "tasks")),
+        ("decision_count", _snapshot_count(snapshot, "decisions")),
+    )
+
+
 def _goal_objective(state: object) -> str:
     spec = getattr(state, "spec", None)
     return _required_str(getattr(spec, "objective", ""))
@@ -940,6 +957,20 @@ def _decision_to_product_event(
 
 def _snapshot_value(snapshot: object, name: str, default: object) -> object:
     return getattr(snapshot, name, default)
+
+
+def _snapshot_count(snapshot: object, name: str) -> int | None:
+    value = _snapshot_value(snapshot, name, None)
+    if value is None:
+        session = _snapshot_value(snapshot, "session", None)
+        if isinstance(session, OperatorSession):
+            value = getattr(session, name, None)
+    if value is None:
+        return None
+    try:
+        return len(tuple(value))  # type: ignore[arg-type]
+    except TypeError:
+        return None
 
 
 def _snapshot_decision_ids(snapshot: object) -> set[str]:

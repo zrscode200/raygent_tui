@@ -66,6 +66,7 @@ def replay_session_to_events(
             repo=summary.cwd,
             cwd=summary.cwd,
             provider_profile=summary.mode,
+            metadata=_session_summary_metadata(summary),
         ),
     ]
     next_seq = seq_start + 2
@@ -141,6 +142,14 @@ def discovered_session_to_events(
             repo=summary.cwd,
             cwd=summary.cwd,
             provider_profile=summary.mode,
+            metadata=_session_summary_metadata(
+                summary,
+                {
+                    "index_source": "replay.discovery",
+                    "transcript_path": str(discovered.transcript_path),
+                    "warning_count": len(discovered.warnings),
+                },
+            ),
         ),
         StatusNoticeEvent(
             event_id=f"discovery-{seq_start + 2:03d}",
@@ -296,6 +305,15 @@ def export_summary_to_events(
             repo=repo,
             cwd=repo,
             provider_profile=_str(session.get("mode")),
+            metadata=_safe_metadata(
+                {
+                    "index_source": "export.summary",
+                    "schema": _str(payload.get("schema")),
+                    "export_type": _str(payload.get("type")),
+                    "artifact_count": len(_export_artifact_payloads(payload)),
+                },
+                session,
+            ),
         ),
     ]
     next_seq = seq_start + 2
@@ -539,6 +557,28 @@ def _decision_to_product_event(
         session_id=session_id,
         reason=decision.reason or decision.detail,
     )
+
+
+def _session_summary_metadata(
+    summary: SessionSummary,
+    extra: Mapping[str, object] | None = None,
+) -> Metadata:
+    values: dict[str, object] = {
+        "index_source": "replay.session",
+        "source": summary.source,
+        "started_at": summary.started_at,
+        "updated_at": summary.updated_at,
+        "message_count": summary.message_count,
+        "compact_boundary_count": summary.compact_boundary_count,
+        "stream_event_count": summary.stream_event_count,
+        "content_replacement_count": summary.content_replacement_count,
+        "tombstone_count": summary.tombstone_count,
+        "sidechain_agent_count": len(summary.sidechain_agent_ids),
+        "warning_count": summary.warning_count,
+    }
+    if extra:
+        values.update(extra)
+    return _safe_metadata(values)
 
 
 def _discovered_session_by_id(

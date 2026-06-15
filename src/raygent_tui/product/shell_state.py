@@ -95,6 +95,7 @@ class SessionRow:
     status: str = ""
     cwd: str = ""
     capabilities: tuple[str, ...] = ()
+    metadata: tuple[tuple[str, object], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -274,6 +275,7 @@ def build_shell_state(
                     status=row_status,
                     cwd=event.cwd or row_repo,
                     capabilities=capabilities,
+                    metadata=event.metadata,
                 ),
             )
             _upsert_object_detail(
@@ -291,6 +293,7 @@ def build_shell_state(
                         f"cwd: {event.cwd or row_repo}",
                         f"provider: {row_provider_model}",
                         f"capabilities: {', '.join(capabilities) or 'none'}",
+                        *_metadata_lines(event.metadata),
                     ),
                     event_id=event.event_id,
                 ),
@@ -779,6 +782,7 @@ def search_shell_state(
             row.repo,
             row.provider_model,
             row.session_id,
+            *_metadata_search_values(row.metadata),
         ):
             matches.append(
                 SearchMatch(
@@ -1162,6 +1166,16 @@ def _metadata_lines(metadata: tuple[tuple[str, object], ...]) -> tuple[str, ...]
         if isinstance(value, str | int | float | bool) or value is None:
             lines.append(f"{key}: {value}")
     return tuple(lines)
+
+
+def _metadata_search_values(metadata: tuple[tuple[str, object], ...]) -> tuple[object, ...]:
+    values: list[object] = []
+    for key, value in metadata:
+        if key.lower() in UNSAFE_DETAIL_KEYS:
+            continue
+        if isinstance(value, str | int | float | bool) or value is None:
+            values.extend((key, value))
+    return tuple(values)
 
 
 def _normalize_search_query(query: str | None) -> str:

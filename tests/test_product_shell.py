@@ -204,8 +204,23 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.sessions[0].provider_model, "debug")
         self.assertEqual(state.sessions[0].kind, "discovery")
         self.assertEqual(state.sessions[0].status, "discovered")
+        self.assertIn(("index_source", "replay.discovery"), state.sessions[0].metadata)
+        self.assertIn(
+            ("transcript_path", "/repo/.raygent/transcripts/session.jsonl"),
+            state.sessions[0].metadata,
+        )
         self.assertEqual(state.actions, ())
         self.assertEqual(state.transcript, ())
+        rendered = "\n".join(object_detail_for_id(state, "sess-1").lines)
+        self.assertIn("index_source: replay.discovery", rendered)
+        self.assertIn(
+            "transcript_path: /repo/.raygent/transcripts/session.jsonl",
+            rendered,
+        )
+
+        result = search_shell_state(state, "transcript_path")
+
+        self.assertEqual(tuple(row.session_id for row in result.state.sessions), ("sess-1",))
 
     def test_shell_state_maps_live_session_to_workspace_row(self) -> None:
         state = select_shell_object(
@@ -229,6 +244,11 @@ class ProductShellTests(unittest.TestCase):
                         cwd="/repo",
                         provider_profile="deepseek",
                         model="deepseek-v4-flash",
+                        metadata=(
+                            ("index_source", "live.sdk"),
+                            ("factory_mode", "raygent_factory"),
+                            ("api_key", "hidden-secret"),
+                        ),
                     ),
                     StatusNoticeEvent(
                         event_id="status-running",
@@ -266,6 +286,8 @@ class ProductShellTests(unittest.TestCase):
         self.assertIn("workspace: live", rendered)
         self.assertIn("status: live", rendered)
         self.assertIn("provider: deepseek:deepseek-v4-flash", rendered)
+        self.assertIn("index_source: live.sdk", rendered)
+        self.assertIn("factory_mode: raygent_factory", rendered)
         self.assertNotIn("secret", rendered.lower())
 
     def test_selected_pending_permission_enables_visible_decision_actions(self) -> None:

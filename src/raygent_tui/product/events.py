@@ -49,6 +49,7 @@ class SessionInfoEvent:
     cwd: str | None = None
     provider_profile: str | None = None
     model: str | None = None
+    metadata: Metadata = ()
     type: Literal["session.info"] = field(default="session.info", init=False)
     channel: Literal["status"] = field(default="status", init=False)
 
