@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from inspect import isawaitable
 
+from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.widgets import Footer, Header, Input, Static
@@ -13,7 +14,11 @@ from raygent_tui.product.commands import (
 )
 from raygent_tui.product.fake_gateway import default_fake_events
 from raygent_tui.product.events import ProductEvent
-from raygent_tui.product.shell_state import ProductShellState, build_shell_state
+from raygent_tui.product.shell_state import (
+    ProductShellState,
+    build_shell_state,
+    select_shell_object,
+)
 
 
 class ProductShellCommandRunner:
@@ -79,6 +84,23 @@ class ProductShellCommandRunner:
         return returned
 
 
+class SelectableRow(Static):
+    """Display row carrying a stable product object id for selection."""
+
+    can_focus = True
+
+    def __init__(
+        self,
+        content: str,
+        *,
+        object_id: str,
+        classes: str | None = None,
+    ) -> None:
+        row_classes = "selectable" if classes is None else f"selectable {classes}"
+        super().__init__(content, classes=row_classes, markup=False)
+        self.selection_object_id = object_id
+
+
 class RenewedProductApp(App[None]):
     CSS = """
     Screen {
@@ -139,6 +161,20 @@ class RenewedProductApp(App[None]):
     .muted {
         color: #9aa8bb;
     }
+
+    .selectable {
+        padding: 0 1;
+        border-left: solid #2d3648;
+    }
+
+    .selectable:hover {
+        background: #202838;
+    }
+
+    .selected {
+        background: #253247;
+        border-left: solid #8fb3ff;
+    }
     """
 
     BINDINGS = [("q", "quit", "Quit")]
@@ -166,11 +202,12 @@ class RenewedProductApp(App[None]):
                     yield Static("Sessions", classes="section-title")
                     if self.state.sessions:
                         for row in self.state.sessions:
-                            yield Static(
+                            yield SelectableRow(
                                 f"{row.title}\n"
                                 f"{row.repo}\n"
                                 f"{row.provider_model} | {row.session_id}\n",
-                                markup=False,
+                                object_id=row.session_id,
+                                classes=self._selection_class(row.session_id),
                             )
                     else:
                         yield Static("No sessions discovered.", classes="muted")
@@ -179,27 +216,44 @@ class RenewedProductApp(App[None]):
                     for row in self.state.transcript:
                         prefix = "You" if row.role == "user" else "Raygent"
                         suffix = " streaming" if row.streaming else ""
-                        yield Static(
+                        yield SelectableRow(
                             f"{prefix}{suffix} [{row.object_id}]\n{row.text}\n",
-                            markup=False,
+                            object_id=row.object_id,
+                            classes=self._selection_class(row.object_id),
                         )
                 with Vertical(id="activity"):
                     yield Static("Live Activity", classes="section-title")
                     for row in self.state.activity:
-                        yield Static(
+                        yield SelectableRow(
                             f"{row.label}\n{row.detail}\n",
-                            classes=row.tone,
-                            markup=False,
+                            object_id=row.object_id,
+                            classes=f"{row.tone} {self._selection_class(row.object_id)}",
                         )
             with Vertical(id="inspector"):
                 yield Static(self.state.inspector_title, classes="section-title")
                 for line in self.state.inspector_lines:
-                    yield Static(line, classes="muted", markup=False)
+                    yield SelectableRow(
+                        line,
+                        object_id=self.state.selected_object_id or "",
+                        classes="muted inspector-detail",
+                    )
             yield Input(
                 placeholder="Composer placeholder - live submit reconnects in RTUIR-001D",
                 id="composer",
             )
         yield Footer()
+
+    def select_object(self, object_id: str | None) -> bool:
+        self.state = select_shell_object(self.state, object_id)
+        if self.is_mounted:
+            self.refresh(recompose=True)
+        return self.state.selected_object_id == object_id
+
+    def on_click(self, event: events.Click) -> None:
+        object_id = getattr(event.widget, "selection_object_id", None)
+        if object_id:
+            self.select_object(object_id)
+            event.stop()
 
     def _status_text(self) -> str:
         return (
@@ -207,6 +261,9 @@ class RenewedProductApp(App[None]):
             f"{self.state.repo} | {self.state.provider_model} | "
             f"{self.state.status} | diagnostics {self.state.diagnostic_count}"
         )
+
+    def _selection_class(self, object_id: str) -> str:
+        return "selected" if self.state.selected_object_id == object_id else ""
 
 
 def run_renewed_product_shell(
@@ -232,5 +289,6 @@ def _next_event_seq(events: tuple[ProductEvent, ...]) -> int:
 __all__ = [
     "ProductShellCommandRunner",
     "RenewedProductApp",
+    "SelectableRow",
     "run_renewed_product_shell",
 ]

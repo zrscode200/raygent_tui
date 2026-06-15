@@ -130,6 +130,12 @@ read-only replay adapter, and maps the resulting `OperatorSession` through
 `replay_session_to_events(...)`. Missing, malformed, or unreadable selections
 become status/diagnostic events instead of crashes or transcript rows.
 
+RTUIR-003B makes the rendered session rail, transcript rows, activity rows, and
+current inspector details selectable in the Textual app. Clicks update
+`selected_object_id` through stable product object ids and refresh the
+inspector. Hotkeys remain secondary, and the behavior stays inside the
+presentation shell without creating live runtime authority.
+
 ## Product Live Gateway
 
 `ProductLiveGateway` is the RTUIR-001D adapter seam between preserved live SDK
@@ -457,8 +463,10 @@ events from `--base-dir` into a session/workspace rail. RTUIR-002C adds an
 internal command-runner seam for fake-gateway prompt submit and abort event
 flow. RTUIR-002D adds safe selected-object inspector details. RTUIR-003A opens
 selected replay sessions through `control --session-id <id>` while preserving
-diagnostic isolation and safe replay metadata. Public live composer
-submit/abort remains staged for a later reconnect wave.
+diagnostic isolation and safe replay metadata. RTUIR-003B wires selectable
+session, transcript, activity, and inspector rows so mouse clicks can drive the
+inspector without changing runtime authority. Public live composer submit/abort
+remains staged for a later reconnect wave.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:

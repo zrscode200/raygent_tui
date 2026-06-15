@@ -23,7 +23,11 @@ from raygent_tui.product import (
     select_shell_object,
     session_discovery_to_events,
 )
-from raygent_tui.product.shell import ProductShellCommandRunner, RenewedProductApp
+from raygent_tui.product.shell import (
+    ProductShellCommandRunner,
+    RenewedProductApp,
+    SelectableRow,
+)
 from raygent_tui.tui import run_control
 
 
@@ -364,6 +368,40 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.query_one("#transcript").id, "transcript")
             self.assertEqual(app.query_one("#activity").id, "activity")
             self.assertEqual(app.query_one("#composer").id, "composer")
+
+    async def test_renewed_product_app_selects_object_and_refreshes_inspector(self) -> None:
+        app = RenewedProductApp()
+
+        async with app.run_test() as pilot:
+            self.assertTrue(app.select_object("demo-session"))
+            await pilot.pause()
+            self.assertEqual(app.state.inspector_title, "Session: Renewed Raygent session")
+
+            selected = app.select_object("artifact-001")
+            await pilot.pause()
+
+            self.assertTrue(selected)
+            self.assertEqual(app.state.selected_object_id, "artifact-001")
+            self.assertEqual(app.state.inspector_title, "Artifact: summary")
+            rows = tuple(app.query(SelectableRow))
+            selected_rows = tuple(row for row in rows if row.has_class("selected"))
+            self.assertTrue(
+                any(row.selection_object_id == "artifact-001" for row in selected_rows)
+            )
+
+    async def test_renewed_product_app_clicks_selectable_rows(self) -> None:
+        app = RenewedProductApp()
+
+        async with app.run_test() as pilot:
+            rows = tuple(app.query(SelectableRow))
+            target = next(row for row in rows if row.selection_object_id == "msg-user-001")
+            clicked = await pilot.click(target)
+            await pilot.pause()
+
+            self.assertTrue(clicked)
+            self.assertEqual(app.state.selected_object_id, "msg-user-001")
+            self.assertEqual(app.state.inspector_title, "Message: user")
+            self.assertIn("Review this project", app.state.inspector_lines)
 
 
 if __name__ == "__main__":

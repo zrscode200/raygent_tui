@@ -71,8 +71,11 @@ artifacts, status notices, errors, and diagnostics in the inspector. These
 details use product summaries only; they do not read raw artifact bodies or
 show hidden model reasoning. RTUIR-003A opens selected replay sessions through
 the replay adapter and product mapper while keeping missing or unreadable
-sessions as safe status/diagnostic events. The `tui` transcript path is still
-accepted for command compatibility and ignored by the fake-gateway shell.
+sessions as safe status/diagnostic events. RTUIR-003B makes rendered session,
+transcript, and activity rows selectable in the renewed Textual app, with
+clicks updating the inspector through stable product object ids. The `tui`
+transcript path is still accepted for command compatibility and ignored by the
+fake-gateway shell.
 
 The RTUIR-001D live-gateway adapter is available for the next reconnect wave:
 it translates preserved live controller snapshots and product commands into
