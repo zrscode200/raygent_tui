@@ -34,6 +34,7 @@ from raygent_tui.product import (
     object_detail_for_id,
     search_shell_state,
     select_shell_object,
+    replay_workspace_to_events,
     session_discovery_to_events,
 )
 from raygent_tui.product.shell import (
@@ -221,6 +222,104 @@ class ProductShellTests(unittest.TestCase):
         result = search_shell_state(state, "transcript_path")
 
         self.assertEqual(tuple(row.session_id for row in result.state.sessions), ("sess-1",))
+
+    def test_replay_open_handoff_uses_selected_session_metadata(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                session_discovery_to_events(
+                    SessionDiscovery(
+                        base_dir=Path("/repo/.raygent/transcripts"),
+                        sessions=(
+                            DiscoveredSession(
+                                summary=SessionSummary(
+                                    id="sess-1",
+                                    source="replay",
+                                    label="Replay session",
+                                    cwd="/repo",
+                                    mode="debug",
+                                ),
+                                transcript_path=Path(
+                                    "/repo/.raygent/transcripts/session.jsonl"
+                                ),
+                            ),
+                        ),
+                    )
+                )
+            ),
+            "sess-1",
+        )
+        app = RenewedProductApp(state=state)
+
+        rendered = "\n".join(app.state.inspector_lines)
+        result = app.execute_replay_command("/open selected")
+
+        self.assertIn(
+            "open replay: raygent-tui control --base-dir "
+            "/repo/.raygent/transcripts --session-id sess-1",
+            rendered,
+        )
+        self.assertEqual(tuple(row.action_id for row in app.state.actions), ("action.open_replay",))
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(
+            result.detail,
+            "raygent-tui control --base-dir "
+            "/repo/.raygent/transcripts --session-id sess-1",
+        )
+        self.assertIs(result.state, app.state)
+
+    def test_opened_replay_session_preserves_open_handoff_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            transcript_path = Path(tmpdir) / "session.jsonl"
+            transcript_path.write_text(
+                "\n".join(
+                    json.dumps(entry, sort_keys=True)
+                    for entry in (
+                        {
+                            "type": "session_metadata",
+                            "entry_id": "meta",
+                            "session_id": "sess-open",
+                            "label": "Replay open",
+                        },
+                        {
+                            "type": "message",
+                            "entry_id": "user",
+                            "session_id": "sess-open",
+                            "message": {
+                                "role": "user",
+                                "content": "open selected replay",
+                            },
+                        },
+                    )
+                ),
+                encoding="utf-8",
+            )
+            state = select_shell_object(
+                build_shell_state(
+                    replay_workspace_to_events(
+                        SessionDiscovery(
+                            base_dir=Path(tmpdir),
+                            sessions=(
+                                DiscoveredSession(
+                                    summary=SessionSummary(
+                                        id="sess-open",
+                                        source="replay",
+                                        label="Replay open",
+                                    ),
+                                    transcript_path=transcript_path,
+                                ),
+                            ),
+                        ),
+                        selected_session_id="sess-open",
+                    )
+                ),
+                "sess-open",
+            )
+        app = RenewedProductApp(state=state)
+
+        self.assertEqual(app.state.sessions[0].kind, "replay")
+        self.assertIn(("transcript_path", str(transcript_path)), app.state.sessions[0].metadata)
+        self.assertEqual(tuple(row.action_id for row in app.state.actions), ("action.open_replay",))
+        self.assertEqual(app.execute_replay_command("/open sess-open").status, "ok")
 
     def test_shell_state_maps_live_session_to_workspace_row(self) -> None:
         state = select_shell_object(

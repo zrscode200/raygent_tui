@@ -29,6 +29,7 @@ from raygent_tui.product.shell_state import (
     build_shell_state,
     search_shell_state,
     select_shell_object,
+    session_replay_handoff_command,
 )
 
 
@@ -428,6 +429,13 @@ class RenewedProductApp(App[None]):
                 detail="replay selection and filters cleared",
                 state=self.state,
             )
+        if raw == "/open" or raw.startswith("/open ") or raw.startswith("open "):
+            target = raw.removeprefix("/open").removeprefix("open").strip()
+            return _open_replay_command_result(
+                state=self.state,
+                base_state=self.base_state,
+                target=target,
+            )
         if raw in {"/export", "/export selected", "export"}:
             detail = self.state.selected_detail
             if detail is None:
@@ -466,6 +474,13 @@ class RenewedProductApp(App[None]):
         if self.command_runner is None:
             return self.execute_replay_command(raw)
 
+        if raw == "/open" or raw.startswith("/open ") or raw.startswith("open "):
+            target = raw.removeprefix("/open").removeprefix("open").strip()
+            return _open_replay_command_result(
+                state=self.state,
+                base_state=self.base_state,
+                target=target,
+            )
         if raw.startswith("/search "):
             query = raw.removeprefix("/search ").strip()
             result = self.set_search_query(query)
@@ -661,6 +676,49 @@ def _sessions_detail(state: ProductShellState) -> str:
     labels = ", ".join(row.title for row in state.sessions[:5])
     suffix = "" if len(state.sessions) <= 5 else f", +{len(state.sessions) - 5} more"
     return f"{len(state.sessions)} session(s): {labels}{suffix}"
+
+
+def _open_replay_command_result(
+    *,
+    state: ProductShellState,
+    base_state: ProductShellState,
+    target: str,
+) -> ReplayShellCommandResult:
+    session_id = target or "selected"
+    if session_id == "selected":
+        session_id = state.selected_object_id or ""
+    if not session_id:
+        return ReplayShellCommandResult(
+            command="open",
+            status="error",
+            detail="usage: /open <session-id|selected>",
+            state=state,
+        )
+    row = next(
+        (session for session in base_state.sessions if session.session_id == session_id),
+        None,
+    )
+    if row is None:
+        return ReplayShellCommandResult(
+            command="open",
+            status="error",
+            detail=f"unknown session: {session_id}",
+            state=state,
+        )
+    command = session_replay_handoff_command(row)
+    if command is None:
+        return ReplayShellCommandResult(
+            command="open",
+            status="error",
+            detail=f"session is not replay-openable: {session_id}",
+            state=state,
+        )
+    return ReplayShellCommandResult(
+        command="open",
+        status="ok",
+        detail=command,
+        state=state,
+    )
 
 
 def _decision_parts(value: str) -> tuple[str, str]:

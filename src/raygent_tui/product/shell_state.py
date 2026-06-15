@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from pathlib import PurePath
+from shlex import quote as shell_quote
 from typing import Literal
 
 from raygent_tui.product.events import (
@@ -262,21 +264,28 @@ def build_shell_state(
                 capabilities = gateway_capabilities.get(session_id, ())
             row_kind = _session_kind(capabilities, discovery_mode=discovery_mode)
             row_status = _session_status(row_kind=row_kind, state_status=status)
+            metadata = _merged_session_metadata_for(
+                sessions,
+                session_indexes,
+                event.session_id,
+                event.metadata,
+            )
+            session_row = SessionRow(
+                session_id=event.session_id,
+                title=event.title,
+                repo=row_repo,
+                provider_model=row_provider_model,
+                event_id=event.event_id,
+                kind=row_kind,
+                status=row_status,
+                cwd=event.cwd or row_repo,
+                capabilities=capabilities,
+                metadata=metadata,
+            )
             _upsert_session_row(
                 sessions,
                 session_indexes,
-                SessionRow(
-                    session_id=event.session_id,
-                    title=event.title,
-                    repo=row_repo,
-                    provider_model=row_provider_model,
-                    event_id=event.event_id,
-                    kind=row_kind,
-                    status=row_status,
-                    cwd=event.cwd or row_repo,
-                    capabilities=capabilities,
-                    metadata=event.metadata,
-                ),
+                session_row,
             )
             _upsert_object_detail(
                 object_details,
@@ -293,7 +302,8 @@ def build_shell_state(
                         f"cwd: {event.cwd or row_repo}",
                         f"provider: {row_provider_model}",
                         f"capabilities: {', '.join(capabilities) or 'none'}",
-                        *_metadata_lines(event.metadata),
+                        *_metadata_lines(metadata),
+                        _session_handoff_line(session_row),
                     ),
                     event_id=event.event_id,
                 ),
@@ -944,6 +954,28 @@ def _upsert_session_row(
     sessions[existing] = row
 
 
+def _merged_session_metadata_for(
+    sessions: list[SessionRow],
+    indexes: dict[str, int],
+    session_id: str,
+    metadata: tuple[tuple[str, object], ...],
+) -> tuple[tuple[str, object], ...]:
+    existing = indexes.get(session_id)
+    if existing is None:
+        return metadata
+    return _merge_metadata(sessions[existing].metadata, metadata)
+
+
+def _merge_metadata(
+    first: tuple[tuple[str, object], ...],
+    second: tuple[tuple[str, object], ...],
+) -> tuple[tuple[str, object], ...]:
+    values: dict[str, object] = {}
+    for key, value in (*first, *second):
+        values[key] = value
+    return tuple(values.items())
+
+
 def _update_session_status(
     sessions: list[SessionRow],
     indexes: dict[str, int],
@@ -968,7 +1000,10 @@ def _action_rows(
 ) -> tuple[ActionRow, ...]:
     active = next((row for row in sessions if row.session_id == session_id), None)
     if active is None or active.kind != "live":
-        return ()
+        return _replay_action_rows(
+            selected_object_id=selected_object_id,
+            sessions=sessions,
+        )
     capabilities = active.capabilities
     rows: list[ActionRow] = [
         ActionRow(
@@ -1044,7 +1079,50 @@ def _action_rows(
                 command="/goal status",
             )
         )
+    replay_handoff = _selected_replay_handoff_command(selected_object_id, sessions)
+    if replay_handoff is not None:
+        rows.append(
+            ActionRow(
+                action_id="action.open_replay",
+                label="Open Replay",
+                detail="Show the replay-open handoff command for the selected session.",
+                command="/open selected",
+            )
+        )
     return tuple(rows)
+
+
+def _replay_action_rows(
+    *,
+    selected_object_id: str | None,
+    sessions: tuple[SessionRow, ...],
+) -> tuple[ActionRow, ...]:
+    if _selected_replay_handoff_command(selected_object_id, sessions) is None:
+        return ()
+    return (
+        ActionRow(
+            action_id="action.open_replay",
+            label="Open Replay",
+            detail="Show the replay-open handoff command for the selected session.",
+            command="/open selected",
+            tone="primary",
+        ),
+    )
+
+
+def _selected_replay_handoff_command(
+    selected_object_id: str | None,
+    sessions: tuple[SessionRow, ...],
+) -> str | None:
+    if selected_object_id is None:
+        return None
+    row = next(
+        (session for session in sessions if session.session_id == selected_object_id),
+        None,
+    )
+    if row is None:
+        return None
+    return session_replay_handoff_command(row)
 
 
 def _selected_pending_permission_id(
@@ -1131,6 +1209,34 @@ def _choices_line(choices: tuple[object, ...]) -> str | None:
 
 def _permission_action_line(request_id: str) -> str:
     return f"actions: /allow {request_id} [reason] | /deny {request_id} [reason]"
+
+
+def _session_handoff_line(row: SessionRow) -> str | None:
+    command = session_replay_handoff_command(row)
+    if command is None:
+        return None
+    return f"open replay: {command}"
+
+
+def session_replay_handoff_command(row: SessionRow) -> str | None:
+    transcript_path = _metadata_value(row.metadata, "transcript_path")
+    if not isinstance(transcript_path, str) or not transcript_path:
+        return None
+    parent = str(PurePath(transcript_path).parent)
+    if not parent or parent == ".":
+        return None
+    return (
+        "raygent-tui control "
+        f"--base-dir {shell_quote(parent)} "
+        f"--session-id {shell_quote(row.session_id)}"
+    )
+
+
+def _metadata_value(
+    metadata: tuple[tuple[str, object], ...],
+    key: str,
+) -> object | None:
+    return next((value for item_key, value in metadata if item_key == key), None)
 
 
 def _notice_tone(severity: str) -> ActivityTone:
@@ -1254,4 +1360,5 @@ __all__ = [
     "object_detail_for_id",
     "search_shell_state",
     "select_shell_object",
+    "session_replay_handoff_command",
 ]
