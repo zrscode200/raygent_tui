@@ -20,6 +20,7 @@ from raygent_tui.product import (
     PermissionResultEvent,
     RefreshLiveCommand,
     ResumeSessionCommand,
+    RuntimeObjectEvent,
     SelectObjectCommand,
     SetModelProfileCommand,
     SubmitPromptCommand,
@@ -208,6 +209,26 @@ class ProductContractTests(unittest.TestCase):
         self.assertEqual(runtime_payload["channel"], "activity")
         self.assertFalse(is_transcript_event(status))
         self.assertFalse(is_transcript_event(runtime_event))
+
+    def test_runtime_object_events_are_activity_events_not_transcript(self) -> None:
+        task = RuntimeObjectEvent(
+            event_id="evt-task",
+            seq=1,
+            object_kind="task",
+            object_id="task-1",
+            session_id="session-1",
+            state="pending",
+            label="Task one",
+            metadata=(("safe_count", 1),),
+        )
+
+        payload = event_to_dict(task)
+
+        self.assertEqual(payload["type"], "runtime.object")
+        self.assertEqual(payload["channel"], "activity")
+        self.assertEqual(payload["object_kind"], "task")
+        self.assertEqual(payload["metadata"], {"safe_count": 1})
+        self.assertFalse(is_transcript_event(task))
 
     def test_gateway_logs_are_diagnostic_not_transcript(self) -> None:
         user = UserMessageEvent(

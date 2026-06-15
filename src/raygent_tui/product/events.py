@@ -240,6 +240,23 @@ class ArtifactAvailableEvent:
 
 
 @dataclass(frozen=True)
+class RuntimeObjectEvent:
+    event_id: str
+    seq: int
+    object_kind: Literal["task", "worker"]
+    object_id: str
+    session_id: str
+    state: str
+    label: str = ""
+    detail: str = ""
+    owner_id: str | None = None
+    source_id: str | None = None
+    metadata: Metadata = ()
+    type: Literal["runtime.object"] = field(default="runtime.object", init=False)
+    channel: Literal["activity"] = field(default="activity", init=False)
+
+
+@dataclass(frozen=True)
 class StatusNoticeEvent:
     event_id: str
     seq: int
@@ -291,6 +308,7 @@ ProductEvent: TypeAlias = Union[
     GoalStatusEvent,
     GoalRuntimeEvent,
     ArtifactAvailableEvent,
+    RuntimeObjectEvent,
     StatusNoticeEvent,
     ErrorEvent,
     GatewayLogEvent,
@@ -367,6 +385,7 @@ __all__ = [
     "PermissionRequestEvent",
     "PermissionResultEvent",
     "ProductEvent",
+    "RuntimeObjectEvent",
     "SessionInfoEvent",
     "StatusNoticeEvent",
     "ToolFinishedEvent",

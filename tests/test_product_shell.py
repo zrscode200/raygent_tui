@@ -26,11 +26,14 @@ from raygent_tui.product import (
     PermissionResultEvent,
     ProductShellState,
     RefreshLiveCommand,
+    RuntimeObjectEvent,
     SessionInfoEvent,
     StatusNoticeEvent,
     SubmitPromptCommand,
+    TaskRow,
     ToolStartedEvent,
     UserMessageEvent,
+    WorkerRow,
     build_shell_state,
     default_fake_events,
     object_detail_for_id,
@@ -207,6 +210,113 @@ class ProductShellTests(unittest.TestCase):
         )
         self.assertEqual(unsafe_result.match_count, 0)
         self.assertEqual(unsafe_result.state.goals, ())
+
+    def test_runtime_object_events_render_task_and_worker_rows(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    RuntimeObjectEvent(
+                        event_id="runtime-task",
+                        seq=1,
+                        object_kind="task",
+                        object_id="task-1",
+                        session_id="session-1",
+                        state="pending",
+                        label="Collect evidence",
+                        detail="waiting on Raygent task notification",
+                        owner_id="goal-1",
+                        source_id="goal-1",
+                        metadata=(
+                            ("kind", "local_agent"),
+                            ("access_token", "hidden-access-token"),
+                        ),
+                    ),
+                    RuntimeObjectEvent(
+                        event_id="runtime-worker",
+                        seq=2,
+                        object_kind="worker",
+                        object_id="worker-1",
+                        session_id="session-1",
+                        state="running",
+                        label="Research worker",
+                        detail="reading task output",
+                        source_id="task-1",
+                    ),
+                )
+            ),
+            "task-1",
+        )
+
+        self.assertEqual(len(state.tasks), 1)
+        self.assertEqual(len(state.workers), 1)
+        self.assertIsInstance(state.tasks[0], TaskRow)
+        self.assertIsInstance(state.workers[0], WorkerRow)
+        self.assertEqual(state.tasks[0].task_id, "task-1")
+        self.assertEqual(state.tasks[0].owner_id, "goal-1")
+        self.assertEqual(state.tasks[0].metadata, (("kind", "local_agent"),))
+        self.assertEqual(state.inspector_title, "Task: task-1")
+        rendered = "\n".join(state.inspector_lines)
+        self.assertIn("state: pending", rendered)
+        self.assertIn("owner: goal-1", rendered)
+        self.assertNotIn("hidden-access-token", rendered)
+
+    def test_runtime_object_rows_participate_in_safe_search(self) -> None:
+        state = build_shell_state(
+            (
+                RuntimeObjectEvent(
+                    event_id="runtime-task",
+                    seq=1,
+                    object_kind="task",
+                    object_id="task-1",
+                    session_id="session-1",
+                    state="running",
+                    label="raygent task",
+                    metadata=(
+                        ("project", "raygent-tui"),
+                        ("access_token", "hidden-access-token"),
+                    ),
+                ),
+            )
+        )
+
+        safe_result = search_shell_state(state, "raygent-tui")
+        unsafe_result = search_shell_state(state, "hidden-access-token")
+
+        self.assertEqual(tuple(row.task_id for row in safe_result.state.tasks), ("task-1",))
+        self.assertIn(
+            ("task", "task-1"),
+            tuple((match.kind, match.object_id) for match in safe_result.matches),
+        )
+        self.assertEqual(unsafe_result.match_count, 0)
+        self.assertEqual(unsafe_result.state.tasks, ())
+
+    def test_task_output_artifacts_create_safe_task_rows(self) -> None:
+        state = build_shell_state(
+            (
+                ArtifactAvailableEvent(
+                    event_id="artifact-task-output",
+                    seq=1,
+                    artifact_id="artifact-1",
+                    kind="task_output",
+                    session_id="session-1",
+                    owner_id="goal-1",
+                    status="available",
+                    summary="task output summary",
+                    metadata=(
+                        ("task_id", "task-1"),
+                        ("line_count", 5),
+                        ("raw_output", "hidden raw output"),
+                    ),
+                ),
+            )
+        )
+
+        self.assertEqual(tuple(row.task_id for row in state.tasks), ("task-1",))
+        task = state.tasks[0]
+        self.assertEqual(task.state, "available")
+        self.assertEqual(task.source_id, "artifact-1")
+        self.assertEqual(task.owner_id, "goal-1")
+        self.assertEqual(task.metadata, (("task_id", "task-1"), ("line_count", 5)))
 
     def test_shell_state_has_stable_object_ids_for_selection(self) -> None:
         state = build_shell_state(default_fake_events())
@@ -1446,6 +1556,32 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.state.selected_object_id, "msg-user-001")
             self.assertEqual(app.state.inspector_title, "Message: user")
             self.assertIn("Review this project", app.state.inspector_lines)
+
+    async def test_renewed_product_app_renders_runtime_object_rows(self) -> None:
+        app = RenewedProductApp(
+            events=(
+                RuntimeObjectEvent(
+                    event_id="runtime-task",
+                    seq=1,
+                    object_kind="task",
+                    object_id="task-1",
+                    session_id="session-1",
+                    state="running",
+                    label="Collect evidence",
+                    detail="working",
+                ),
+            )
+        )
+
+        async with app.run_test() as pilot:
+            rows = tuple(app.query(SelectableRow))
+            target = next(row for row in rows if row.selection_object_id == "task-1")
+            clicked = await pilot.click(target)
+            await pilot.pause()
+
+            self.assertTrue(clicked)
+            self.assertEqual(app.state.selected_object_id, "task-1")
+            self.assertEqual(app.state.inspector_title, "Task: task-1")
 
     async def test_renewed_product_app_updates_search_filter(self) -> None:
         app = RenewedProductApp()

@@ -5,10 +5,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from inspect import Parameter, isawaitable, signature
 from types import SimpleNamespace
-from typing import TypeAlias
+from typing import Literal, TypeAlias
 
 from raygent_tui.adapters.permissions import OperatorAllowDecision, OperatorDenyDecision
-from raygent_tui.domain import DecisionSummary, OperatorSession, TimelineEvent
+from raygent_tui.domain import (
+    DecisionSummary,
+    OperatorSession,
+    TaskOrWorkerSummary,
+    TimelineEvent,
+)
 from raygent_tui.product.commands import (
     AbortTurnCommand,
     ApprovalDecisionCommand,
@@ -30,6 +35,7 @@ from raygent_tui.product.events import (
     PermissionRequestEvent,
     PermissionResultEvent,
     ProductEvent,
+    RuntimeObjectEvent,
     SessionInfoEvent,
     StatusNoticeEvent,
     ToolFinishedEvent,
@@ -514,6 +520,16 @@ def live_snapshot_to_events(
             if mapped is not None:
                 events.append(mapped)
                 next_seq += 1
+        for task in session.tasks:
+            events.append(
+                _runtime_object_event_from_summary(
+                    task,
+                    session_id=session_id,
+                    seq=next_seq,
+                    event_prefix="live",
+                )
+            )
+            next_seq += 1
         for decision in session.decisions:
             events.append(
                 _decision_to_product_event(
@@ -684,6 +700,23 @@ def _goal_runtime_snapshot_events(
             )
         )
         seq += 1
+        for task_id in tuple(getattr(state, "pending_task_ids", ()) or ()):
+            events.append(
+                RuntimeObjectEvent(
+                    event_id=f"live-task-{seq:03d}",
+                    seq=seq,
+                    object_kind="task",
+                    object_id=str(task_id),
+                    session_id=_required_str(getattr(state, "session_id", session_id)),
+                    state="pending",
+                    label=str(task_id),
+                    detail="pending goal task",
+                    owner_id=_required_str(getattr(state, "goal_id", "")),
+                    source_id=_required_str(getattr(state, "goal_id", "")),
+                    metadata=_safe_metadata(("source", "goal.pending_task_ids")),
+                )
+            )
+            seq += 1
         for goal_event in _goal_events_for_state(runtime, state)[-5:]:
             events.append(_goal_runtime_event(goal_event, seq=seq))
             seq += 1
@@ -726,6 +759,40 @@ def _store_call(store: object, name: str, *args: object) -> object | None:
     if not callable(method):
         return None
     return method(*args)
+
+
+def _runtime_object_event_from_summary(
+    summary: TaskOrWorkerSummary,
+    *,
+    session_id: str,
+    seq: int,
+    event_prefix: str,
+) -> RuntimeObjectEvent:
+    object_kind = _runtime_object_kind(summary.kind)
+    return RuntimeObjectEvent(
+        event_id=f"{event_prefix}-runtime-object-{seq:03d}",
+        seq=seq,
+        object_kind=object_kind,
+        object_id=summary.id,
+        session_id=session_id,
+        state=summary.state,
+        label=summary.label,
+        detail=summary.detail,
+        owner_id=summary.agent_id,
+        source_id=summary.source_id,
+        metadata=_safe_metadata(
+            ("kind", summary.kind),
+            ("source", "session.task_summary"),
+            ("started_at", summary.started_at),
+            ("ended_at", summary.ended_at),
+        ),
+    )
+
+
+def _runtime_object_kind(value: str) -> Literal["task", "worker"]:
+    if value in {"worker", "agent", "local_agent", "remote_agent", "teammate"}:
+        return "worker"
+    return "task"
 
 
 def _goal_state_event(

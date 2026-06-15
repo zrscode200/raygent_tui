@@ -357,6 +357,24 @@ class RenewedProductApp(App[None]):
                             f"No controls for {self._workspace_label().lower()}.",
                             classes="muted",
                         )
+                    if self.state.tasks or self.state.workers:
+                        yield Static("Runtime Objects", classes="section-title")
+                        for row in self.state.tasks:
+                            yield SelectableRow(
+                                f"task: {row.state}\n"
+                                f"{row.label or row.task_id}\n"
+                                f"{row.detail or row.source_id or row.task_id}\n",
+                                object_id=row.task_id,
+                                classes=f"{self._selection_class(row.task_id)}",
+                            )
+                        for row in self.state.workers:
+                            yield SelectableRow(
+                                f"worker: {row.state}\n"
+                                f"{row.label or row.worker_id}\n"
+                                f"{row.detail or row.source_id or row.worker_id}\n",
+                                object_id=row.worker_id,
+                                classes=f"{self._selection_class(row.worker_id)}",
+                            )
                     yield Static("Live Activity", classes="section-title")
                     for row in self.state.activity:
                         yield SelectableRow(

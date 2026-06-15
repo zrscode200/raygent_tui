@@ -19,6 +19,7 @@ from raygent_tui.product.events import (
     PermissionRequestEvent,
     PermissionResultEvent,
     ProductEvent,
+    RuntimeObjectEvent,
     SessionInfoEvent,
     StatusNoticeEvent,
     ToolFinishedEvent,
@@ -37,6 +38,8 @@ SearchMatchKind = Literal[
     "action",
     "artifact",
     "goal",
+    "task",
+    "worker",
     "transcript",
     "activity",
     "diagnostic",
@@ -94,6 +97,32 @@ class GoalRow:
     tokens_used: int | None = None
     token_budget: int | None = None
     blocked_turn_count: int | None = None
+    metadata: tuple[tuple[str, object], ...] = ()
+
+
+@dataclass(frozen=True)
+class TaskRow:
+    task_id: str
+    session_id: str
+    state: str
+    label: str
+    detail: str
+    event_id: str
+    owner_id: str = ""
+    source_id: str = ""
+    metadata: tuple[tuple[str, object], ...] = ()
+
+
+@dataclass(frozen=True)
+class WorkerRow:
+    worker_id: str
+    session_id: str
+    state: str
+    label: str
+    detail: str
+    event_id: str
+    owner_id: str = ""
+    source_id: str = ""
     metadata: tuple[tuple[str, object], ...] = ()
 
 
@@ -164,6 +193,8 @@ class ProductShellState:
     sessions: tuple[SessionRow, ...]
     actions: tuple[ActionRow, ...]
     goals: tuple[GoalRow, ...]
+    tasks: tuple[TaskRow, ...]
+    workers: tuple[WorkerRow, ...]
     artifacts: tuple[ArtifactRow, ...]
     transcript: tuple[TranscriptRow, ...]
     activity: tuple[ActivityRow, ...]
@@ -238,6 +269,10 @@ def build_shell_state(
     diagnostics: list[DiagnosticRow] = []
     goals: list[GoalRow] = []
     goal_indexes: dict[str, int] = {}
+    tasks: list[TaskRow] = []
+    task_indexes: dict[str, int] = {}
+    workers: list[WorkerRow] = []
+    worker_indexes: dict[str, int] = {}
     artifacts: list[ArtifactRow] = []
     artifact_indexes: dict[str, int] = {}
 
@@ -662,7 +697,64 @@ def build_shell_state(
                     event_id=event.event_id,
                 ),
             )
+        elif isinstance(event, RuntimeObjectEvent):
+            metadata = _safe_metadata(event.metadata)
+            if event.object_kind == "task":
+                row = TaskRow(
+                    task_id=event.object_id,
+                    session_id=event.session_id,
+                    state=event.state,
+                    label=event.label or event.object_id,
+                    detail=event.detail,
+                    event_id=event.event_id,
+                    owner_id=event.owner_id or "",
+                    source_id=event.source_id or "",
+                    metadata=metadata,
+                )
+                _upsert_task_row(tasks, task_indexes, row)
+                _upsert_object_detail(
+                    object_details,
+                    object_detail_indexes,
+                    _task_detail(row),
+                )
+                activity.append(
+                    ActivityRow(
+                        object_id=row.task_id,
+                        label=f"task: {row.state}",
+                        detail=row.detail or row.label or row.task_id,
+                        event_id=event.event_id,
+                        tone=_task_tone(row.state),
+                    )
+                )
+            elif event.object_kind == "worker":
+                row = WorkerRow(
+                    worker_id=event.object_id,
+                    session_id=event.session_id,
+                    state=event.state,
+                    label=event.label or event.object_id,
+                    detail=event.detail,
+                    event_id=event.event_id,
+                    owner_id=event.owner_id or "",
+                    source_id=event.source_id or "",
+                    metadata=metadata,
+                )
+                _upsert_worker_row(workers, worker_indexes, row)
+                _upsert_object_detail(
+                    object_details,
+                    object_detail_indexes,
+                    _worker_detail(row),
+                )
+                activity.append(
+                    ActivityRow(
+                        object_id=row.worker_id,
+                        label=f"worker: {row.state}",
+                        detail=row.detail or row.label or row.worker_id,
+                        event_id=event.event_id,
+                        tone=_task_tone(row.state),
+                    )
+                )
         elif isinstance(event, ArtifactAvailableEvent):
+            artifact_metadata = _safe_metadata(event.metadata)
             _upsert_artifact_row(
                 artifacts,
                 artifact_indexes,
@@ -675,9 +767,29 @@ def build_shell_state(
                     owner_id=event.owner_id or "",
                     path=event.path or "",
                     uri=event.uri or "",
-                    metadata=_safe_metadata(event.metadata),
+                    metadata=artifact_metadata,
                 ),
             )
+            if event.kind == "task_output":
+                task_id = _task_id_from_artifact(event, artifact_metadata)
+                if task_id:
+                    task_row = TaskRow(
+                        task_id=task_id,
+                        session_id=event.session_id,
+                        state=event.status,
+                        label=event.summary or task_id,
+                        detail=f"task output: {event.summary or event.kind}",
+                        event_id=event.event_id,
+                        owner_id=event.owner_id or "",
+                        source_id=event.artifact_id,
+                        metadata=artifact_metadata,
+                    )
+                    _upsert_task_row(tasks, task_indexes, task_row)
+                    _upsert_object_detail(
+                        object_details,
+                        object_detail_indexes,
+                        _task_detail(task_row),
+                    )
             activity.append(
                 ActivityRow(
                     object_id=event.artifact_id,
@@ -805,6 +917,8 @@ def build_shell_state(
         sessions=rendered_sessions,
         actions=actions,
         goals=tuple(goals),
+        tasks=tuple(tasks),
+        workers=tuple(workers),
         artifacts=tuple(artifacts),
         transcript=tuple(transcript),
         activity=tuple(activity),
@@ -924,6 +1038,52 @@ def search_shell_state(
             )
             matched_object_ids.add(row.goal_id)
 
+    for row in state.tasks:
+        if _search_match(
+            normalized_query,
+            row.task_id,
+            row.session_id,
+            row.state,
+            row.label,
+            row.detail,
+            row.owner_id,
+            row.source_id,
+            *_metadata_search_values(row.metadata),
+        ):
+            matches.append(
+                SearchMatch(
+                    object_id=row.task_id,
+                    kind="task",
+                    title=f"Task: {row.task_id}",
+                    excerpt=row.detail or row.label or row.state,
+                    event_id=row.event_id,
+                )
+            )
+            matched_object_ids.add(row.task_id)
+
+    for row in state.workers:
+        if _search_match(
+            normalized_query,
+            row.worker_id,
+            row.session_id,
+            row.state,
+            row.label,
+            row.detail,
+            row.owner_id,
+            row.source_id,
+            *_metadata_search_values(row.metadata),
+        ):
+            matches.append(
+                SearchMatch(
+                    object_id=row.worker_id,
+                    kind="worker",
+                    title=f"Worker: {row.worker_id}",
+                    excerpt=row.detail or row.label or row.state,
+                    event_id=row.event_id,
+                )
+            )
+            matched_object_ids.add(row.worker_id)
+
     for row in state.transcript:
         if _search_match(normalized_query, row.role, row.text, row.object_id):
             matches.append(
@@ -986,6 +1146,10 @@ def search_shell_state(
             row for row in state.actions if row.action_id in matched_action_ids
         ),
         goals=tuple(row for row in state.goals if row.goal_id in matched_object_ids),
+        tasks=tuple(row for row in state.tasks if row.task_id in matched_object_ids),
+        workers=tuple(
+            row for row in state.workers if row.worker_id in matched_object_ids
+        ),
         artifacts=tuple(
             row for row in state.artifacts if row.artifact_id in matched_object_ids
         ),
@@ -1135,6 +1299,108 @@ def _upsert_goal_row(
         ),
         metadata=_merge_metadata(previous.metadata, row.metadata),
     )
+
+
+def _upsert_task_row(
+    tasks: list[TaskRow],
+    indexes: dict[str, int],
+    row: TaskRow,
+) -> None:
+    existing = indexes.get(row.task_id)
+    if existing is None:
+        indexes[row.task_id] = len(tasks)
+        tasks.append(row)
+        return
+    previous = tasks[existing]
+    tasks[existing] = replace(
+        previous,
+        session_id=row.session_id or previous.session_id,
+        state=row.state or previous.state,
+        label=row.label or previous.label,
+        detail=row.detail or previous.detail,
+        event_id=row.event_id,
+        owner_id=row.owner_id or previous.owner_id,
+        source_id=row.source_id or previous.source_id,
+        metadata=_merge_metadata(previous.metadata, row.metadata),
+    )
+
+
+def _upsert_worker_row(
+    workers: list[WorkerRow],
+    indexes: dict[str, int],
+    row: WorkerRow,
+) -> None:
+    existing = indexes.get(row.worker_id)
+    if existing is None:
+        indexes[row.worker_id] = len(workers)
+        workers.append(row)
+        return
+    previous = workers[existing]
+    workers[existing] = replace(
+        previous,
+        session_id=row.session_id or previous.session_id,
+        state=row.state or previous.state,
+        label=row.label or previous.label,
+        detail=row.detail or previous.detail,
+        event_id=row.event_id,
+        owner_id=row.owner_id or previous.owner_id,
+        source_id=row.source_id or previous.source_id,
+        metadata=_merge_metadata(previous.metadata, row.metadata),
+    )
+
+
+def _task_detail(row: TaskRow) -> ObjectDetail:
+    return ObjectDetail(
+        object_id=row.task_id,
+        kind="task",
+        title=f"Task: {row.task_id}",
+        lines=_clean_lines(
+            f"state: {row.state}",
+            f"label: {row.label or 'not provided'}",
+            f"detail: {row.detail or 'not provided'}",
+            f"session: {row.session_id}",
+            f"owner: {row.owner_id or 'not provided'}",
+            f"source: {row.source_id or 'not provided'}",
+            *_metadata_lines(row.metadata),
+        ),
+        event_id=row.event_id,
+    )
+
+
+def _worker_detail(row: WorkerRow) -> ObjectDetail:
+    return ObjectDetail(
+        object_id=row.worker_id,
+        kind="worker",
+        title=f"Worker: {row.worker_id}",
+        lines=_clean_lines(
+            f"state: {row.state}",
+            f"label: {row.label or 'not provided'}",
+            f"detail: {row.detail or 'not provided'}",
+            f"session: {row.session_id}",
+            f"owner: {row.owner_id or 'not provided'}",
+            f"source: {row.source_id or 'not provided'}",
+            *_metadata_lines(row.metadata),
+        ),
+        event_id=row.event_id,
+    )
+
+
+def _task_id_from_artifact(
+    event: ArtifactAvailableEvent,
+    metadata: tuple[tuple[str, object], ...],
+) -> str:
+    for key in ("task_id", "task", "owner_task_id"):
+        value = _metadata_value(metadata, key)
+        if isinstance(value, str) and value:
+            return value
+    return event.owner_id or event.artifact_id
+
+
+def _metadata_value(
+    metadata: tuple[tuple[str, object], ...],
+    key: str,
+) -> object | None:
+    return next((value for item_key, value in metadata if item_key == key), None)
 
 
 def _action_rows(
@@ -1498,6 +1764,16 @@ def _goal_tone(status: str) -> ActivityTone:
     return "info"
 
 
+def _task_tone(state: str) -> ActivityTone:
+    if state in {"failed", "killed", "blocked", "error"}:
+        return "error"
+    if state in {"completed", "complete", "done", "succeeded"}:
+        return "success"
+    if state in {"pending", "waiting"}:
+        return "waiting"
+    return "info"
+
+
 __all__ = [
     "ActionRow",
     "ActivityRow",
@@ -1510,7 +1786,9 @@ __all__ = [
     "SessionKind",
     "SessionRow",
     "ShellSearchResult",
+    "TaskRow",
     "TranscriptRow",
+    "WorkerRow",
     "build_shell_state",
     "object_detail_for_id",
     "search_shell_state",

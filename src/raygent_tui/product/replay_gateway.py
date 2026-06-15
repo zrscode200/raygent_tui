@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import Literal
 
 from raygent_tui.adapters.discovery import DiscoveredSession, SessionDiscovery
 from raygent_tui.adapters.replay import ReplayAdapter
@@ -8,6 +9,7 @@ from raygent_tui.domain import (
     DecisionSummary,
     OperatorSession,
     SessionSummary,
+    TaskOrWorkerSummary,
     TimelineEvent,
 )
 from raygent_tui.product.events import (
@@ -23,6 +25,7 @@ from raygent_tui.product.events import (
     PermissionRequestEvent,
     PermissionResultEvent,
     ProductEvent,
+    RuntimeObjectEvent,
     SessionInfoEvent,
     StatusNoticeEvent,
     ToolFinishedEvent,
@@ -92,6 +95,16 @@ def replay_session_to_events(
         ):
             events.append(event)
             next_seq += 1
+
+    for task in session.tasks:
+        events.append(
+            _runtime_object_event_from_summary(
+                task,
+                session_id=session_id,
+                seq=next_seq,
+            )
+        )
+        next_seq += 1
 
     for decision in session.decisions:
         events.append(
@@ -475,6 +488,41 @@ def _timeline_event_to_product_events(
             ),
         )
     return ()
+
+
+def _runtime_object_event_from_summary(
+    summary: TaskOrWorkerSummary,
+    *,
+    session_id: str,
+    seq: int,
+) -> RuntimeObjectEvent:
+    object_kind = _runtime_object_kind(summary.kind)
+    return RuntimeObjectEvent(
+        event_id=f"replay-runtime-object-{seq:03d}",
+        seq=seq,
+        object_kind=object_kind,
+        object_id=summary.id,
+        session_id=session_id,
+        state=summary.state,
+        label=summary.label,
+        detail=summary.detail,
+        owner_id=summary.agent_id,
+        source_id=summary.source_id,
+        metadata=_safe_metadata(
+            {
+                "kind": summary.kind,
+                "source": "session.task_summary",
+                "started_at": summary.started_at,
+                "ended_at": summary.ended_at,
+            }
+        ),
+    )
+
+
+def _runtime_object_kind(value: str) -> Literal["task", "worker"]:
+    if value in {"worker", "agent", "local_agent", "remote_agent", "teammate"}:
+        return "worker"
+    return "task"
 
 
 def _permission_timeline_event_to_product(

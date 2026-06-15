@@ -602,6 +602,44 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         status = next(event for event in events if event.type == "goal.status")
         self.assertIn("continued", status.detail)
 
+    async def test_goal_status_maps_pending_task_ids_to_runtime_objects(self) -> None:
+        runtime = FakeGoalRuntime()
+        runtime.store.states.append(
+            FakeGoalState(
+                goal_id="goal-1",
+                session_id="sdk-session",
+                status="active",
+                spec=FakeGoalSpec("ship RTUIR-008"),
+                pending_task_ids=("task-1", "task-2"),
+            )
+        )
+        gateway = ProductLiveGateway(FakeGoalController(runtime))
+
+        events = await gateway.handle_command(
+            GoalActionCommand(
+                command_id="goal-status",
+                action="status",
+                session_id="sdk-session",
+            ),
+            seq_start=70,
+        )
+        payloads = tuple(event_to_dict(event) for event in events)
+        shell_state = build_shell_state(events)
+
+        runtime_objects = tuple(
+            payload for payload in payloads if payload["type"] == "runtime.object"
+        )
+        self.assertEqual(
+            tuple(payload["object_id"] for payload in runtime_objects),
+            ("task-1", "task-2"),
+        )
+        self.assertEqual(
+            tuple(row.task_id for row in shell_state.tasks),
+            ("task-1", "task-2"),
+        )
+        self.assertEqual(shell_state.tasks[0].owner_id, "goal-1")
+        self.assertEqual(shell_state.tasks[0].metadata, (("source", "goal.pending_task_ids"),))
+
     async def test_goal_resume_and_cancel_require_goal_id(self) -> None:
         runtime = FakeGoalRuntime()
         gateway = ProductLiveGateway(FakeGoalController(runtime))

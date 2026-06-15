@@ -10,6 +10,7 @@ from raygent_tui.domain import (
     DecisionSummary,
     OperatorSession,
     SessionSummary,
+    TaskOrWorkerSummary,
     TimelineEvent,
 )
 from raygent_tui.product import (
@@ -114,6 +115,38 @@ class ProductReplayGatewayTests(unittest.TestCase):
         self.assertNotIn("raw command output", rendered)
         self.assertNotIn("raw metadata body", rendered)
         self.assertNotIn("secret-token", rendered)
+
+    def test_replay_session_maps_task_summaries_to_runtime_objects(self) -> None:
+        events = replay_session_to_events(
+            OperatorSession(
+                summary=SessionSummary(
+                    id="sess-replay",
+                    source="replay",
+                    label="Replay run",
+                    cwd="/repo",
+                ),
+                tasks=(
+                    TaskOrWorkerSummary(
+                        id="task-1",
+                        label="Collect evidence",
+                        state="completed",
+                        kind="task",
+                        detail="background work done",
+                        source_id="evt-task",
+                    ),
+                ),
+            )
+        )
+        payloads = tuple(event_to_dict(event) for event in events)
+        shell_state = build_shell_state(events)
+
+        runtime = next(
+            payload for payload in payloads if payload["type"] == "runtime.object"
+        )
+        self.assertEqual(runtime["object_kind"], "task")
+        self.assertEqual(runtime["object_id"], "task-1")
+        self.assertEqual(tuple(row.task_id for row in shell_state.tasks), ("task-1",))
+        self.assertEqual(shell_state.tasks[0].state, "completed")
 
     def test_gateway_logs_do_not_enter_shell_transcript(self) -> None:
         session = OperatorSession(
