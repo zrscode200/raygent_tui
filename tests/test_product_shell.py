@@ -20,6 +20,7 @@ from raygent_tui.product import (
     build_shell_state,
     default_fake_events,
     object_detail_for_id,
+    search_shell_state,
     select_shell_object,
     session_discovery_to_events,
 )
@@ -200,6 +201,49 @@ class ProductShellTests(unittest.TestCase):
         self.assertIsNone(state.selected_object_id)
         self.assertIsNone(object_detail_for_id(state, "missing"))
 
+    def test_search_shell_state_filters_visible_rows_and_details(self) -> None:
+        result = search_shell_state(build_shell_state(default_fake_events()), "artifact")
+
+        self.assertTrue(result.active)
+        self.assertGreaterEqual(result.match_count, 1)
+        self.assertEqual(tuple(row.label for row in result.state.activity), ("artifact: summary",))
+        self.assertEqual(result.state.transcript, ())
+        self.assertEqual(result.state.diagnostics, ())
+        self.assertIn("artifact-001", tuple(match.object_id for match in result.matches))
+
+    def test_search_shell_state_preserves_diagnostic_isolation(self) -> None:
+        result = search_shell_state(build_shell_state(default_fake_events()), "heartbeat")
+
+        self.assertEqual(result.state.transcript, ())
+        self.assertEqual(tuple(row.object_id for row in result.state.diagnostics), ("evt-011",))
+        self.assertEqual(result.state.inspector_title, "Diagnostics")
+
+    def test_search_shell_state_uses_safe_detail_lines_only(self) -> None:
+        state = build_shell_state(
+            (
+                ArtifactAvailableEvent(
+                    event_id="artifact-event",
+                    seq=1,
+                    artifact_id="artifact-secret",
+                    kind="summary",
+                    session_id="session",
+                    summary="safe summary",
+                    metadata=(
+                        ("line_count", 10),
+                        ("api_key", "hidden-token"),
+                    ),
+                ),
+            )
+        )
+
+        safe_result = search_shell_state(state, "line_count")
+        unsafe_result = search_shell_state(state, "hidden-token")
+
+        self.assertEqual(tuple(row.object_id for row in safe_result.state.activity), ("artifact-secret",))
+        self.assertGreaterEqual(safe_result.match_count, 1)
+        self.assertEqual(unsafe_result.match_count, 0)
+        self.assertEqual(unsafe_result.state.activity, ())
+
     def test_renewed_app_accepts_explicit_events_and_mode_label(self) -> None:
         events = (
             UserMessageEvent(
@@ -230,6 +274,13 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(app.state.transcript, ())
         self.assertEqual(app.state.activity, ())
         self.assertEqual(app.mode_label, "empty")
+
+    def test_renewed_app_accepts_initial_search_query(self) -> None:
+        app = RenewedProductApp(search_query="artifact")
+
+        self.assertTrue(app.search_result.active)
+        self.assertEqual(tuple(row.label for row in app.state.activity), ("artifact: summary",))
+        self.assertEqual(app.state.transcript, ())
 
     def test_renewed_app_rejects_state_and_events_together(self) -> None:
         state = build_shell_state(())
@@ -402,6 +453,22 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.state.selected_object_id, "msg-user-001")
             self.assertEqual(app.state.inspector_title, "Message: user")
             self.assertIn("Review this project", app.state.inspector_lines)
+
+    async def test_renewed_product_app_updates_search_filter(self) -> None:
+        app = RenewedProductApp()
+
+        async with app.run_test() as pilot:
+            result = app.set_search_query("artifact")
+            await pilot.pause()
+
+            self.assertEqual(result.query, "artifact")
+            self.assertEqual(tuple(row.label for row in app.state.activity), ("artifact: summary",))
+            self.assertEqual(app.state.transcript, ())
+
+            app.set_search_query("")
+            await pilot.pause()
+
+            self.assertGreater(len(app.state.transcript), 0)
 
 
 if __name__ == "__main__":

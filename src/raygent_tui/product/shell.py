@@ -16,7 +16,9 @@ from raygent_tui.product.fake_gateway import default_fake_events
 from raygent_tui.product.events import ProductEvent
 from raygent_tui.product.shell_state import (
     ProductShellState,
+    ShellSearchResult,
     build_shell_state,
+    search_shell_state,
     select_shell_object,
 )
 
@@ -185,12 +187,19 @@ class RenewedProductApp(App[None]):
         *,
         events: tuple[ProductEvent, ...] | None = None,
         mode_label: str = "fake gateway",
+        search_query: str | None = None,
     ) -> None:
         if state is not None and events is not None:
             raise ValueError("pass either state or events, not both")
         super().__init__()
         resolved_events = events if events is not None else default_fake_events()
-        self.state = state or build_shell_state(resolved_events)
+        self.base_state = state or build_shell_state(resolved_events)
+        self.search_query = search_query or ""
+        self.search_result: ShellSearchResult = search_shell_state(
+            self.base_state,
+            self.search_query,
+        )
+        self.state = self.search_result.state
         self.mode_label = mode_label
 
     def compose(self) -> ComposeResult:
@@ -244,10 +253,18 @@ class RenewedProductApp(App[None]):
         yield Footer()
 
     def select_object(self, object_id: str | None) -> bool:
-        self.state = select_shell_object(self.state, object_id)
+        self.base_state = select_shell_object(self.base_state, object_id)
+        self._apply_search()
         if self.is_mounted:
             self.refresh(recompose=True)
         return self.state.selected_object_id == object_id
+
+    def set_search_query(self, query: str | None) -> ShellSearchResult:
+        self.search_query = query or ""
+        self._apply_search()
+        if self.is_mounted:
+            self.refresh(recompose=True)
+        return self.search_result
 
     def on_click(self, event: events.Click) -> None:
         object_id = getattr(event.widget, "selection_object_id", None)
@@ -264,6 +281,10 @@ class RenewedProductApp(App[None]):
 
     def _selection_class(self, object_id: str) -> str:
         return "selected" if self.state.selected_object_id == object_id else ""
+
+    def _apply_search(self) -> None:
+        self.search_result = search_shell_state(self.base_state, self.search_query)
+        self.state = self.search_result.state
 
 
 def run_renewed_product_shell(

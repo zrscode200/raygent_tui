@@ -26,6 +26,7 @@ from raygent_tui.product.events import (
 
 TranscriptRole = Literal["user", "assistant"]
 ActivityTone = Literal["info", "waiting", "success", "error"]
+SearchMatchKind = Literal["session", "transcript", "activity", "diagnostic", "detail"]
 UNSAFE_DETAIL_KEYS = frozenset(
     {
         "api_key",
@@ -88,6 +89,30 @@ class ObjectDetail:
     title: str
     lines: tuple[str, ...]
     event_id: str
+
+
+@dataclass(frozen=True)
+class SearchMatch:
+    object_id: str
+    kind: SearchMatchKind
+    title: str
+    excerpt: str
+    event_id: str
+
+
+@dataclass(frozen=True)
+class ShellSearchResult:
+    query: str
+    state: ProductShellState
+    matches: tuple[SearchMatch, ...]
+
+    @property
+    def active(self) -> bool:
+        return bool(self.query)
+
+    @property
+    def match_count(self) -> int:
+        return len(self.matches)
 
 
 @dataclass(frozen=True)
@@ -585,6 +610,123 @@ def select_shell_object(
     return replace(state, selected_object_id=object_id)
 
 
+def search_shell_state(
+    state: ProductShellState,
+    query: str | None,
+) -> ShellSearchResult:
+    normalized_query = _normalize_search_query(query)
+    if not normalized_query:
+        return ShellSearchResult(query="", state=state, matches=())
+
+    matches: list[SearchMatch] = []
+    matched_object_ids: set[str] = set()
+
+    for row in state.sessions:
+        if _search_match(
+            normalized_query,
+            row.title,
+            row.repo,
+            row.provider_model,
+            row.session_id,
+        ):
+            matches.append(
+                SearchMatch(
+                    object_id=row.session_id,
+                    kind="session",
+                    title=row.title,
+                    excerpt=row.repo,
+                    event_id=row.event_id,
+                )
+            )
+            matched_object_ids.add(row.session_id)
+
+    for row in state.transcript:
+        if _search_match(normalized_query, row.role, row.text, row.object_id):
+            matches.append(
+                SearchMatch(
+                    object_id=row.object_id,
+                    kind="transcript",
+                    title=f"Transcript: {row.role}",
+                    excerpt=row.text,
+                    event_id=row.event_id,
+                )
+            )
+            matched_object_ids.add(row.object_id)
+
+    for row in state.activity:
+        if _search_match(normalized_query, row.label, row.detail, row.object_id):
+            matches.append(
+                SearchMatch(
+                    object_id=row.object_id,
+                    kind="activity",
+                    title=row.label,
+                    excerpt=row.detail,
+                    event_id=row.event_id,
+                )
+            )
+            matched_object_ids.add(row.object_id)
+
+    for row in state.diagnostics:
+        if _search_match(normalized_query, row.source, row.message, row.object_id):
+            matches.append(
+                SearchMatch(
+                    object_id=row.object_id,
+                    kind="diagnostic",
+                    title=f"Diagnostic: {row.source}",
+                    excerpt=row.message,
+                    event_id=row.event_id,
+                )
+            )
+            matched_object_ids.add(row.object_id)
+
+    for detail in state.object_details:
+        if _search_match(normalized_query, detail.title, detail.object_id, *detail.lines):
+            matches.append(
+                SearchMatch(
+                    object_id=detail.object_id,
+                    kind="detail",
+                    title=detail.title,
+                    excerpt=_first_matching_line(normalized_query, detail.lines)
+                    or detail.title,
+                    event_id=detail.event_id,
+                )
+            )
+            matched_object_ids.add(detail.object_id)
+
+    filtered_state = replace(
+        state,
+        sessions=tuple(
+            row for row in state.sessions if row.session_id in matched_object_ids
+        ),
+        transcript=tuple(
+            row for row in state.transcript if row.object_id in matched_object_ids
+        ),
+        activity=tuple(
+            row for row in state.activity if row.object_id in matched_object_ids
+        ),
+        diagnostics=tuple(
+            row for row in state.diagnostics if row.object_id in matched_object_ids
+        ),
+        object_details=tuple(
+            detail
+            for detail in state.object_details
+            if detail.object_id in matched_object_ids
+        ),
+    )
+    if (
+        filtered_state.selected_object_id is not None
+        and object_detail_for_id(filtered_state, filtered_state.selected_object_id)
+        is None
+    ):
+        filtered_state = replace(filtered_state, selected_object_id=None)
+
+    return ShellSearchResult(
+        query=query.strip() if query else "",
+        state=filtered_state,
+        matches=tuple(matches),
+    )
+
+
 def object_detail_for_id(
     state: ProductShellState,
     object_id: str,
@@ -669,6 +811,18 @@ def _metadata_lines(metadata: tuple[tuple[str, object], ...]) -> tuple[str, ...]
     return tuple(lines)
 
 
+def _normalize_search_query(query: str | None) -> str:
+    return " ".join((query or "").casefold().split())
+
+
+def _search_match(query: str, *values: object) -> bool:
+    return any(query in str(value).casefold() for value in values if value)
+
+
+def _first_matching_line(query: str, lines: tuple[str, ...]) -> str | None:
+    return next((line for line in lines if query in line.casefold()), None)
+
+
 def _provider_model(provider_profile: str | None, model: str | None) -> str:
     provider = provider_profile or "custom"
     return f"{provider}:{model}" if model else provider
@@ -687,9 +841,12 @@ __all__ = [
     "DiagnosticRow",
     "ObjectDetail",
     "ProductShellState",
+    "SearchMatch",
     "SessionRow",
+    "ShellSearchResult",
     "TranscriptRow",
     "build_shell_state",
     "object_detail_for_id",
+    "search_shell_state",
     "select_shell_object",
 ]

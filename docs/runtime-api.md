@@ -136,6 +136,13 @@ current inspector details selectable in the Textual app. Clicks update
 inspector. Hotkeys remain secondary, and the behavior stays inside the
 presentation shell without creating live runtime authority.
 
+RTUIR-003C adds `search_shell_state(...)` and app-level search state as a safe
+read-model transform over rendered product-shell rows. It filters sessions,
+transcript rows, activity rows, diagnostics, and object details using visible
+text and safe inspector detail lines only. It does not inspect raw transcript
+payloads, raw artifact bodies, hidden reasoning, unsafe metadata, credentials,
+tokens, or provider state.
+
 ## Product Live Gateway
 
 `ProductLiveGateway` is the RTUIR-001D adapter seam between preserved live SDK
@@ -465,8 +472,10 @@ flow. RTUIR-002D adds safe selected-object inspector details. RTUIR-003A opens
 selected replay sessions through `control --session-id <id>` while preserving
 diagnostic isolation and safe replay metadata. RTUIR-003B wires selectable
 session, transcript, activity, and inspector rows so mouse clicks can drive the
-inspector without changing runtime authority. Public live composer submit/abort
-remains staged for a later reconnect wave.
+inspector without changing runtime authority. RTUIR-003C adds safe
+search/filter read models over rendered shell state without searching raw
+payloads or unsafe metadata. Public live composer submit/abort remains staged
+for a later reconnect wave.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
