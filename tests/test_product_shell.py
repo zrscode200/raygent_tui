@@ -282,6 +282,70 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(tuple(row.label for row in app.state.activity), ("artifact: summary",))
         self.assertEqual(app.state.transcript, ())
 
+    def test_replay_commands_list_search_and_reset(self) -> None:
+        app = RenewedProductApp()
+
+        sessions = app.execute_replay_command("/sessions")
+        search = app.execute_replay_command("/search artifact")
+        reset = app.execute_replay_command("/reset")
+
+        self.assertEqual(sessions.status, "ok")
+        self.assertIn("1 session(s)", sessions.detail)
+        self.assertEqual(search.status, "ok")
+        self.assertEqual(tuple(row.label for row in search.state.activity), ("artifact: summary",))
+        self.assertEqual(search.state.transcript, ())
+        self.assertGreaterEqual(len(search.matches), 1)
+        self.assertEqual(reset.status, "ok")
+        self.assertEqual(app.search_query, "")
+        self.assertGreater(len(reset.state.transcript), 0)
+
+    def test_replay_command_rejects_live_prompt_submit(self) -> None:
+        app = RenewedProductApp()
+
+        result = app.execute_replay_command("run this live prompt")
+
+        self.assertEqual(result.status, "error")
+        self.assertIn("live prompt submit remains staged", result.detail)
+
+    def test_replay_export_command_requires_selection(self) -> None:
+        app = RenewedProductApp()
+
+        result = app.execute_replay_command("/export")
+
+        self.assertEqual(result.status, "error")
+        self.assertIsNone(result.export_payload)
+
+    def test_replay_export_command_uses_safe_selected_detail(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    ArtifactAvailableEvent(
+                        event_id="artifact-event",
+                        seq=1,
+                        artifact_id="artifact-secret",
+                        kind="summary",
+                        session_id="session",
+                        summary="safe summary",
+                        metadata=(
+                            ("line_count", 10),
+                            ("api_key", "hidden-token"),
+                        ),
+                    ),
+                )
+            ),
+            "artifact-secret",
+        )
+        app = RenewedProductApp(state=state)
+
+        result = app.execute_replay_command("/export")
+
+        self.assertEqual(result.status, "ok")
+        self.assertIsNotNone(result.export_payload)
+        rendered = json.dumps(result.export_payload, sort_keys=True)
+        self.assertIn("line_count: 10", rendered)
+        self.assertNotIn("hidden-token", rendered)
+        self.assertNotIn("api_key", rendered)
+
     def test_renewed_app_rejects_state_and_events_together(self) -> None:
         state = build_shell_state(())
 

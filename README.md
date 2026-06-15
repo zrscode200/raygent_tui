@@ -77,9 +77,11 @@ clicks updating the inspector through stable product object ids. RTUIR-003C
 adds safe search/filter read models over the already-rendered shell state:
 sessions, transcript rows, activity rows, diagnostics, and inspector detail
 lines. Search does not inspect raw payloads, raw artifact bodies, unsafe
-metadata, hidden reasoning, or credential-like values. The `tui` transcript
-path is still accepted for command compatibility and ignored by the fake-gateway
-shell.
+metadata, hidden reasoning, or credential-like values. RTUIR-003D adds
+replay-only shell command actions for `/sessions`, `/search <query>`,
+`/export`, and `/reset`; selected-object export emits safe detail payloads and
+live prompt submit remains staged. The `tui` transcript path is still accepted
+for command compatibility and ignored by the fake-gateway shell.
 
 The RTUIR-001D live-gateway adapter is available for the next reconnect wave:
 it translates preserved live controller snapshots and product commands into

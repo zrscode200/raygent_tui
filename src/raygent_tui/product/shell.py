@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from inspect import isawaitable
+from typing import Literal
 
 from textual import events
 from textual.app import App, ComposeResult
@@ -15,7 +18,9 @@ from raygent_tui.product.commands import (
 from raygent_tui.product.fake_gateway import default_fake_events
 from raygent_tui.product.events import ProductEvent
 from raygent_tui.product.shell_state import (
+    ObjectDetail,
     ProductShellState,
+    SearchMatch,
     ShellSearchResult,
     build_shell_state,
     search_shell_state,
@@ -84,6 +89,19 @@ class ProductShellCommandRunner:
         self.events = (*self.events, *returned)
         self.state = build_shell_state(self.events)
         return returned
+
+
+ReplayCommandStatus = Literal["ok", "error"]
+
+
+@dataclass(frozen=True)
+class ReplayShellCommandResult:
+    command: str
+    status: ReplayCommandStatus
+    detail: str
+    state: ProductShellState
+    matches: tuple[SearchMatch, ...] = ()
+    export_payload: Mapping[str, object] | None = None
 
 
 class SelectableRow(Static):
@@ -266,6 +284,70 @@ class RenewedProductApp(App[None]):
             self.refresh(recompose=True)
         return self.search_result
 
+    def execute_replay_command(self, text: str) -> ReplayShellCommandResult:
+        raw = text.strip()
+        if raw in {"/sessions", "sessions"}:
+            return ReplayShellCommandResult(
+                command="sessions",
+                status="ok",
+                detail=_sessions_detail(self.base_state),
+                state=self.state,
+            )
+        if raw.startswith("/search "):
+            query = raw.removeprefix("/search ").strip()
+            result = self.set_search_query(query)
+            return ReplayShellCommandResult(
+                command="search",
+                status="ok",
+                detail=f"{result.match_count} match(es)",
+                state=self.state,
+                matches=result.matches,
+            )
+        if raw == "/search":
+            return ReplayShellCommandResult(
+                command="search",
+                status="error",
+                detail="usage: /search <query>",
+                state=self.state,
+            )
+        if raw in {"/reset", "/replay reset", "reset"}:
+            self.base_state = select_shell_object(self.base_state, None)
+            self.search_query = ""
+            self._apply_search()
+            if self.is_mounted:
+                self.refresh(recompose=True)
+            return ReplayShellCommandResult(
+                command="reset",
+                status="ok",
+                detail="replay selection and filters cleared",
+                state=self.state,
+            )
+        if raw in {"/export", "/export selected", "export"}:
+            detail = self.state.selected_detail
+            if detail is None:
+                return ReplayShellCommandResult(
+                    command="export",
+                    status="error",
+                    detail="select a replay object before exporting",
+                    state=self.state,
+                )
+            return ReplayShellCommandResult(
+                command="export",
+                status="ok",
+                detail=f"exported {detail.kind}: {detail.object_id}",
+                state=self.state,
+                export_payload=_selected_object_export_payload(detail),
+            )
+        return ReplayShellCommandResult(
+            command="unknown",
+            status="error",
+            detail=(
+                "replay commands: /sessions, /search <query>, /export, /reset; "
+                "live prompt submit remains staged"
+            ),
+            state=self.state,
+        )
+
     def on_click(self, event: events.Click) -> None:
         object_id = getattr(event.widget, "selection_object_id", None)
         if object_id:
@@ -307,8 +389,31 @@ def _next_event_seq(events: tuple[ProductEvent, ...]) -> int:
     return max(event.seq for event in events) + 1
 
 
+def _sessions_detail(state: ProductShellState) -> str:
+    if not state.sessions:
+        return "0 session(s)"
+    labels = ", ".join(row.title for row in state.sessions[:5])
+    suffix = "" if len(state.sessions) <= 5 else f", +{len(state.sessions) - 5} more"
+    return f"{len(state.sessions)} session(s): {labels}{suffix}"
+
+
+def _selected_object_export_payload(detail: ObjectDetail) -> dict[str, object]:
+    return {
+        "schema": "raygent_tui.selected_object_export.v1",
+        "type": detail.kind,
+        "object": {
+            "id": detail.object_id,
+            "kind": detail.kind,
+            "title": detail.title,
+            "event_id": detail.event_id,
+            "details": list(detail.lines),
+        },
+    }
+
+
 __all__ = [
     "ProductShellCommandRunner",
+    "ReplayShellCommandResult",
     "RenewedProductApp",
     "SelectableRow",
     "run_renewed_product_shell",

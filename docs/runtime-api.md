@@ -143,6 +143,13 @@ text and safe inspector detail lines only. It does not inspect raw transcript
 payloads, raw artifact bodies, hidden reasoning, unsafe metadata, credentials,
 tokens, or provider state.
 
+RTUIR-003D adds replay-only shell command actions for `/sessions`,
+`/search <query>`, `/export`, and `/reset`. These actions list current replay
+sessions, apply the safe search transform, export the selected object as a safe
+detail payload, or clear replay selection/search state. Unknown text and live
+prompt submit attempts return staged-state errors; they do not call Raygent,
+create providers, execute tools, or mutate permission policy.
+
 ## Product Live Gateway
 
 `ProductLiveGateway` is the RTUIR-001D adapter seam between preserved live SDK
@@ -474,8 +481,9 @@ diagnostic isolation and safe replay metadata. RTUIR-003B wires selectable
 session, transcript, activity, and inspector rows so mouse clicks can drive the
 inspector without changing runtime authority. RTUIR-003C adds safe
 search/filter read models over rendered shell state without searching raw
-payloads or unsafe metadata. Public live composer submit/abort remains staged
-for a later reconnect wave.
+payloads or unsafe metadata. RTUIR-003D adds replay-only command actions for
+sessions, search, selected-object export, and replay reset while leaving public
+live composer submit/abort staged for a later reconnect wave.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
