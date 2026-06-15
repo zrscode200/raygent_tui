@@ -103,6 +103,19 @@ through the existing product command runner and gateway seams. They do not add
 provider clients, credential reads, direct tool execution, permission-policy
 mutation, transcript persistence, daemon transport, or TUI-owned goal
 lifecycle.
+RTUIR-007 adds the runtime-backed session/index and artifact layer: live,
+discovered replay, opened replay, and export summary sessions share safe
+`SessionRow` metadata; replay-open handoff commands are copyable without
+launching subprocesses; safe `ArtifactRow` objects support rendered-state
+search and summary export; and compound credential-like metadata keys such as
+`access_token` are filtered before inspector, search, and export surfaces.
+RTUIR-008 promotes long-horizon runtime objects into the renewed shell:
+`GoalRow` entries merge goal status updates, `RuntimeObjectEvent` feeds safe
+`TaskRow` and `WorkerRow` read models, live Raygent goal `pending_task_ids`
+and replay/live task summaries can surface task rows, and selected live goal
+rows expose visible actions through existing `/goal ...` commands. Task and
+worker rows intentionally show disabled lifecycle affordances until Raygent
+exposes runtime-owned task/worker action seams.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -131,6 +144,12 @@ SDK factory path and exposes product `goal.action`, `goal.status`, and
 product-layer commands over the attached Raygent runtime handle. They do not
 make the TUI a second goal lifecycle owner and they do not add a product
 `/goal` parser to Raygent core.
+When a live goal exposes pending task ids, the renewed shell renders them as
+safe task rows. Selecting a goal can reveal visible resume, pause, cancel, and
+bounded-run affordances. Resume/cancel target the selected goal id, while
+pause/run stay scoped to the active Raygent goal runtime; selecting a task or
+worker only explains that Raygent has not exposed a runtime-owned action seam
+yet.
 
 The RTUIR-001E replay-gateway adapter is also available for the renewed product
 layer: it translates `OperatorSession`, transcript discovery rows, safe session
@@ -273,3 +292,10 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
    polls live state, `/abort` delegates to Raygent, `/allow` and `/deny`
    resolve Raygent permission asks, and opt-in `/goal` commands map to
    Raygent's attached `GoalRuntime` handle.
+9. Productize live sessions, runtime-backed search/artifacts, and
+   goals/tasks/workers as first-class operator objects. Done for RTUIR-006
+   through RTUIR-008: live workspace rows and controls are visible; session,
+   artifact, and goal/task/worker read models are searchable and selectable;
+   selected goal actions route through Raygent-owned goal runtime commands; and
+   task/worker lifecycle controls remain disabled until Raygent exposes those
+   seams.

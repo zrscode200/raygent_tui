@@ -351,10 +351,9 @@ class ProductShellTests(unittest.TestCase):
 
         self.assertEqual(actions["action.goal.status"].command, "/goal status")
         self.assertEqual(actions["action.goal.resume"].command, "/goal resume goal-1")
-        self.assertEqual(
-            actions["action.goal.pause"].command,
-            "/goal pause selected goal-1",
-        )
+        self.assertEqual(actions["action.goal.pause"].command, "/goal pause")
+        self.assertIn("active goal runtime", actions["action.goal.pause"].detail)
+        self.assertIn("goal-1", actions["action.goal.pause"].detail)
         self.assertEqual(actions["action.goal.cancel"].command, "/goal cancel goal-1")
         self.assertEqual(actions["action.goal.run_once"].command, "/goal run --max 1")
 
@@ -617,6 +616,7 @@ class ProductShellTests(unittest.TestCase):
                             ("index_source", "live.sdk"),
                             ("factory_mode", "raygent_factory"),
                             ("api_key", "hidden-secret"),
+                            ("access_token", "hidden-access-token"),
                         ),
                     ),
                     StatusNoticeEvent(
@@ -639,6 +639,8 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(row.repo, "/repo")
         self.assertEqual(row.cwd, "/repo")
         self.assertEqual(row.provider_model, "deepseek:deepseek-v4-flash")
+        self.assertNotIn(("api_key", "hidden-secret"), row.metadata)
+        self.assertNotIn(("access_token", "hidden-access-token"), row.metadata)
         self.assertIn("prompt.submit", row.capabilities)
         self.assertIn(
             ("/refresh", "/search ", "/reset", "/abort"),

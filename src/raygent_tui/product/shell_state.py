@@ -1228,10 +1228,11 @@ def _merged_session_metadata_for(
     session_id: str,
     metadata: tuple[tuple[str, object], ...],
 ) -> tuple[tuple[str, object], ...]:
+    safe_metadata = _safe_metadata(metadata)
     existing = indexes.get(session_id)
     if existing is None:
-        return metadata
-    return _merge_metadata(sessions[existing].metadata, metadata)
+        return safe_metadata
+    return _merge_metadata(sessions[existing].metadata, safe_metadata)
 
 
 def _merge_metadata(
@@ -1239,7 +1240,7 @@ def _merge_metadata(
     second: tuple[tuple[str, object], ...],
 ) -> tuple[tuple[str, object], ...]:
     values: dict[str, object] = {}
-    for key, value in (*first, *second):
+    for key, value in (*_safe_metadata(first), *_safe_metadata(second)):
         values[key] = value
     return tuple(values.items())
 
@@ -1513,10 +1514,10 @@ def _action_rows(
                         action_id="action.goal.pause",
                         label="Pause Active Goal",
                         detail=(
-                            "Pause the Raygent-owned active goal runtime; "
-                            f"selected goal is {selected_goal}."
+                            "Pause the Raygent-owned active goal runtime. "
+                            f"Selected goal is {selected_goal}."
                         ),
-                        command=f"/goal pause selected {selected_goal}",
+                        command="/goal pause",
                     ),
                     ActionRow(
                         action_id="action.goal.cancel",

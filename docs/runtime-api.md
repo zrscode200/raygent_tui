@@ -532,6 +532,18 @@ The renewed attach path keeps the runtime boundary conservative:
   `/goal pause [reason]`, `/goal cancel <id> [reason]`, and
   `/goal run --max N`. Status/listing reads from `goal_runtime.store` scoped
   to the active session.
+- the product shell exposes safe `GoalRow` entries from `GoalStatusEvent` and
+  safe `TaskRow` / `WorkerRow` entries from `RuntimeObjectEvent`;
+  `ProductLiveGateway` maps Raygent goal `pending_task_ids` and existing live
+  task summaries into read-only runtime-object facts.
+- selected live goal rows can show visible status, resume, pause, cancel, and
+  bounded-run action rows. These rows submit existing `/goal ...` composer
+  commands, so `ProductLiveGateway` and Raygent `GoalRuntime` still own the
+  actual lifecycle transition. Resume/cancel target selected goal ids; pause
+  and bounded run stay scoped to the active Raygent goal runtime.
+- selected task and worker rows show disabled action affordances until Raygent
+  exposes runtime-owned task/worker action seams. The TUI does not stop, kill,
+  resume, schedule, or mutate tasks/workers.
 - the TUI still does not create provider clients, read credentials, bypass
   permission policy, execute tools directly, or expose raw payloads in the
   default inspector.
@@ -558,7 +570,15 @@ prompts and `/abort` through `ProductLiveGateway`, and adds opt-in goal action
 events over Raygent's attached `GoalRuntime` handle. RTUIR-005 makes the live
 loop nonblocking, adds `/refresh`, live search/reset, permission allow/deny
 commands, selected permission targeting, clearer activity/inspector state, and
-composer `/goal` commands.
+composer `/goal` commands. RTUIR-006 productizes the live workspace with a
+first-class live session row, visible controls, permission decision detail, and
+truthful live/replay/demo framing. RTUIR-007 adds a shared safe session/index
+substrate, replay-open handoff actions, safe artifact rows, artifact listing
+and export commands, and shared metadata redaction for credential-like keys.
+RTUIR-008 adds safe goal rows, runtime-object task/worker rows, live goal
+pending-task mapping, replay/live task-summary mapping, task-output artifact
+task rows, selected-goal action affordances, and explicit disabled
+task/worker action affordances.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
@@ -602,6 +622,8 @@ Known current limits:
   payload search engine;
 - goal action commands require explicit `--enable-goal-runtime` and an attached
   Raygent `GoalRuntime` handle;
+- task/worker rows are read models only; Raygent has not exposed runtime-owned
+  task/worker lifecycle action seams through the renewed product contract;
 - `live` and `decisions` still report the renewal state instead of launching
   old removed screens.
 
