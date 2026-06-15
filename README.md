@@ -214,10 +214,12 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
 6. Rebuild richer TUI navigation for objectives, tasks, decisions, artifacts,
    and long-running workers on the renewed contract. RTUIR-002 completed the
    reusable app frame, replay-discovery rail, command-runner seam, and safe
-   inspector detail models. RTUIR-003 is making the replay workspace navigable;
-   `control --session-id` now opens a selected replay session inside the
-   renewed shell.
+   inspector detail models. RTUIR-003 completed replay workspace navigation:
+   `control --session-id` opens selected replay sessions, rows are selectable,
+   search/filtering is safe, and replay-only command actions cover sessions,
+   search, selected-object export, and reset.
 7. Add exports and replay tools for long-term work review. Safe session and
    artifact JSON summary export is available for replay transcripts, and
-   RTUIR-001E maps those summaries into renewed product events; richer search
-   and runtime-backed artifact stores remain future work.
+   RTUIR-001E maps those summaries into renewed product events. RTUIR-003 adds
+   selected-object safe detail export inside the renewed shell; runtime-backed
+   artifact stores remain future work.
