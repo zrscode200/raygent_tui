@@ -318,6 +318,106 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(task.owner_id, "goal-1")
         self.assertEqual(task.metadata, (("task_id", "task-1"), ("line_count", 5)))
 
+    def test_selected_live_goal_exposes_visible_goal_actions(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    GatewayReadyEvent(
+                        event_id="ready",
+                        seq=1,
+                        session_id="session-1",
+                        capabilities=("prompt.submit", "goal.action"),
+                    ),
+                    SessionInfoEvent(
+                        event_id="session-info",
+                        seq=2,
+                        session_id="session-1",
+                        title="Live session",
+                    ),
+                    GoalStatusEvent(
+                        event_id="goal-status",
+                        seq=3,
+                        goal_id="goal-1",
+                        session_id="session-1",
+                        status="active",
+                        objective="ship RTUIR-008",
+                    ),
+                )
+            ),
+            "goal-1",
+        )
+
+        actions = {row.action_id: row for row in state.actions}
+
+        self.assertEqual(actions["action.goal.status"].command, "/goal status")
+        self.assertEqual(actions["action.goal.resume"].command, "/goal resume goal-1")
+        self.assertEqual(
+            actions["action.goal.pause"].command,
+            "/goal pause selected goal-1",
+        )
+        self.assertEqual(actions["action.goal.cancel"].command, "/goal cancel goal-1")
+        self.assertEqual(actions["action.goal.run_once"].command, "/goal run --max 1")
+
+    def test_selected_task_exposes_disabled_action_affordance(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    GatewayReadyEvent(
+                        event_id="ready",
+                        seq=1,
+                        session_id="session-1",
+                        capabilities=("prompt.submit", "goal.action"),
+                    ),
+                    SessionInfoEvent(
+                        event_id="session-info",
+                        seq=2,
+                        session_id="session-1",
+                        title="Live session",
+                    ),
+                    RuntimeObjectEvent(
+                        event_id="runtime-task",
+                        seq=3,
+                        object_kind="task",
+                        object_id="task-1",
+                        session_id="session-1",
+                        state="running",
+                        label="Collect evidence",
+                    ),
+                )
+            ),
+            "task-1",
+        )
+
+        task_action = next(
+            row for row in state.actions if row.action_id == "action.task.unavailable"
+        )
+
+        self.assertFalse(task_action.enabled)
+        self.assertEqual(task_action.command, "")
+        self.assertIn("not exposed", task_action.detail)
+
+    def test_replay_goal_selection_does_not_gain_live_goal_actions(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    GoalStatusEvent(
+                        event_id="goal-status",
+                        seq=1,
+                        goal_id="goal-1",
+                        session_id="session-1",
+                        status="active",
+                        objective="ship RTUIR-008",
+                    ),
+                )
+            ),
+            "goal-1",
+        )
+
+        self.assertNotIn(
+            "action.goal.resume",
+            tuple(row.action_id for row in state.actions),
+        )
+
     def test_shell_state_has_stable_object_ids_for_selection(self) -> None:
         state = build_shell_state(default_fake_events())
 

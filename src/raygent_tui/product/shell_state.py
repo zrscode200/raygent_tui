@@ -1416,6 +1416,7 @@ def _action_rows(
         return _replay_action_rows(
             selected_object_id=selected_object_id,
             sessions=sessions,
+            object_details=object_details,
         )
     capabilities = active.capabilities
     rows: list[ActionRow] = [
@@ -1492,6 +1493,47 @@ def _action_rows(
                 command="/goal status",
             )
         )
+        selected_goal = _selected_detail_id(
+            selected_object_id,
+            object_details,
+            kind="goal",
+            title_prefix="Goal:",
+        )
+        if selected_goal is not None:
+            rows.extend(
+                (
+                    ActionRow(
+                        action_id="action.goal.resume",
+                        label="Resume Goal",
+                        detail=f"Resume selected Raygent goal {selected_goal}.",
+                        command=f"/goal resume {selected_goal}",
+                        tone="primary",
+                    ),
+                    ActionRow(
+                        action_id="action.goal.pause",
+                        label="Pause Active Goal",
+                        detail=(
+                            "Pause the Raygent-owned active goal runtime; "
+                            f"selected goal is {selected_goal}."
+                        ),
+                        command=f"/goal pause selected {selected_goal}",
+                    ),
+                    ActionRow(
+                        action_id="action.goal.cancel",
+                        label="Cancel Goal",
+                        detail=f"Cancel selected Raygent goal {selected_goal}.",
+                        command=f"/goal cancel {selected_goal}",
+                        tone="danger",
+                    ),
+                    ActionRow(
+                        action_id="action.goal.run_once",
+                        label="Run Goal Once",
+                        detail="Continue Raygent-owned goal runtime once.",
+                        command="/goal run --max 1",
+                    ),
+                )
+            )
+    rows.extend(_runtime_object_action_rows(selected_object_id, object_details))
     replay_handoff = _selected_replay_handoff_command(selected_object_id, sessions)
     if replay_handoff is not None:
         rows.append(
@@ -1509,18 +1551,68 @@ def _replay_action_rows(
     *,
     selected_object_id: str | None,
     sessions: tuple[SessionRow, ...],
+    object_details: tuple[ObjectDetail, ...],
 ) -> tuple[ActionRow, ...]:
-    if _selected_replay_handoff_command(selected_object_id, sessions) is None:
-        return ()
-    return (
-        ActionRow(
-            action_id="action.open_replay",
-            label="Open Replay",
-            detail="Show the replay-open handoff command for the selected session.",
-            command="/open selected",
-            tone="primary",
-        ),
+    rows: list[ActionRow] = []
+    if _selected_replay_handoff_command(selected_object_id, sessions) is not None:
+        rows.append(
+            ActionRow(
+                action_id="action.open_replay",
+                label="Open Replay",
+                detail="Show the replay-open handoff command for the selected session.",
+                command="/open selected",
+                tone="primary",
+            )
+        )
+    rows.extend(_runtime_object_action_rows(selected_object_id, object_details))
+    return tuple(rows)
+
+
+def _runtime_object_action_rows(
+    selected_object_id: str | None,
+    object_details: tuple[ObjectDetail, ...],
+) -> tuple[ActionRow, ...]:
+    selected_task = _selected_detail_id(
+        selected_object_id,
+        object_details,
+        kind="task",
+        title_prefix="Task:",
     )
+    if selected_task is not None:
+        return (
+            ActionRow(
+                action_id="action.task.unavailable",
+                label="Task Actions Unavailable",
+                detail=(
+                    "Raygent has not exposed a runtime-owned task action seam "
+                    f"for {selected_task}."
+                ),
+                command="",
+                enabled=False,
+                tone="disabled",
+            ),
+        )
+    selected_worker = _selected_detail_id(
+        selected_object_id,
+        object_details,
+        kind="worker",
+        title_prefix="Worker:",
+    )
+    if selected_worker is not None:
+        return (
+            ActionRow(
+                action_id="action.worker.unavailable",
+                label="Worker Actions Unavailable",
+                detail=(
+                    "Raygent has not exposed a runtime-owned worker action seam "
+                    f"for {selected_worker}."
+                ),
+                command="",
+                enabled=False,
+                tone="disabled",
+            ),
+        )
+    return ()
 
 
 def _selected_replay_handoff_command(
@@ -1542,15 +1634,30 @@ def _selected_pending_permission_id(
     selected_object_id: str | None,
     object_details: tuple[ObjectDetail, ...],
 ) -> str | None:
+    return _selected_detail_id(
+        selected_object_id,
+        object_details,
+        kind="permission",
+        title_prefix="Permission:",
+    )
+
+
+def _selected_detail_id(
+    selected_object_id: str | None,
+    object_details: tuple[ObjectDetail, ...],
+    *,
+    kind: str,
+    title_prefix: str,
+) -> str | None:
     if selected_object_id is None:
         return None
     detail = next(
         (item for item in object_details if item.object_id == selected_object_id),
         None,
     )
-    if detail is None or detail.kind != "permission":
+    if detail is None or detail.kind != kind:
         return None
-    if not detail.title.startswith("Permission:"):
+    if not detail.title.startswith(title_prefix):
         return None
     return detail.object_id
 
