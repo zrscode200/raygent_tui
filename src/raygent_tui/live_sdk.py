@@ -83,6 +83,13 @@ class LivePermissionController:
     async def next_ask(self) -> LivePermissionAsk | None:
         return await self._queue.get()
 
+    def next_ask_nowait(self) -> LivePermissionAsk | None:
+        try:
+            ask = self._queue.get_nowait()
+        except asyncio.QueueEmpty:
+            return None
+        return ask
+
     def resolve(self, ask: LivePermissionAsk, decision: object | None) -> None:
         if not ask.future.done():
             ask.future.set_result(decision or OperatorDenyDecision())

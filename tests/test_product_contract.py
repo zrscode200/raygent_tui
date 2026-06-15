@@ -18,6 +18,7 @@ from raygent_tui.product import (
     PermissionDecisionCommand,
     PermissionRequestEvent,
     PermissionResultEvent,
+    RefreshLiveCommand,
     ResumeSessionCommand,
     SelectObjectCommand,
     SetModelProfileCommand,
@@ -111,6 +112,10 @@ class ProductContractTests(unittest.TestCase):
                 turn_id="turn-1",
                 reason="operator requested abort",
             ),
+            RefreshLiveCommand(
+                command_id="cmd-refresh",
+                session_id="session-1",
+            ),
             GoalActionCommand(
                 command_id="cmd-goal",
                 action="start",
@@ -150,6 +155,7 @@ class ProductContractTests(unittest.TestCase):
                 "permission.decide",
                 "approval.decide",
                 "turn.abort",
+                "live.refresh",
                 "goal.action",
                 "session.resume",
                 "object.select",
@@ -161,12 +167,13 @@ class ProductContractTests(unittest.TestCase):
         self.assertEqual(payloads[1]["decision"], "allow")
         self.assertEqual(payloads[2]["decision"], "reject")
         self.assertEqual(payloads[3]["reason"], "operator requested abort")
-        self.assertEqual(payloads[4]["action"], "start")
-        self.assertEqual(payloads[4]["max_continuations"], 2)
-        self.assertEqual(payloads[5]["session_id"], "session-1")
-        self.assertEqual(payloads[6]["object_kind"], "artifact")
-        self.assertEqual(payloads[7]["destination"], "artifact.json")
-        self.assertEqual(payloads[8]["metadata"], {"source": "operator"})
+        self.assertEqual(payloads[4]["session_id"], "session-1")
+        self.assertEqual(payloads[5]["action"], "start")
+        self.assertEqual(payloads[5]["max_continuations"], 2)
+        self.assertEqual(payloads[6]["session_id"], "session-1")
+        self.assertEqual(payloads[7]["object_kind"], "artifact")
+        self.assertEqual(payloads[8]["destination"], "artifact.json")
+        self.assertEqual(payloads[9]["metadata"], {"source": "operator"})
         self.assertNotIn("bypassPermissions", repr(payloads))
 
     def test_goal_events_are_activity_events_not_transcript(self) -> None:

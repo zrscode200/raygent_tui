@@ -71,6 +71,23 @@ class LiveSDKControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot.turn_count, 1)
         self.assertEqual(tuple(row.detail for row in snapshot.session.timeline), ("hello", "response"))
 
+    async def test_run_turn_can_use_pre_recorded_turn(self) -> None:
+        attached = FakeAttachedSession()
+        controller = LiveSDKController(
+            attached,  # type: ignore[arg-type]
+            "",
+            label="Raygent SDK: demo-model",
+            session_id="sdk-live",
+        )
+
+        controller.begin_turn("hello")
+        snapshot = await controller.run_turn("hello", record_turn=False)
+
+        self.assertEqual(attached.prompts, ["hello"])
+        self.assertEqual(controller.turn_count, 1)
+        self.assertEqual(controller.submitted_prompts, ("hello",))
+        self.assertEqual(snapshot.turn_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import unittest
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -12,8 +13,11 @@ from raygent_tui.domain import (
 )
 from raygent_tui.product import (
     AbortTurnCommand,
+    ApprovalDecisionCommand,
     GoalActionCommand,
+    PermissionDecisionCommand,
     ProductLiveGateway,
+    RefreshLiveCommand,
     SubmitPromptCommand,
     build_shell_state,
     event_to_dict,
@@ -94,6 +98,75 @@ class FakeLiveController:
 class FailingLiveController(FakeLiveController):
     async def run_turn(self, prompt: str) -> FakeSnapshot:
         raise RuntimeError(f"failed prompt: {prompt}")
+
+
+class SlowLiveController(FakeLiveController):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def run_turn(self, prompt: str) -> FakeSnapshot:
+        self.prompts.append(prompt)
+        self.started.set()
+        await self.release.wait()
+        return FakeSnapshot(state="ready", status="ready after slow prompt")
+
+
+@dataclass
+class FakePermissionAsk:
+    summary: DecisionSummary
+    request: object = object()
+
+
+class PermissionQueueController(FakeLiveController):
+    session_id = "sdk-session"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ask = FakePermissionAsk(
+            summary=DecisionSummary(
+                id="permission:write-1",
+                prompt="Allow Write?",
+                state="pending",
+                kind="permission",
+                reason="Write needs approval",
+                tool_name="Write",
+                affected_scope="README.md",
+                choices=("allow", "deny", "allow once"),
+            )
+        )
+        self._returned = False
+        self.resolved: list[object] = []
+
+    def next_permission_ask_nowait(self) -> FakePermissionAsk | None:
+        if self._returned:
+            return None
+        self._returned = True
+        return self.ask
+
+    def resolve_permission_ask(
+        self,
+        ask: FakePermissionAsk,
+        decision: object,
+    ) -> None:
+        self.resolved.append(decision)
+
+
+class RecoveringPermissionQueueController(PermissionQueueController):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail_next_resolution = True
+
+    def resolve_permission_ask(
+        self,
+        ask: FakePermissionAsk,
+        decision: object,
+    ) -> None:
+        if self.fail_next_resolution:
+            self.fail_next_resolution = False
+            raise RuntimeError("resolver unavailable")
+        super().resolve_permission_ask(ask, decision)
 
 
 @dataclass(frozen=True)
@@ -220,7 +293,7 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("permission.request", tuple(payload["type"] for payload in payloads))
         self.assertIn("gateway.log", tuple(payload["type"] for payload in payloads))
 
-    async def test_submit_prompt_delegates_to_controller_run_turn(self) -> None:
+    async def test_submit_prompt_starts_nonblocking_turn(self) -> None:
         controller = FakeLiveController()
         gateway = ProductLiveGateway(controller)
 
@@ -228,10 +301,104 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
             SubmitPromptCommand(command_id="cmd-1", prompt="hello"),
             seq_start=1,
         )
+        await asyncio.sleep(0)
 
-        self.assertEqual(controller.prompts, ["hello"])
         self.assertEqual(events[0].type, "gateway.ready")
         self.assertEqual(events[2].type, "status.notice")
+        self.assertEqual(events[2].detail, "running")
+        self.assertEqual(controller.prompts, ["hello"])
+
+        refreshed = await gateway.handle_command(
+            RefreshLiveCommand(command_id="refresh-1", session_id="sdk-session"),
+            seq_start=10,
+        )
+
+        self.assertEqual(refreshed[0].type, "gateway.ready")
+        self.assertEqual(refreshed[2].type, "status.notice")
+        self.assertIn("ready", refreshed[2].title)
+
+    async def test_refresh_reports_running_until_turn_completes(self) -> None:
+        controller = SlowLiveController()
+        gateway = ProductLiveGateway(controller)
+
+        events = await gateway.handle_command(
+            SubmitPromptCommand(command_id="cmd-slow", prompt="hello"),
+            seq_start=1,
+        )
+        await controller.started.wait()
+
+        self.assertEqual(controller.prompts, ["hello"])
+        self.assertEqual(events[2].detail, "running")
+
+        running = await gateway.handle_command(
+            RefreshLiveCommand(command_id="refresh-running", session_id="sdk-session"),
+            seq_start=20,
+        )
+        self.assertEqual(running[2].detail, "running")
+
+        controller.release.set()
+        await asyncio.sleep(0)
+        complete = await gateway.handle_command(
+            RefreshLiveCommand(command_id="refresh-complete", session_id="sdk-session"),
+            seq_start=30,
+        )
+
+        self.assertEqual(complete[0].type, "gateway.ready")
+        self.assertIn("ready", complete[2].title)
+        self.assertEqual(
+            tuple(event.type for event in transcript_events(complete)),
+            ("message.user", "assistant.result"),
+        )
+
+    async def test_concurrent_submit_is_rejected_while_turn_runs(self) -> None:
+        controller = SlowLiveController()
+        gateway = ProductLiveGateway(controller)
+
+        await gateway.handle_command(
+            SubmitPromptCommand(command_id="cmd-slow", prompt="hello"),
+            seq_start=1,
+        )
+        await controller.started.wait()
+        events = await gateway.handle_command(
+            SubmitPromptCommand(command_id="cmd-second", prompt="second"),
+            seq_start=10,
+        )
+
+        self.assertEqual(controller.prompts, ["hello"])
+        self.assertEqual(events[2].title, "Live turn already running")
+        self.assertIn("Refresh or abort", events[-1].message)
+
+        controller.release.set()
+        await asyncio.sleep(0)
+        await gateway.handle_command(
+            RefreshLiveCommand(command_id="refresh-cleanup", session_id="sdk-session"),
+            seq_start=20,
+        )
+
+    async def test_submit_waits_for_refresh_before_discarding_completed_result(self) -> None:
+        controller = SlowLiveController()
+        gateway = ProductLiveGateway(controller)
+
+        await gateway.handle_command(
+            SubmitPromptCommand(command_id="cmd-slow", prompt="hello"),
+            seq_start=1,
+        )
+        await controller.started.wait()
+        controller.release.set()
+        await asyncio.sleep(0)
+        events = await gateway.handle_command(
+            SubmitPromptCommand(command_id="cmd-second", prompt="second"),
+            seq_start=10,
+        )
+
+        self.assertEqual(controller.prompts, ["hello"])
+        self.assertEqual(events[2].title, "Live turn result pending")
+        self.assertIn("Refresh before", events[-1].message)
+
+        await gateway.handle_command(
+            RefreshLiveCommand(command_id="refresh-cleanup", session_id="sdk-session"),
+            seq_start=20,
+        )
 
     async def test_abort_delegates_to_controller_request_abort(self) -> None:
         controller = FakeLiveController()
@@ -246,19 +413,129 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(controller.snapshot_states[-1], "aborted")
         self.assertEqual(events[0].seq, 20)
 
-    async def test_controller_errors_become_status_events(self) -> None:
+    async def test_controller_errors_become_status_events_on_refresh(self) -> None:
         gateway = ProductLiveGateway(FailingLiveController())
 
-        events = await gateway.handle_command(
+        submitted = await gateway.handle_command(
             SubmitPromptCommand(command_id="cmd-err", prompt="hello"),
             seq_start=30,
         )
+        await asyncio.sleep(0)
+        events = await gateway.handle_command(
+            RefreshLiveCommand(command_id="refresh-err", session_id="sdk-session"),
+            seq_start=40,
+        )
 
-        self.assertEqual(len(events), 1)
+        self.assertEqual(submitted[2].detail, "running")
         self.assertEqual(events[0].type, "status.notice")
-        self.assertEqual(events[0].seq, 30)
+        self.assertEqual(events[0].seq, 40)
         self.assertEqual(events[0].severity, "error")
-        self.assertIn("prompt.submit", events[0].detail)
+        self.assertIn("live.refresh", events[0].detail)
+
+    def test_refresh_registers_queued_permission_ask_with_choices(self) -> None:
+        controller = PermissionQueueController()
+        gateway = ProductLiveGateway(controller)
+
+        events = gateway.refresh_events(seq_start=70)
+        payloads = tuple(event_to_dict(event) for event in events)
+
+        permission = next(
+            payload for payload in payloads if payload["type"] == "permission.request"
+        )
+        self.assertEqual(permission["request_id"], "permission:write-1")
+        self.assertEqual(permission["tool_name"], "Write")
+        self.assertEqual(
+            tuple(choice["id"] for choice in permission["choices"]),
+            ("allow", "deny", "allow-once"),
+        )
+        self.assertEqual(permission["choices"][0]["style"], "primary")
+        self.assertEqual(permission["choices"][1]["style"], "danger")
+
+    async def test_permission_decision_resolves_registered_ask(self) -> None:
+        controller = PermissionQueueController()
+        gateway = ProductLiveGateway(controller)
+        gateway.refresh_events(seq_start=70)
+
+        result = await gateway.handle_command(
+            PermissionDecisionCommand(
+                command_id="perm-allow",
+                request_id="permission:write-1",
+                decision="allow",
+                reason="looks scoped",
+                choice_id="allow-once",
+            ),
+            seq_start=80,
+        )
+
+        self.assertEqual(result[0].type, "permission.result")
+        self.assertEqual(result[0].decision, "allow")
+        self.assertEqual(result[0].choice_id, "allow-once")
+        self.assertEqual(len(controller.resolved), 1)
+        self.assertEqual(getattr(controller.resolved[0], "behavior"), "allow")
+        self.assertEqual(getattr(controller.resolved[0], "accept_feedback"), "allow-once")
+
+    async def test_permission_decision_resolver_failure_keeps_pending_ask(self) -> None:
+        controller = RecoveringPermissionQueueController()
+        gateway = ProductLiveGateway(controller)
+        gateway.refresh_events(seq_start=70)
+
+        failed = await gateway.handle_command(
+            PermissionDecisionCommand(
+                command_id="perm-fail",
+                request_id="permission:write-1",
+                decision="deny",
+            ),
+            seq_start=80,
+        )
+        retried = await gateway.handle_command(
+            PermissionDecisionCommand(
+                command_id="perm-retry",
+                request_id="permission:write-1",
+                decision="deny",
+                reason="not scoped",
+            ),
+            seq_start=81,
+        )
+
+        self.assertEqual(failed[0].type, "status.notice")
+        self.assertEqual(failed[0].severity, "error")
+        self.assertIn("permission.decide", failed[0].detail)
+        self.assertEqual(retried[0].type, "permission.result")
+        self.assertEqual(retried[0].decision, "deny")
+        self.assertEqual(len(controller.resolved), 1)
+        self.assertEqual(getattr(controller.resolved[0], "behavior"), "deny")
+
+    async def test_permission_decision_for_missing_request_warns(self) -> None:
+        gateway = ProductLiveGateway(FakeLiveController())
+
+        events = await gateway.handle_command(
+            PermissionDecisionCommand(
+                command_id="perm-missing",
+                request_id="permission:missing",
+                decision="deny",
+            ),
+            seq_start=90,
+        )
+
+        self.assertEqual(events[0].type, "status.notice")
+        self.assertEqual(events[0].severity, "warning")
+        self.assertIn("not found", events[0].title.lower())
+
+    async def test_approval_decision_reports_explicit_warning(self) -> None:
+        gateway = ProductLiveGateway(FakeLiveController())
+
+        events = await gateway.handle_command(
+            ApprovalDecisionCommand(
+                command_id="approval-1",
+                request_id="approval:missing",
+                decision="approve",
+            ),
+            seq_start=100,
+        )
+
+        self.assertEqual(events[0].type, "status.notice")
+        self.assertEqual(events[0].severity, "warning")
+        self.assertIn("not wired", events[0].title)
 
     async def test_goal_action_without_runtime_returns_warning(self) -> None:
         gateway = ProductLiveGateway(FakeLiveController())
@@ -317,6 +594,48 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.max_continuations, 2)
         status = next(event for event in events if event.type == "goal.status")
         self.assertIn("continued", status.detail)
+
+    async def test_goal_resume_and_cancel_require_goal_id(self) -> None:
+        runtime = FakeGoalRuntime()
+        gateway = ProductLiveGateway(FakeGoalController(runtime))
+
+        resume = await gateway.handle_command(
+            GoalActionCommand(command_id="goal-resume", action="resume"),
+            seq_start=110,
+        )
+        cancel = await gateway.handle_command(
+            GoalActionCommand(command_id="goal-cancel", action="cancel"),
+            seq_start=111,
+        )
+
+        self.assertEqual(resume[0].type, "status.notice")
+        self.assertEqual(resume[0].severity, "error")
+        self.assertIn("id required", resume[0].title.lower())
+        self.assertEqual(cancel[0].type, "status.notice")
+        self.assertEqual(cancel[0].severity, "error")
+
+    async def test_goal_run_until_idle_requires_positive_limit(self) -> None:
+        runtime = FakeGoalRuntime()
+        gateway = ProductLiveGateway(FakeGoalController(runtime))
+
+        missing = await gateway.handle_command(
+            GoalActionCommand(command_id="goal-unbounded", action="run_until_idle"),
+            seq_start=120,
+        )
+        invalid = await gateway.handle_command(
+            GoalActionCommand(
+                command_id="goal-zero",
+                action="run_until_idle",
+                max_continuations=0,
+            ),
+            seq_start=121,
+        )
+
+        self.assertEqual(missing[0].type, "status.notice")
+        self.assertEqual(missing[0].severity, "error")
+        self.assertIn("limit", missing[0].title.lower())
+        self.assertEqual(invalid[0].type, "status.notice")
+        self.assertEqual(invalid[0].severity, "error")
 
     def test_permission_results_map_to_allow_or_deny(self) -> None:
         snapshot = FakeSnapshot(

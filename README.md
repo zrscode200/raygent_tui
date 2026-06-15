@@ -37,6 +37,9 @@ The repo keeps the useful Raygent-facing foundation:
   deterministic fake gateway fixtures for the next UI wave;
 - a renewed live SDK attach path that maps a local Raygent SDK session through
   `LiveSDKController` and `ProductLiveGateway` into the product shell;
+- a hardened live operator loop with nonblocking prompt submit, `/refresh`,
+  `/abort`, safe rendered-state search/reset, and explicit allow/deny
+  permission decisions through Raygent's permission handler seam;
 - product-owned goal commands/events over Raygent's opt-in
   `session.handles.goal_runtime` handle, with Raygent still owning goal
   lifecycle, store state, continuation, tools, and context;
@@ -81,15 +84,19 @@ sessions, transcript rows, activity rows, diagnostics, and inspector detail
 lines. Search does not inspect raw payloads, raw artifact bodies, unsafe
 metadata, hidden reasoning, or credential-like values. RTUIR-003D adds
 replay-only shell command actions for `/sessions`, `/search <query>`,
-`/export`, and `/reset`; selected-object export emits safe detail payloads and
-RTUIR-004 reconnects live prompt submit and abort through `live-sdk`. The
-`tui` transcript path is still accepted for command compatibility and ignored
-by the fake-gateway shell.
+`/export`, and `/reset`; selected-object export emits safe detail payloads.
+RTUIR-004 reconnects live prompt submit and abort through `live-sdk`.
+RTUIR-005 hardens that live loop with nonblocking prompt submit, `/refresh`,
+live `/search` and `/reset`, selectable permission details, `/allow` and
+`/deny`, and composer `/goal` commands over Raygent's attached goal runtime.
+The `tui` transcript path is still accepted for command compatibility and
+ignored by the fake-gateway shell.
 
 `live-sdk` now opens the renewed product shell around a local Raygent SDK
 session. It constructs `LiveSDKLaunchConfig`, creates the session through the
 existing SDK attach helper, feeds an initial `ProductLiveGateway` snapshot into
-the shell, and routes composer prompts plus `/abort` through the live gateway:
+the shell, and routes composer prompts plus `/refresh`, `/abort`, `/allow`,
+`/deny`, `/search`, `/reset`, and `/goal` through the live product layer:
 
 ```sh
 .venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .
@@ -104,10 +111,12 @@ Goal runtime attach is explicit and opt-in:
 When enabled, the TUI passes Raygent's `RaygentGoalRuntimeOptions` through the
 SDK factory path and exposes product `goal.action`, `goal.status`, and
 `goal.event` records only if the attached session has
-`session.handles.goal_runtime`. Goal start/resume/pause/cancel/status and
-bounded `run_until_idle` commands are product-layer commands over the attached
-Raygent runtime handle. They do not make the TUI a second goal lifecycle owner
-and they do not add a product `/goal` parser to Raygent core.
+`session.handles.goal_runtime`. `/goal status`, `/goal start <objective>`,
+`/goal resume <id> [reason]`, `/goal pause [reason]`,
+`/goal cancel <id> [reason]`, and bounded `/goal run --max N` are
+product-layer commands over the attached Raygent runtime handle. They do not
+make the TUI a second goal lifecycle owner and they do not add a product
+`/goal` parser to Raygent core.
 
 The RTUIR-001E replay-gateway adapter is also available for the renewed product
 layer: it translates `OperatorSession`, transcript discovery rows, safe session
@@ -244,7 +253,9 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
    RTUIR-001E maps those summaries into renewed product events. RTUIR-003 adds
    selected-object safe detail export inside the renewed shell; runtime-backed
    artifact stores remain future work.
-8. Reconnect local live Raygent execution through the renewed shell. Done for
-   RTUIR-004: `live-sdk` launches the renewed product shell, composer prompts
-   and `/abort` route through `ProductLiveGateway`, and opt-in goal actions map
-   to Raygent's attached `GoalRuntime` handle.
+8. Reconnect and harden local live Raygent execution through the renewed shell.
+   Done for RTUIR-004/005: `live-sdk` launches the renewed product shell,
+   composer prompts run nonblocking through `ProductLiveGateway`, `/refresh`
+   polls live state, `/abort` delegates to Raygent, `/allow` and `/deny`
+   resolve Raygent permission asks, and opt-in `/goal` commands map to
+   Raygent's attached `GoalRuntime` handle.

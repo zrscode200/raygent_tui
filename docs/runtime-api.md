@@ -46,10 +46,11 @@ work remain available as adapter/read-model foundation:
   actions, decisions, resume, selection, summary export, and model/profile
   metadata; and
   deterministic fake gateway fixtures for the next UI wave.
-- `ProductLiveGateway` maps preserved live SDK controller snapshots and
-  prompt/abort/goal product commands into product events. Its tests use fakes
-  only and keep provider clients, credentials, network calls, tool execution,
-  and permission policy outside the TUI.
+- `ProductLiveGateway` maps preserved live SDK controller snapshots plus
+  prompt, refresh, abort, permission-decision, and goal product commands into
+  product events. Its tests use fakes only and keep provider clients,
+  credentials, network calls, tool execution, and permission policy outside
+  the TUI.
 - `replay_session_to_events(...)`, `session_discovery_to_events(...)`,
   `replay_workspace_to_events(...)`, and `export_summary_to_events(...)` map
   replay sessions, discovered transcript sessions, selected replay workspaces,
@@ -65,7 +66,9 @@ the first renewed fake-gateway shell for `raygent-tui tui`; RTUIR-001D/E added
 live and replay product-gateway seams. RTUIR-004 reconnects `raygent-tui
 live-sdk` through the renewed product shell and consumes Raygent's opt-in
 `session.handles.goal_runtime` seam without moving goal lifecycle ownership
-into the TUI.
+into the TUI. RTUIR-005 adds the nonblocking live loop, permission decision
+bridge, live activity/inspector affordances, and composer `/goal` commands on
+top of that attach seam.
 
 ## Renewed Product Contract
 
@@ -105,23 +108,25 @@ workspace. The shell can render:
   count;
 - a diagnostics inspector that keeps gateway logs out of the transcript;
 - a bottom composer that routes replay commands in replay mode and routes live
-  prompts plus `/abort` through the live gateway in `live-sdk` mode.
+  prompts plus `/refresh`, `/abort`, `/allow`, `/deny`, `/search`, `/reset`,
+  and `/goal` through the live product layer in `live-sdk` mode.
 
 This shell can be constructed from explicit product events or a prebuilt shell
 state. The `control` path uses `replay_workspace_to_events(...)` over
 `discover_transcript_sessions(base_dir)` and remains read-only replay. The
 `live-sdk` path creates a local Raygent SDK session through
 `create_live_sdk_session(...)`, wraps it in `LiveSDKController`, and gives the
-shell a `ProductLiveGateway` for prompt submit and abort. Neither path adds
-daemon/socket transport, and the TUI still does not execute tools directly or
-mutate Raygent permission policy.
+shell a `ProductLiveGateway` for prompt submit, refresh, abort, permission
+decisions, and goal commands. Neither path adds daemon/socket transport, and
+the TUI still does not execute tools directly or mutate Raygent permission
+policy.
 
 RTUIR-002C added `ProductShellCommandRunner`, a small product-layer seam for
 testing prompt-submit and abort flow against a gateway object that exposes
 `handle_command(...)`. RTUIR-004 now uses the same seam for public local
 `live-sdk` sessions. It appends returned product events and rebuilds shell
 state; Raygent still owns provider execution, tool execution, permission asks,
-transcripts, abort semantics, and close semantics.
+transcripts, abort semantics, close semantics, and goal lifecycle state.
 
 RTUIR-002D adds safe selected-object detail models for the inspector. Shell
 state can select sessions, transcript messages, tools, permissions, approvals,
@@ -154,8 +159,11 @@ RTUIR-003D adds replay-only shell command actions for `/sessions`,
 sessions, apply the safe search transform, export the selected object as a safe
 detail payload, or clear replay selection/search state. In replay mode,
 unknown text still returns a replay-command error. In live-sdk mode, non-command
-composer text submits a prompt through `ProductLiveGateway`, and `/abort`
-delegates to the attached SDK session abort seam.
+composer text submits a prompt through `ProductLiveGateway`, `/refresh` polls
+live state, `/abort` delegates to the attached SDK session abort seam,
+`/allow` and `/deny` answer pending permission asks, and `/goal ...` emits
+product goal commands over the attached Raygent `GoalRuntime` handle when
+enabled.
 
 ## Product Live Gateway
 
@@ -164,10 +172,15 @@ controller objects and the renewed product contract. It can:
 
 - convert live controller snapshots into gateway ready, session info, status,
   transcript, permission/approval, tool, and diagnostic product events;
-- translate product prompt-submit commands by delegating to a controller
-  `run_turn(...)` or `begin_turn(...)` seam;
+- translate product prompt-submit commands into one active nonblocking live
+  turn, and return completion or failure snapshots through refresh;
+- translate product refresh commands into running, completed, failed, idle, or
+  pending-decision product events;
 - translate product abort commands by delegating to `request_abort(...)` or
   `abort_attached(...)`;
+- drain queued Raygent permission asks through the live controller seam and
+  resolve matching `permission.decide` commands with Raygent-shaped allow/deny
+  decisions;
 - translate product goal action commands to an attached Raygent
   `GoalRuntime` handle when `session.handles.goal_runtime` exists;
 - convert Raygent goal state and redacted goal events into `goal.status` and
@@ -404,11 +417,12 @@ or real tool execution.
 ## Renewed Live SDK Attach
 
 The old `raygent-tui live-sdk` Textual screen was removed on `epic/renewed`.
-RTUIR-004 reconnects the command through the renewed product shell instead of
-reviving the removed screen. `LiveSDKLaunchConfig`, `load_provider(...)`,
-`runtime_profile_from_launch(...)`, `create_live_sdk_session(...)`,
-`LivePermissionController`, and `LiveSDKController` preserve the useful attach
-boundary while the shell consumes product events through `ProductLiveGateway`.
+RTUIR-004/005 reconnect and harden the command through the renewed product
+shell instead of reviving the removed screen. `LiveSDKLaunchConfig`,
+`load_provider(...)`, `runtime_profile_from_launch(...)`,
+`create_live_sdk_session(...)`, `LivePermissionController`, and
+`LiveSDKController` preserve the useful attach boundary while the shell
+consumes product events through `ProductLiveGateway`.
 
 The provider import must resolve to a Raygent `ModelProvider` instance or a
 zero-argument factory/class returning one. Provider profiles can supply a
@@ -468,7 +482,11 @@ The renewed attach path keeps the runtime boundary conservative:
 - `--permission-mode` accepts `default`, `acceptEdits`, `dontAsk`, and `plan`;
   `bypassPermissions` is not exposed by this TUI command.
 - follow-up prompts route through the renewed shell composer and
-  `ProductLiveGateway`.
+  `ProductLiveGateway`; prompt submit returns promptly and `/refresh` polls
+  running, complete, failed, idle, and pending-decision state.
+- `/allow <request-id>` and `/deny <request-id>` resolve pending Raygent
+  permission asks through the controller seam; `/allow selected` and
+  `/deny selected` target the selected pending permission row.
 - abort maps to `SDKAttachedSession.abort()`;
 - an aborted turn closes the attached SDK session clearly because Raygent's
   current abort signal is session-scoped.
@@ -485,8 +503,11 @@ The renewed attach path keeps the runtime boundary conservative:
   install only when goal runtime attach is enabled.
 - product `GoalActionCommand` supports start, resume, pause, cancel, status,
   and explicit bounded `run_until_idle` over the attached Raygent
-  `GoalRuntime`; status/listing reads from `goal_runtime.store` scoped to the
-  active session.
+  `GoalRuntime`; the live composer exposes these as `/goal status`,
+  `/goal start <objective>`, `/goal resume <id> [reason]`,
+  `/goal pause [reason]`, `/goal cancel <id> [reason]`, and
+  `/goal run --max N`. Status/listing reads from `goal_runtime.store` scoped
+  to the active session.
 - the TUI still does not create provider clients, read credentials, bypass
   permission policy, execute tools directly, or expose raw payloads in the
   default inspector.
@@ -507,11 +528,13 @@ session, transcript, activity, and inspector rows so mouse clicks can drive the
 inspector without changing runtime authority. RTUIR-003C adds safe
 search/filter read models over rendered shell state without searching raw
 payloads or unsafe metadata. RTUIR-003D adds replay-only command actions for
-sessions, search, selected-object export, and replay reset while leaving public
-live composer submit/abort staged for a later reconnect wave. RTUIR-004
+sessions, search, selected-object export, and replay reset. RTUIR-004
 reconnects local live execution through `raygent-tui live-sdk`, routes composer
 prompts and `/abort` through `ProductLiveGateway`, and adds opt-in goal action
-events over Raygent's attached `GoalRuntime` handle.
+events over Raygent's attached `GoalRuntime` handle. RTUIR-005 makes the live
+loop nonblocking, adds `/refresh`, live search/reset, permission allow/deny
+commands, selected permission targeting, clearer activity/inspector state, and
+composer `/goal` commands.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
@@ -585,7 +608,8 @@ label. The adapter does not persist permission rules, mutate permission modes,
 or execute tools; Raygent decides what the returned feedback means.
 
 The next product steps are richer runtime-backed artifact/search surfaces,
-session discovery when Raygent exposes a stable index, and fuller permission
-decision UX around the renewed live shell. Daemon or socket transport should
-still wait until the renewed local attach surface proves which facts and
-actions must cross a process boundary.
+session discovery when Raygent exposes a stable index, fuller approval and
+permission-selection UX around the renewed live shell, and more polished
+operator navigation. Daemon or socket transport should still wait until the
+renewed local attach surface proves which facts and actions must cross a
+process boundary.

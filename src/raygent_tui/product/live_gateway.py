@@ -1,20 +1,27 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
-from inspect import isawaitable
+from inspect import Parameter, isawaitable, signature
+from types import SimpleNamespace
 from typing import TypeAlias
 
+from raygent_tui.adapters.permissions import OperatorAllowDecision, OperatorDenyDecision
 from raygent_tui.domain import DecisionSummary, OperatorSession, TimelineEvent
 from raygent_tui.product.commands import (
     AbortTurnCommand,
+    ApprovalDecisionCommand,
     GoalActionCommand,
+    PermissionDecisionCommand,
     ProductCommand,
+    RefreshLiveCommand,
     SubmitPromptCommand,
 )
 from raygent_tui.product.events import (
     ApprovalRequestEvent,
     ApprovalResultEvent,
+    DecisionChoice,
     GatewayLogEvent,
     GatewayReadyEvent,
     GoalRuntimeEvent,
@@ -86,6 +93,9 @@ class ProductLiveGateway:
         self.capabilities = capabilities or LiveGatewayCapabilities(
             can_goal_actions=_controller_has_goal_runtime(controller)
         )
+        self._active_turn: asyncio.Future[object] | None = None
+        self._active_state = "ready"
+        self._pending_permission_asks: dict[str, object] = {}
 
     def snapshot_events(
         self,
@@ -128,6 +138,26 @@ class ProductLiveGateway:
                     capabilities=self.capabilities,
                     seq_start=seq_start,
                 )
+        if isinstance(command, RefreshLiveCommand):
+            try:
+                return self.refresh_events(seq_start=seq_start)
+            except Exception as exc:
+                return _command_error_event(exc, command_type=command.type, seq=seq_start)
+        if isinstance(command, PermissionDecisionCommand):
+            try:
+                return self._handle_permission_decision(command, seq_start=seq_start)
+            except Exception as exc:
+                return _command_error_event(exc, command_type=command.type, seq=seq_start)
+        if isinstance(command, ApprovalDecisionCommand):
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-approval-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Approval decisions are not wired",
+                    detail="Raygent live approval decisions are not available in this gateway yet.",
+                    severity="warning",
+                ),
+            )
         if isinstance(command, GoalActionCommand):
             return await self._handle_goal_action(command, seq_start=seq_start)
         return (
@@ -137,6 +167,141 @@ class ProductLiveGateway:
                 title="Unsupported live command",
                 detail=command.type,
                 severity="warning",
+            ),
+        )
+
+    def refresh_events(
+        self,
+        *,
+        seq_start: int = 1,
+    ) -> LiveGatewayCommandResult:
+        if self._active_turn is None:
+            snapshot = self._snapshot(state="ready")
+            permission_events = self._drain_permission_ask_events(
+                snapshot,
+                seq_start=seq_start,
+            )
+            if permission_events:
+                return permission_events
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-refresh-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Live turn idle",
+                    detail="No live turn is running.",
+                ),
+            )
+        if not self._active_turn.done():
+            snapshot = self._snapshot(state=self._active_state)
+            events = list(
+                live_snapshot_to_events(
+                    snapshot,
+                    capabilities=self.capabilities,
+                    seq_start=seq_start,
+                )
+            )
+            events.extend(
+                self._drain_permission_ask_events(
+                    snapshot,
+                    seq_start=seq_start + len(events),
+                )
+            )
+            return tuple(events)
+        task = self._active_turn
+        self._active_turn = None
+        self._active_state = "ready"
+        try:
+            snapshot = task.result()
+        except Exception as exc:
+            events = list(
+                _command_error_event(
+                    exc,
+                    command_type="live.refresh",
+                    seq=seq_start,
+                )
+            )
+            try:
+                snapshot = self._snapshot(state="failed")
+                events.extend(
+                    live_snapshot_to_events(
+                        snapshot,
+                        capabilities=self.capabilities,
+                        seq_start=seq_start + len(events),
+                    )
+                )
+                events.extend(
+                    self._drain_permission_ask_events(
+                        snapshot,
+                        seq_start=seq_start + len(events),
+                    )
+                )
+            except Exception:
+                pass
+            return tuple(events)
+        events = list(
+            live_snapshot_to_events(
+                snapshot,
+                capabilities=self.capabilities,
+                seq_start=seq_start,
+            )
+        )
+        events.extend(
+            self._drain_permission_ask_events(
+                snapshot,
+                seq_start=seq_start + len(events),
+            )
+        )
+        return tuple(events)
+
+    def _handle_permission_decision(
+        self,
+        command: PermissionDecisionCommand,
+        *,
+        seq_start: int,
+    ) -> LiveGatewayCommandResult:
+        ask = self._pending_permission_asks.get(command.request_id)
+        if ask is None:
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-permission-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Permission request not found",
+                    detail=command.request_id,
+                    severity="warning",
+                ),
+            )
+        decision: object
+        if command.decision == "allow":
+            decision = OperatorAllowDecision(
+                message=command.reason or "operator allowed",
+                accept_feedback=command.choice_id,
+            )
+        else:
+            decision = OperatorDenyDecision(
+                message=command.reason or "operator denied",
+            )
+        resolver = getattr(self.controller, "resolve_permission_ask", None)
+        if not callable(resolver):
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-permission-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Permission resolver unavailable",
+                    detail=command.request_id,
+                    severity="error",
+                ),
+            )
+        resolver(ask, decision)
+        self._pending_permission_asks.pop(command.request_id, None)
+        return (
+            PermissionResultEvent(
+                event_id=f"live-permission-{seq_start:03d}",
+                seq=seq_start,
+                request_id=command.request_id,
+                decision=command.decision,
+                session_id=str(getattr(self.controller, "session_id", "live-sdk")),
+                reason=command.reason,
+                choice_id=command.choice_id,
             ),
         )
 
@@ -170,6 +335,33 @@ class ProductLiveGateway:
                     severity="error",
                 ),
             )
+        missing_goal_id = (
+            command.action in {"resume", "cancel"}
+            and not (command.goal_id or "").strip()
+        )
+        if missing_goal_id:
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-goal-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Goal id required",
+                    detail=f"Goal {command.action} requires a goal id.",
+                    severity="error",
+                ),
+            )
+        if (
+            command.action == "run_until_idle"
+            and (command.max_continuations is None or command.max_continuations < 1)
+        ):
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-goal-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Goal run limit required",
+                    detail="Use a positive max continuation limit before running a goal.",
+                    severity="error",
+                ),
+            )
         try:
             detail, state_hint = await _invoke_goal_action(runtime, command)
             return _goal_runtime_snapshot_events(
@@ -189,11 +381,40 @@ class ProductLiveGateway:
         return snapshot(state=state)
 
     async def _submit_prompt(self, command: SubmitPromptCommand) -> object:
+        if self._active_turn is not None:
+            title = (
+                "Live turn result pending"
+                if self._active_turn.done()
+                else "Live turn already running"
+            )
+            detail = (
+                "Refresh before submitting another prompt."
+                if self._active_turn.done()
+                else "Refresh or abort the current turn before submitting another prompt."
+            )
+            return _status_snapshot(
+                self.controller,
+                state="running" if not self._active_turn.done() else "ready",
+                title=title,
+                detail=detail,
+            )
         run_turn = getattr(self.controller, "run_turn", None)
         if callable(run_turn):
-            result = run_turn(command.prompt)
+            turn_started = False
+            if _accepts_keyword(run_turn, "record_turn"):
+                begin_turn = getattr(self.controller, "begin_turn", None)
+                if callable(begin_turn):
+                    begin_turn(command.prompt)
+                    turn_started = True
+            result = (
+                run_turn(command.prompt, record_turn=False)
+                if turn_started
+                else run_turn(command.prompt)
+            )
             if isawaitable(result):
-                return await result
+                self._active_turn = asyncio.ensure_future(result)
+                self._active_state = "running"
+                return self._snapshot(state="running")
             return result
         begin_turn = getattr(self.controller, "begin_turn", None)
         if callable(begin_turn):
@@ -208,7 +429,42 @@ class ProductLiveGateway:
             abort_attached = getattr(self.controller, "abort_attached", None)
             if callable(abort_attached):
                 abort_attached()
+        if self._active_turn is not None and not self._active_turn.done():
+            self._active_state = "aborted"
         return self._snapshot(state="aborted")
+
+    def _drain_permission_ask_events(
+        self,
+        snapshot: object,
+        *,
+        seq_start: int,
+    ) -> tuple[ProductEvent, ...]:
+        next_ask = getattr(self.controller, "next_permission_ask_nowait", None)
+        if not callable(next_ask):
+            return ()
+        snapshot_decision_ids = _snapshot_decision_ids(snapshot)
+        session_id = str(_snapshot_value(snapshot, "session_id", "live-sdk"))
+        events: list[ProductEvent] = []
+        seq = seq_start
+        while True:
+            ask = next_ask()
+            if ask is None:
+                break
+            summary = getattr(ask, "summary", None)
+            if not isinstance(summary, DecisionSummary):
+                continue
+            self._pending_permission_asks[summary.id] = ask
+            if summary.id in snapshot_decision_ids:
+                continue
+            events.append(
+                _decision_to_product_event(
+                    summary,
+                    session_id=session_id,
+                    seq=seq,
+                )
+            )
+            seq += 1
+        return tuple(events)
 
 
 def live_snapshot_to_events(
@@ -312,6 +568,36 @@ def _command_error_event(
             severity="error",
         ),
     )
+
+
+def _status_snapshot(
+    controller: object,
+    *,
+    state: str,
+    title: str,
+    detail: str,
+) -> object:
+    return SimpleNamespace(
+        session_id=str(getattr(controller, "session_id", "live-sdk")),
+        label=str(getattr(controller, "label", "Raygent SDK Live")),
+        state=state,
+        status=title,
+        inspector=detail,
+        session=None,
+    )
+
+
+def _accepts_keyword(callable_value: object, name: str) -> bool:
+    try:
+        parameters = signature(callable_value).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    for parameter in parameters:
+        if parameter.name == name:
+            return True
+        if parameter.kind == Parameter.VAR_KEYWORD:
+            return True
+    return False
 
 
 async def _invoke_goal_action(
@@ -620,6 +906,7 @@ def _decision_to_product_event(
                 title=decision.prompt,
                 reason=decision.reason or decision.detail,
                 session_id=session_id,
+                choices=_decision_choices(decision.choices, kind="approval"),
             )
         return ApprovalResultEvent(
             event_id=f"live-{seq:03d}",
@@ -638,6 +925,7 @@ def _decision_to_product_event(
             reason=decision.reason or decision.prompt,
             session_id=session_id,
             input_summary=decision.affected_scope or decision.detail,
+            choices=_decision_choices(decision.choices, kind="permission"),
         )
     return PermissionResultEvent(
         event_id=f"live-{seq:03d}",
@@ -651,6 +939,53 @@ def _decision_to_product_event(
 
 def _snapshot_value(snapshot: object, name: str, default: object) -> object:
     return getattr(snapshot, name, default)
+
+
+def _snapshot_decision_ids(snapshot: object) -> set[str]:
+    session = _snapshot_value(snapshot, "session", None)
+    if not isinstance(session, OperatorSession):
+        return set()
+    return {decision.id for decision in session.decisions}
+
+
+def _decision_choices(
+    values: tuple[str, ...],
+    *,
+    kind: str,
+) -> tuple[DecisionChoice, ...]:
+    if not values:
+        values = (
+            ("approve", "reject")
+            if kind == "approval"
+            else ("allow", "deny")
+        )
+    choices: list[DecisionChoice] = []
+    for value in values:
+        choice_id = _choice_id(value)
+        if not choice_id:
+            continue
+        style = "normal"
+        if choice_id in {"allow", "approve"}:
+            style = "primary"
+        elif choice_id in {"deny", "reject"}:
+            style = "danger"
+        choices.append(
+            DecisionChoice(
+                id=choice_id,
+                label=value,
+                style=style,  # type: ignore[arg-type]
+            )
+        )
+    return tuple(choices)
+
+
+def _choice_id(value: str) -> str:
+    return (
+        value.strip()
+        .lower()
+        .replace(" ", "-")
+        .replace("_", "-")
+    )
 
 
 def _summary_value(snapshot: object, name: str) -> object | None:

@@ -391,7 +391,7 @@ def build_shell_state(
                 ActivityRow(
                     object_id=event.request_id,
                     label=f"permission: {event.tool_name}",
-                    detail=event.reason,
+                    detail=event.reason or "operator decision required",
                     event_id=event.event_id,
                     tone="waiting",
                 )
@@ -405,9 +405,12 @@ def build_shell_state(
                     kind="permission",
                     title=f"Permission: {event.tool_name}",
                     lines=_clean_lines(
+                        f"request: {event.request_id}",
+                        f"tool: {event.tool_name}",
                         f"reason: {event.reason}",
                         f"input: {event.input_summary or 'not provided'}",
                         _choices_line(event.choices),
+                        _permission_action_line(event.request_id),
                     ),
                     event_id=event.event_id,
                 ),
@@ -422,6 +425,7 @@ def build_shell_state(
                     tone="success" if event.decision == "allow" else "error",
                 )
             )
+            status = f"permission {event.decision}"
             _upsert_object_detail(
                 object_details,
                 object_detail_indexes,
@@ -430,6 +434,7 @@ def build_shell_state(
                     kind="permission",
                     title="Permission Result",
                     lines=_clean_lines(
+                        f"request: {event.request_id}",
                         f"decision: {event.decision}",
                         f"reason: {event.reason or 'not provided'}",
                         f"choice: {event.choice_id or 'not provided'}",
@@ -455,7 +460,12 @@ def build_shell_state(
                     object_id=event.request_id,
                     kind="approval",
                     title=f"Approval: {event.title}",
-                    lines=_clean_lines(event.reason, _choices_line(event.choices)),
+                    lines=_clean_lines(
+                        f"request: {event.request_id}",
+                        event.reason,
+                        _choices_line(event.choices),
+                        "action: approval decisions are gateway-dependent",
+                    ),
                     event_id=event.event_id,
                 ),
             )
@@ -469,6 +479,7 @@ def build_shell_state(
                     tone="success" if event.decision == "approve" else "error",
                 )
             )
+            status = f"approval {event.decision}"
             _upsert_object_detail(
                 object_details,
                 object_detail_indexes,
@@ -477,6 +488,7 @@ def build_shell_state(
                     kind="approval",
                     title="Approval Result",
                     lines=_clean_lines(
+                        f"request: {event.request_id}",
                         f"decision: {event.decision}",
                         f"reason: {event.reason or 'not provided'}",
                         f"choice: {event.choice_id or 'not provided'}",
@@ -569,14 +581,14 @@ def build_shell_state(
                 ),
             )
         elif isinstance(event, StatusNoticeEvent):
-            status = event.title
+            status = _status_from_notice(event)
             activity.append(
                 ActivityRow(
                     object_id=event.event_id,
-                    label="status",
+                    label=f"status: {event.severity}",
                     detail=event.detail or event.title,
                     event_id=event.event_id,
-                    tone="error" if event.severity == "error" else "info",
+                    tone=_notice_tone(event.severity),
                 )
             )
             _upsert_object_detail(
@@ -588,13 +600,14 @@ def build_shell_state(
                     title=f"Status: {event.title}",
                     lines=_clean_lines(
                         f"severity: {event.severity}",
+                        f"title: {event.title}",
                         event.detail,
                     ),
                     event_id=event.event_id,
                 ),
             )
         elif isinstance(event, ErrorEvent):
-            status = event.title
+            status = "failed"
             activity.append(
                 ActivityRow(
                     object_id=event.event_id,
@@ -860,11 +873,48 @@ def _count_line(label: str, value: int | None) -> str | None:
 
 
 def _choices_line(choices: tuple[object, ...]) -> str | None:
-    labels = tuple(getattr(choice, "label", "") for choice in choices)
-    labels = tuple(label for label in labels if label)
-    if not labels:
+    values: list[str] = []
+    for choice in choices:
+        label = str(getattr(choice, "label", "") or "").strip()
+        choice_id = str(getattr(choice, "id", "") or "").strip()
+        if not label and not choice_id:
+            continue
+        if choice_id and label:
+            values.append(f"{label} [{choice_id}]")
+        else:
+            values.append(label or choice_id)
+    if not values:
         return None
-    return f"choices: {', '.join(labels)}"
+    return f"choices: {', '.join(values)}"
+
+
+def _permission_action_line(request_id: str) -> str:
+    return f"actions: /allow {request_id} [reason] | /deny {request_id} [reason]"
+
+
+def _notice_tone(severity: str) -> ActivityTone:
+    if severity == "error":
+        return "error"
+    if severity == "warning":
+        return "waiting"
+    return "info"
+
+
+def _status_from_notice(event: StatusNoticeEvent) -> str:
+    text = f"{event.title} {event.detail}".casefold()
+    if "waiting for permission" in text:
+        return "waiting for permission"
+    if "waiting for approval" in text:
+        return "waiting for approval"
+    if "aborted" in text:
+        return "aborted"
+    if "failed" in text:
+        return "failed"
+    if "running" in text:
+        return "running"
+    if "ready" in text:
+        return "ready"
+    return event.title
 
 
 def _metadata_lines(metadata: tuple[tuple[str, object], ...]) -> tuple[str, ...]:

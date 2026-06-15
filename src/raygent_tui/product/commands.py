@@ -47,6 +47,13 @@ class AbortTurnCommand:
 
 
 @dataclass(frozen=True)
+class RefreshLiveCommand:
+    command_id: str
+    session_id: str | None = None
+    type: Literal["live.refresh"] = field(default="live.refresh", init=False)
+
+
+@dataclass(frozen=True)
 class GoalActionCommand:
     command_id: str
     action: GoalAction
@@ -115,6 +122,7 @@ class SetModelProfileCommand:
 ProductCommand: TypeAlias = Union[
     SubmitPromptCommand,
     AbortTurnCommand,
+    RefreshLiveCommand,
     GoalActionCommand,
     PermissionDecisionCommand,
     ApprovalDecisionCommand,
@@ -169,6 +177,7 @@ __all__ = [
     "ObjectKind",
     "PermissionDecisionCommand",
     "ProductCommand",
+    "RefreshLiveCommand",
     "ResumeSessionCommand",
     "SelectObjectCommand",
     "SetModelProfileCommand",

@@ -12,7 +12,11 @@ from textual.widgets import Footer, Header, Input, Static
 
 from raygent_tui.product.commands import (
     AbortTurnCommand,
+    GoalAction,
+    GoalActionCommand,
+    PermissionDecisionCommand,
     ProductCommand,
+    RefreshLiveCommand,
     SubmitPromptCommand,
 )
 from raygent_tui.product.fake_gateway import default_fake_events
@@ -66,6 +70,53 @@ class ProductShellCommandRunner:
             command_id=f"abort-{seq:03d}",
             session_id=self.state.session_id,
             reason=reason,
+        )
+        return await self.handle_command(command, seq_start=seq)
+
+    async def refresh_live(self) -> tuple[ProductEvent, ...]:
+        seq = _next_event_seq(self.events)
+        command = RefreshLiveCommand(
+            command_id=f"refresh-{seq:03d}",
+            session_id=self.state.session_id,
+        )
+        return await self.handle_command(command, seq_start=seq)
+
+    async def decide_permission(
+        self,
+        request_id: str,
+        decision: Literal["allow", "deny"],
+        *,
+        reason: str = "",
+        choice_id: str | None = None,
+    ) -> tuple[ProductEvent, ...]:
+        seq = _next_event_seq(self.events)
+        command = PermissionDecisionCommand(
+            command_id=f"permission-{seq:03d}",
+            request_id=request_id,
+            decision=decision,
+            reason=reason,
+            choice_id=choice_id,
+        )
+        return await self.handle_command(command, seq_start=seq)
+
+    async def goal_action(
+        self,
+        action: GoalAction,
+        *,
+        objective: str | None = None,
+        goal_id: str | None = None,
+        reason: str = "",
+        max_continuations: int | None = None,
+    ) -> tuple[ProductEvent, ...]:
+        seq = _next_event_seq(self.events)
+        command = GoalActionCommand(
+            command_id=f"goal-{seq:03d}",
+            action=action,
+            session_id=self.state.session_id,
+            objective=objective,
+            goal_id=goal_id,
+            reason=reason,
+            max_continuations=max_continuations,
         )
         return await self.handle_command(command, seq_start=seq)
 
@@ -194,6 +245,18 @@ class RenewedProductApp(App[None]):
     .selected {
         background: #253247;
         border-left: solid #8fb3ff;
+    }
+
+    .waiting {
+        color: #f4c76a;
+    }
+
+    .success {
+        color: #79d69f;
+    }
+
+    .error {
+        color: #ff8d8d;
     }
     """
 
@@ -372,10 +435,96 @@ class RenewedProductApp(App[None]):
         if self.command_runner is None:
             return self.execute_replay_command(raw)
 
+        if raw.startswith("/search "):
+            query = raw.removeprefix("/search ").strip()
+            result = self.set_search_query(query)
+            return ReplayShellCommandResult(
+                command="search",
+                status="ok",
+                detail=f"{result.match_count} match(es)",
+                state=self.state,
+                matches=result.matches,
+            )
+        if raw == "/search":
+            return ReplayShellCommandResult(
+                command="search",
+                status="error",
+                detail="usage: /search <query>",
+                state=self.state,
+            )
+        if raw in {"/reset", "reset"}:
+            self.base_state = select_shell_object(self.base_state, None)
+            self.search_query = ""
+            self._apply_search()
+            if self.is_mounted:
+                self.refresh(recompose=True)
+            return ReplayShellCommandResult(
+                command="reset",
+                status="ok",
+                detail="live selection and filters cleared",
+                state=self.state,
+            )
         if raw in {"/abort", "abort"}:
             await self.command_runner.abort_turn()
             detail = "abort requested"
             command = "abort"
+        elif raw in {"/refresh", "refresh"}:
+            await self.command_runner.refresh_live()
+            detail = "live state refreshed"
+            command = "refresh"
+        elif raw == "/goal" or raw.startswith("/goal "):
+            goal_command = _parse_goal_command(raw.removeprefix("/goal"))
+            if isinstance(goal_command, str):
+                return _live_command_error("goal", goal_command, self.state)
+            await self.command_runner.goal_action(
+                goal_command.action,
+                objective=goal_command.objective,
+                goal_id=goal_command.goal_id,
+                reason=goal_command.reason,
+                max_continuations=goal_command.max_continuations,
+            )
+            detail = f"goal {goal_command.action}"
+            command = "goal"
+        elif raw == "/allow" or raw.startswith("/allow "):
+            request_id, reason = _decision_parts(raw.removeprefix("/allow"))
+            request_id, reason = _resolve_decision_target(
+                request_id,
+                reason,
+                self.state,
+            )
+            if not request_id:
+                return _live_command_error(
+                    "allow",
+                    "usage: /allow <request-id|selected> [reason]",
+                    self.state,
+                )
+            await self.command_runner.decide_permission(
+                request_id,
+                "allow",
+                reason=reason,
+            )
+            detail = f"permission allowed: {request_id}"
+            command = "allow"
+        elif raw == "/deny" or raw.startswith("/deny "):
+            request_id, reason = _decision_parts(raw.removeprefix("/deny"))
+            request_id, reason = _resolve_decision_target(
+                request_id,
+                reason,
+                self.state,
+            )
+            if not request_id:
+                return _live_command_error(
+                    "deny",
+                    "usage: /deny <request-id|selected> [reason]",
+                    self.state,
+                )
+            await self.command_runner.decide_permission(
+                request_id,
+                "deny",
+                reason=reason,
+            )
+            detail = f"permission denied: {request_id}"
+            command = "deny"
         else:
             await self.command_runner.submit_prompt(raw)
             detail = "prompt submitted"
@@ -418,7 +567,10 @@ class RenewedProductApp(App[None]):
 
     def _composer_placeholder(self) -> str:
         if self.command_runner is not None:
-            return "Message Raygent, or type /abort"
+            return (
+                "Message Raygent; /refresh /abort /search /reset "
+                "/allow selected /deny selected /goal"
+            )
         return "Replay commands: /sessions, /search <query>, /export, /reset"
 
 
@@ -450,6 +602,115 @@ def _sessions_detail(state: ProductShellState) -> str:
     labels = ", ".join(row.title for row in state.sessions[:5])
     suffix = "" if len(state.sessions) <= 5 else f", +{len(state.sessions) - 5} more"
     return f"{len(state.sessions)} session(s): {labels}{suffix}"
+
+
+def _decision_parts(value: str) -> tuple[str, str]:
+    parts = value.strip().split(maxsplit=1)
+    if not parts:
+        return "", ""
+    if len(parts) == 1:
+        return parts[0], ""
+    return parts[0], parts[1].strip()
+
+
+def _resolve_decision_target(
+    request_id: str,
+    reason: str,
+    state: ProductShellState,
+) -> tuple[str, str]:
+    if request_id == "selected" or not request_id:
+        return _selected_permission_request_id(state) or "", reason
+    return request_id, reason
+
+
+def _selected_permission_request_id(state: ProductShellState) -> str | None:
+    detail = state.selected_detail
+    if detail is None or detail.kind != "permission":
+        return None
+    if not detail.title.startswith("Permission:"):
+        return None
+    return detail.object_id
+
+
+@dataclass(frozen=True)
+class GoalCommandSpec:
+    action: GoalAction
+    objective: str | None = None
+    goal_id: str | None = None
+    reason: str = ""
+    max_continuations: int | None = None
+
+
+def _parse_goal_command(value: str) -> GoalCommandSpec | str:
+    parts = value.strip().split(maxsplit=2)
+    if not parts:
+        return (
+            "usage: /goal status | /goal start <objective> | "
+            "/goal resume <id> [reason] | /goal pause [reason] | "
+            "/goal cancel <id> [reason] | /goal run --max N"
+        )
+    verb = parts[0]
+    if verb == "status":
+        return GoalCommandSpec(action="status")
+    if verb == "start":
+        objective = value.strip()[len("start"):].strip()
+        if not objective:
+            return "usage: /goal start <objective>"
+        return GoalCommandSpec(action="start", objective=objective)
+    if verb == "pause":
+        reason = value.strip()[len("pause"):].strip()
+        return GoalCommandSpec(action="pause", reason=reason)
+    if verb == "resume":
+        goal_id, reason = _tail_parts(value.strip()[len("resume"):])
+        if not goal_id:
+            return "usage: /goal resume <goal-id> [reason]"
+        return GoalCommandSpec(action="resume", goal_id=goal_id, reason=reason)
+    if verb == "cancel":
+        goal_id, reason = _tail_parts(value.strip()[len("cancel"):])
+        if not goal_id:
+            return "usage: /goal cancel <goal-id> [reason]"
+        return GoalCommandSpec(action="cancel", goal_id=goal_id, reason=reason)
+    if verb == "run":
+        max_continuations = _parse_goal_run_limit(parts[1:])
+        if max_continuations is None:
+            return "usage: /goal run --max N"
+        return GoalCommandSpec(
+            action="run_until_idle",
+            max_continuations=max_continuations,
+        )
+    return f"unsupported goal command: {verb}"
+
+
+def _tail_parts(value: str) -> tuple[str, str]:
+    parts = value.strip().split(maxsplit=1)
+    if not parts:
+        return "", ""
+    if len(parts) == 1:
+        return parts[0], ""
+    return parts[0], parts[1].strip()
+
+
+def _parse_goal_run_limit(parts: list[str]) -> int | None:
+    if len(parts) != 2 or parts[0] != "--max":
+        return None
+    try:
+        value = int(parts[1])
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def _live_command_error(
+    command: str,
+    detail: str,
+    state: ProductShellState,
+) -> ReplayShellCommandResult:
+    return ReplayShellCommandResult(
+        command=command,
+        status="error",
+        detail=detail,
+        state=state,
+    )
 
 
 def _selected_object_export_payload(detail: ObjectDetail) -> dict[str, object]:

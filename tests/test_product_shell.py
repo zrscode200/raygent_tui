@@ -13,11 +13,21 @@ from raygent_tui.product import (
     AssistantResultEvent,
     ArtifactAvailableEvent,
     GatewayLogEvent,
+    GatewayReadyEvent,
+    GoalActionCommand,
     GoalRuntimeEvent,
     GoalStatusEvent,
+    DecisionChoice,
+    ErrorEvent,
+    PermissionDecisionCommand,
+    PermissionRequestEvent,
+    PermissionResultEvent,
     ProductShellState,
+    RefreshLiveCommand,
+    SessionInfoEvent,
     StatusNoticeEvent,
     SubmitPromptCommand,
+    ToolStartedEvent,
     UserMessageEvent,
     build_shell_state,
     default_fake_events,
@@ -257,6 +267,101 @@ class ProductShellTests(unittest.TestCase):
             "received provider heartbeat",
             tuple(row.text for row in state.transcript),
         )
+
+    def test_live_activity_status_and_permission_details_are_operator_readable(self) -> None:
+        events = (
+            GatewayReadyEvent(
+                event_id="gateway-live",
+                seq=1,
+                session_id="sdk-live",
+                capabilities=("prompt.submit", "permission.decide"),
+            ),
+            SessionInfoEvent(
+                event_id="session-live",
+                seq=2,
+                session_id="sdk-live",
+                title="Raygent SDK Live",
+            ),
+            StatusNoticeEvent(
+                event_id="status-running",
+                seq=3,
+                title="Raygent SDK Live running - 0 events",
+                detail="running",
+            ),
+            ToolStartedEvent(
+                event_id="tool-started",
+                seq=4,
+                tool_call_id="tool-read",
+                name="read_file",
+                session_id="sdk-live",
+                input_summary="README.md",
+            ),
+            PermissionRequestEvent(
+                event_id="permission-request",
+                seq=5,
+                request_id="permission:write-1",
+                tool_name="Write",
+                reason="README.md edit",
+                session_id="sdk-live",
+                input_summary="README.md",
+                choices=(
+                    DecisionChoice("allow-once", "Allow once", "primary"),
+                    DecisionChoice("deny", "Deny", "danger"),
+                ),
+            ),
+        )
+
+        state = select_shell_object(
+            build_shell_state(events),
+            "permission:write-1",
+        )
+
+        self.assertEqual(state.status, "waiting for permission")
+        self.assertEqual(state.transcript, ())
+        self.assertIn("permission: Write", tuple(row.label for row in state.activity))
+        self.assertEqual(state.inspector_title, "Permission: Write")
+        rendered = "\n".join(state.inspector_lines)
+        self.assertIn("request: permission:write-1", rendered)
+        self.assertIn("/allow permission:write-1", rendered)
+        self.assertIn("Allow once [allow-once]", rendered)
+
+    def test_status_error_and_diagnostic_details_are_selectable(self) -> None:
+        state = build_shell_state(
+            (
+                StatusNoticeEvent(
+                    event_id="status-running",
+                    seq=1,
+                    title="Raygent SDK Live running - 0 events",
+                    detail="running",
+                ),
+                ErrorEvent(
+                    event_id="error-live",
+                    seq=2,
+                    title="Live command failed",
+                    detail="permission.decide: resolver unavailable",
+                    code="permission_error",
+                    recoverable=True,
+                ),
+                GatewayLogEvent(
+                    event_id="diagnostic-live",
+                    seq=3,
+                    message="provider heartbeat",
+                    source="live.inspector",
+                ),
+            )
+        )
+
+        status_state = select_shell_object(state, "status-running")
+        error_state = select_shell_object(state, "error-live")
+        diagnostic_state = select_shell_object(state, "diagnostic-live")
+
+        self.assertEqual(state.status, "failed")
+        self.assertEqual(status_state.inspector_title, "Status: Raygent SDK Live running - 0 events")
+        self.assertIn("title: Raygent SDK Live running", "\n".join(status_state.inspector_lines))
+        self.assertEqual(error_state.inspector_title, "Error: Live command failed")
+        self.assertIn("recoverable: True", error_state.inspector_lines)
+        self.assertEqual(diagnostic_state.inspector_title, "Diagnostic: live.inspector")
+        self.assertEqual(tuple(row.text for row in diagnostic_state.transcript), ())
 
     def test_unknown_selection_clears_selected_detail(self) -> None:
         state = select_shell_object(
@@ -523,6 +628,40 @@ class FakeCommandGateway:
                     detail=command.reason,
                 ),
             )
+        if isinstance(command, RefreshLiveCommand):
+            return (
+                StatusNoticeEvent(
+                    event_id=f"fake-{seq_start:03d}",
+                    seq=seq_start,
+                    title="refreshed",
+                    detail=command.session_id or "session",
+                ),
+            )
+        if isinstance(command, PermissionDecisionCommand):
+            return (
+                PermissionResultEvent(
+                    event_id=f"fake-{seq_start:03d}",
+                    seq=seq_start,
+                    request_id=command.request_id,
+                    decision=command.decision,
+                    session_id="session",
+                    reason=command.reason,
+                    choice_id=command.choice_id,
+                ),
+            )
+        if isinstance(command, GoalActionCommand):
+            return (
+                GoalStatusEvent(
+                    event_id=f"fake-{seq_start:03d}",
+                    seq=seq_start,
+                    goal_id=command.goal_id or "goal-1",
+                    session_id=command.session_id or "session",
+                    status="active",
+                    objective=command.objective or "",
+                    detail=command.action,
+                    turn_count=1,
+                ),
+            )
         return ()
 
 
@@ -550,6 +689,16 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0].type, "status.notice")
         self.assertEqual(runner.state.status, "aborted")
         self.assertIn("stop", runner.state.activity[-1].detail)
+
+    async def test_refresh_appends_gateway_status_to_state(self) -> None:
+        gateway = FakeCommandGateway()
+        runner = ProductShellCommandRunner(gateway=gateway)
+
+        events = await runner.refresh_live()
+
+        self.assertIsInstance(gateway.commands[0], RefreshLiveCommand)
+        self.assertEqual(events[0].type, "status.notice")
+        self.assertEqual(runner.state.status, "refreshed")
 
     async def test_runner_requires_gateway_command_handler(self) -> None:
         runner = ProductShellCommandRunner(gateway=object())
@@ -581,6 +730,158 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.command, "abort")
         self.assertIsInstance(gateway.commands[0], AbortTurnCommand)
         self.assertEqual(app.state.status, "aborted")
+
+    async def test_live_app_composer_refreshes_through_gateway(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(events=(), gateway=gateway, mode_label="live")
+
+        result = await app.execute_composer_command("/refresh")
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.command, "refresh")
+        self.assertIsInstance(gateway.commands[0], RefreshLiveCommand)
+        self.assertEqual(app.state.status, "refreshed")
+
+    async def test_live_app_composer_allows_permission_through_gateway(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(events=(), gateway=gateway, mode_label="live")
+
+        result = await app.execute_composer_command("/allow permission:write-1 scoped")
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.command, "allow")
+        command = gateway.commands[0]
+        self.assertIsInstance(command, PermissionDecisionCommand)
+        self.assertEqual(command.request_id, "permission:write-1")
+        self.assertEqual(command.decision, "allow")
+        self.assertEqual(command.reason, "scoped")
+        self.assertEqual(app.state.activity[-1].label, "permission result")
+        self.assertEqual(app.state.activity[-1].detail, "allow")
+
+    async def test_live_app_composer_denies_permission_through_gateway(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(events=(), gateway=gateway, mode_label="live")
+
+        result = await app.execute_composer_command("/deny permission:write-1 no")
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.command, "deny")
+        command = gateway.commands[0]
+        self.assertIsInstance(command, PermissionDecisionCommand)
+        self.assertEqual(command.request_id, "permission:write-1")
+        self.assertEqual(command.decision, "deny")
+        self.assertEqual(command.reason, "no")
+        self.assertEqual(app.state.activity[-1].label, "permission result")
+        self.assertEqual(app.state.activity[-1].detail, "deny")
+
+    async def test_live_app_composer_rejects_permission_decision_without_id(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(events=(), gateway=gateway, mode_label="live")
+
+        result = await app.execute_composer_command("/allow ")
+
+        self.assertEqual(result.status, "error")
+        self.assertEqual(gateway.commands, [])
+
+    async def test_live_app_composer_searches_and_resets_without_gateway_calls(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=default_fake_events(),
+            gateway=gateway,
+            mode_label="live",
+        )
+
+        search = await app.execute_composer_command("/search artifact")
+        reset = await app.execute_composer_command("/reset")
+
+        self.assertEqual(search.status, "ok")
+        self.assertEqual(search.command, "search")
+        self.assertEqual(tuple(row.label for row in search.state.activity), ("artifact: summary",))
+        self.assertEqual(reset.status, "ok")
+        self.assertEqual(reset.command, "reset")
+        self.assertEqual(app.search_query, "")
+        self.assertGreater(len(reset.state.transcript), 0)
+        self.assertEqual(gateway.commands, [])
+
+    async def test_live_app_composer_can_decide_selected_permission(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                PermissionRequestEvent(
+                    event_id="permission-request",
+                    seq=1,
+                    request_id="permission:write-1",
+                    tool_name="Write",
+                    reason="README.md edit",
+                    session_id="sdk-live",
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live",
+        )
+        app.select_object("permission:write-1")
+
+        result = await app.execute_composer_command("/allow selected scoped")
+
+        self.assertEqual(result.status, "ok")
+        command = gateway.commands[0]
+        self.assertIsInstance(command, PermissionDecisionCommand)
+        self.assertEqual(command.request_id, "permission:write-1")
+        self.assertEqual(command.reason, "scoped")
+
+    async def test_live_app_composer_routes_goal_commands(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(events=(), gateway=gateway, mode_label="live")
+
+        status = await app.execute_composer_command("/goal status")
+        start = await app.execute_composer_command("/goal start ship RTUIR-005")
+        resume = await app.execute_composer_command("/goal resume goal-1 continue")
+        pause = await app.execute_composer_command("/goal pause checkpoint")
+        cancel = await app.execute_composer_command("/goal cancel goal-1 stop")
+        run = await app.execute_composer_command("/goal run --max 2")
+
+        commands = tuple(
+            command
+            for command in gateway.commands
+            if isinstance(command, GoalActionCommand)
+        )
+        self.assertEqual(status.command, "goal")
+        self.assertEqual(start.status, "ok")
+        self.assertEqual(resume.status, "ok")
+        self.assertEqual(pause.status, "ok")
+        self.assertEqual(cancel.status, "ok")
+        self.assertEqual(run.status, "ok")
+        self.assertEqual(len(commands), len(gateway.commands))
+        self.assertEqual(len(commands), 6)
+        self.assertEqual(commands[0].action, "status")
+        self.assertEqual(commands[1].action, "start")
+        self.assertEqual(commands[1].objective, "ship RTUIR-005")
+        self.assertEqual(commands[2].action, "resume")
+        self.assertEqual(commands[2].goal_id, "goal-1")
+        self.assertEqual(commands[2].reason, "continue")
+        self.assertEqual(commands[3].action, "pause")
+        self.assertEqual(commands[3].reason, "checkpoint")
+        self.assertEqual(commands[4].action, "cancel")
+        self.assertEqual(commands[4].goal_id, "goal-1")
+        self.assertEqual(commands[5].action, "run_until_idle")
+        self.assertEqual(commands[5].max_continuations, 2)
+        self.assertEqual(app.state.transcript, ())
+        self.assertIn("goal: active", tuple(row.label for row in app.state.activity))
+
+    async def test_live_app_composer_rejects_incomplete_goal_commands(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(events=(), gateway=gateway, mode_label="live")
+
+        no_objective = await app.execute_composer_command("/goal start")
+        no_goal_id = await app.execute_composer_command("/goal resume")
+        unbounded_run = await app.execute_composer_command("/goal run")
+        bad_run_limit = await app.execute_composer_command("/goal run --max nope")
+
+        self.assertEqual(no_objective.status, "error")
+        self.assertEqual(no_goal_id.status, "error")
+        self.assertEqual(unbounded_run.status, "error")
+        self.assertEqual(bad_run_limit.status, "error")
+        self.assertEqual(gateway.commands, [])
 
     async def test_live_app_requires_events_when_gateway_is_present(self) -> None:
         with self.assertRaises(ValueError):
@@ -647,6 +948,18 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
 
             self.assertGreater(len(app.state.transcript), 0)
+
+    async def test_live_product_app_refreshes_headlessly(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(events=(), gateway=gateway, mode_label="live")
+
+        async with app.run_test() as pilot:
+            result = await app.execute_composer_command("/refresh")
+            await pilot.pause()
+
+            self.assertEqual(result.status, "ok")
+            self.assertIsInstance(gateway.commands[0], RefreshLiveCommand)
+            self.assertEqual(app.state.status, "refreshed")
 
 
 if __name__ == "__main__":

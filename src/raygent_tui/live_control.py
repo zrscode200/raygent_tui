@@ -133,8 +133,10 @@ class LiveSDKController:
         prompt: str,
         *,
         on_recorded: Callable[[object], None] | None = None,
+        record_turn: bool = True,
     ) -> LiveControlSnapshot:
-        self.begin_turn(prompt)
+        if record_turn:
+            self.begin_turn(prompt)
         adapter = await self._attached.run_prompt(
             prompt,
             callbacks=self.callbacks(on_recorded=on_recorded),
@@ -323,6 +325,11 @@ class LiveSDKController:
         if self._permission_controller is None:
             return None
         return await self._permission_controller.next_ask()
+
+    def next_permission_ask_nowait(self) -> LivePermissionAsk | None:
+        if self._permission_controller is None:
+            return None
+        return self._permission_controller.next_ask_nowait()
 
     def resolve_permission_ask(
         self,
