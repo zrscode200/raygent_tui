@@ -244,6 +244,7 @@ class ProductContractTests(unittest.TestCase):
             reason="Requires operator confirmation.",
             session_id="session-1",
             input_summary="README.md",
+            affected_scope="/repo/README.md",
             choices=(
                 DecisionChoice("allow-once", "Allow once", "primary"),
                 DecisionChoice("deny", "Deny", "danger"),
@@ -265,6 +266,7 @@ class ProductContractTests(unittest.TestCase):
         self.assertEqual(permission_payload["type"], "permission.request")
         self.assertEqual(permission_payload["channel"], "approval")
         self.assertEqual(permission_payload["tool_name"], "Write")
+        self.assertEqual(permission_payload["affected_scope"], "/repo/README.md")
         self.assertEqual(permission_payload["choices"][0]["id"], "allow-once")
         self.assertEqual(approval_payload["type"], "approval.request")
         self.assertEqual(approval_payload["title"], "Continue run?")

@@ -446,11 +446,14 @@ def build_shell_state(
                     title=f"Permission: {event.tool_name}",
                     lines=_clean_lines(
                         f"request: {event.request_id}",
+                        "state: pending",
                         f"tool: {event.tool_name}",
                         f"reason: {event.reason}",
                         f"input: {event.input_summary or 'not provided'}",
+                        f"affected scope: {event.affected_scope or 'not provided'}",
                         _choices_line(event.choices),
                         _permission_action_line(event.request_id),
+                        "visible controls: select this request, then Allow Selected or Deny Selected",
                     ),
                     event_id=event.event_id,
                 ),
@@ -475,6 +478,7 @@ def build_shell_state(
                     title="Permission Result",
                     lines=_clean_lines(
                         f"request: {event.request_id}",
+                        "state: resolved",
                         f"decision: {event.decision}",
                         f"reason: {event.reason or 'not provided'}",
                         f"choice: {event.choice_id or 'not provided'}",

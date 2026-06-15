@@ -924,7 +924,8 @@ def _decision_to_product_event(
             tool_name=decision.tool_name or decision.kind,
             reason=decision.reason or decision.prompt,
             session_id=session_id,
-            input_summary=decision.affected_scope or decision.detail,
+            input_summary=decision.detail or decision.affected_scope,
+            affected_scope=decision.affected_scope,
             choices=_decision_choices(decision.choices, kind="permission"),
         )
     return PermissionResultEvent(

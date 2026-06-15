@@ -363,6 +363,7 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(message_state.inspector_title, "Message: user")
         self.assertIn("Review this project", message_state.inspector_lines)
         self.assertEqual(permission_state.inspector_title, "Permission Result")
+        self.assertIn("state: resolved", permission_state.inspector_lines)
         self.assertIn("decision: allow", permission_state.inspector_lines)
 
     def test_diagnostic_detail_stays_out_of_transcript(self) -> None:
@@ -414,6 +415,7 @@ class ProductShellTests(unittest.TestCase):
                 reason="README.md edit",
                 session_id="sdk-live",
                 input_summary="README.md",
+                affected_scope="/repo/README.md",
                 choices=(
                     DecisionChoice("allow-once", "Allow once", "primary"),
                     DecisionChoice("deny", "Deny", "danger"),
@@ -432,8 +434,11 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.inspector_title, "Permission: Write")
         rendered = "\n".join(state.inspector_lines)
         self.assertIn("request: permission:write-1", rendered)
+        self.assertIn("state: pending", rendered)
+        self.assertIn("affected scope: /repo/README.md", rendered)
         self.assertIn("/allow permission:write-1", rendered)
         self.assertIn("Allow once [allow-once]", rendered)
+        self.assertIn("Allow Selected", rendered)
 
     def test_status_error_and_diagnostic_details_are_selectable(self) -> None:
         state = build_shell_state(

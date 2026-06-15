@@ -444,6 +444,7 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(permission["request_id"], "permission:write-1")
         self.assertEqual(permission["tool_name"], "Write")
+        self.assertEqual(permission["affected_scope"], "README.md")
         self.assertEqual(
             tuple(choice["id"] for choice in permission["choices"]),
             ("allow", "deny", "allow-once"),

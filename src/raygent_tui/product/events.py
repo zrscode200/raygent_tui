@@ -169,6 +169,7 @@ class PermissionRequestEvent:
     session_id: str
     turn_id: str | None = None
     input_summary: str = ""
+    affected_scope: str = ""
     choices: tuple[DecisionChoice, ...] = ()
     type: Literal["permission.request"] = field(default="permission.request", init=False)
     channel: Literal["approval"] = field(default="approval", init=False)
