@@ -36,28 +36,11 @@ from raygent_tui.product.events import (
     UserMessageEvent,
     AssistantResultEvent,
 )
+from raygent_tui.product.metadata_safety import is_unsafe_metadata_key
 
 
 LiveGatewayCommandResult: TypeAlias = tuple[ProductEvent, ...]
 GoalInvokeResult: TypeAlias = tuple[str, object | None]
-UNSAFE_GOAL_METADATA_KEYS = frozenset(
-    {
-        "api_key",
-        "body",
-        "content",
-        "credential",
-        "credentials",
-        "input",
-        "output",
-        "password",
-        "payload",
-        "private_key",
-        "prompt",
-        "secret",
-        "secrets",
-        "token",
-    }
-)
 
 
 @dataclass(frozen=True)
@@ -860,7 +843,7 @@ def _metadata_from_mapping(
         *(
             (str(key), value)
             for key, value in mapping.items()
-            if isinstance(key, str) and key.lower() not in UNSAFE_GOAL_METADATA_KEYS
+            if isinstance(key, str) and not is_unsafe_metadata_key(key)
         )
     )
 

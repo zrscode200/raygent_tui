@@ -26,6 +26,7 @@ from raygent_tui.product.events import (
     ToolUpdatedEvent,
     UserMessageEvent,
 )
+from raygent_tui.product.metadata_safety import is_unsafe_metadata_key
 
 
 TranscriptRole = Literal["user", "assistant"]
@@ -41,26 +42,6 @@ SearchMatchKind = Literal[
     "detail",
 ]
 SessionKind = Literal["live", "replay", "discovery"]
-UNSAFE_DETAIL_KEYS = frozenset(
-    {
-        "api_key",
-        "body",
-        "content",
-        "credential",
-        "credentials",
-        "input",
-        "output",
-        "password",
-        "payload",
-        "private_key",
-        "prompt",
-        "secret",
-        "secrets",
-        "token",
-    }
-)
-
-
 @dataclass(frozen=True)
 class TranscriptRow:
     object_id: str
@@ -1355,7 +1336,7 @@ def _safe_metadata(
 ) -> tuple[tuple[str, object], ...]:
     values: list[tuple[str, object]] = []
     for key, value in metadata:
-        if key.lower() in UNSAFE_DETAIL_KEYS:
+        if is_unsafe_metadata_key(key):
             continue
         if isinstance(value, str | int | float | bool) or value is None:
             values.append((key, value))

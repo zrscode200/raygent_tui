@@ -249,6 +249,7 @@ class FakeGoalRuntime:
                     "turn_count": state.turn_count,
                     "tokens_used": state.tokens_used,
                     "prompt": "raw objective must stay out",
+                    "access_token": "hidden-access-token",
                 },
             )
         )
@@ -577,6 +578,8 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
             payload for payload in payloads if payload["type"] == "goal.event"
         )
         self.assertNotIn("prompt", goal_event_payload["metadata"])
+        self.assertNotIn("access_token", goal_event_payload["metadata"])
+        self.assertEqual(goal_event_payload["metadata"]["tokens_used"], 42)
         self.assertEqual(shell_state.transcript, ())
         self.assertIn("goal: active", tuple(row.label for row in shell_state.activity))
 

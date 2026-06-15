@@ -479,6 +479,8 @@ class ProductShellTests(unittest.TestCase):
                         metadata=(
                             ("line_count", 10),
                             ("api_key", "hidden"),
+                            ("access_token", "hidden-access-token"),
+                            ("authorization_header", "Bearer hidden"),
                             ("token", "hidden-token"),
                             ("output", "raw output"),
                         ),
@@ -492,6 +494,8 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.artifacts[0].metadata, (("line_count", 10),))
         self.assertIn("line_count: 10", rendered)
         self.assertNotIn("api_key", rendered)
+        self.assertNotIn("hidden-access-token", rendered)
+        self.assertNotIn("authorization_header", rendered)
         self.assertNotIn("hidden-token", rendered)
         self.assertNotIn("raw output", rendered)
 
@@ -665,6 +669,7 @@ class ProductShellTests(unittest.TestCase):
                     metadata=(
                         ("line_count", 10),
                         ("api_key", "hidden-token"),
+                        ("access_token", "hidden-access-token"),
                     ),
                 ),
             )
@@ -672,6 +677,7 @@ class ProductShellTests(unittest.TestCase):
 
         safe_result = search_shell_state(state, "line_count")
         unsafe_result = search_shell_state(state, "hidden-token")
+        compound_unsafe_result = search_shell_state(state, "hidden-access-token")
 
         self.assertEqual(tuple(row.object_id for row in safe_result.state.activity), ("artifact-secret",))
         self.assertEqual(
@@ -682,6 +688,9 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(unsafe_result.match_count, 0)
         self.assertEqual(unsafe_result.state.activity, ())
         self.assertEqual(unsafe_result.state.artifacts, ())
+        self.assertEqual(compound_unsafe_result.match_count, 0)
+        self.assertEqual(compound_unsafe_result.state.activity, ())
+        self.assertEqual(compound_unsafe_result.state.artifacts, ())
 
     def test_renewed_app_accepts_explicit_events_and_mode_label(self) -> None:
         events = (
@@ -831,6 +840,7 @@ class ProductShellTests(unittest.TestCase):
                     metadata=(
                         ("line_count", 10),
                         ("api_key", "hidden-token"),
+                        ("access_token", "hidden-access-token"),
                         ("output", "raw output"),
                     ),
                 ),
@@ -849,6 +859,7 @@ class ProductShellTests(unittest.TestCase):
         rendered = json.dumps(explicit.export_payload, sort_keys=True)
         self.assertIn("line_count: 10", rendered)
         self.assertNotIn("hidden-token", rendered)
+        self.assertNotIn("hidden-access-token", rendered)
         self.assertNotIn("raw output", rendered)
         self.assertNotIn("api_key", rendered)
 

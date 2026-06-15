@@ -28,6 +28,7 @@ from raygent_tui.product.events import (
     ToolFinishedEvent,
     UserMessageEvent,
 )
+from raygent_tui.product.metadata_safety import is_unsafe_metadata_key
 
 
 ReplayCapabilities = tuple[str, ...]
@@ -743,18 +744,6 @@ _ARTIFACT_METADATA_OMIT_KEYS = frozenset(
         "uri",
     }
 )
-_ARTIFACT_METADATA_SENSITIVE_PARTS = (
-    "api_key",
-    "authorization",
-    "credential",
-    "payload",
-    "password",
-    "private_key",
-    "secret",
-    "token",
-)
-
-
 def _safe_metadata(*sources: Mapping[str, object]) -> Metadata:
     values: dict[str, MetadataValue] = {}
     for source in sources:
@@ -772,7 +761,7 @@ def _is_sensitive_metadata_key(key: str) -> bool:
     lowered = key.lower()
     if lowered in _ARTIFACT_METADATA_OMIT_KEYS:
         return True
-    return any(part in lowered for part in _ARTIFACT_METADATA_SENSITIVE_PARTS)
+    return is_unsafe_metadata_key(key, allow_token_counters=False)
 
 
 def _safe_metadata_value(value: object) -> MetadataValue | object:
