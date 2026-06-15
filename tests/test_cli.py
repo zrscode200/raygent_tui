@@ -109,7 +109,39 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(stream.getvalue(), "")
         self.assertEqual(error_stream.getvalue(), "")
-        run_control.assert_called_once_with("/tmp/transcripts", state_path=None)
+        run_control.assert_called_once_with(
+            "/tmp/transcripts",
+            state_path=None,
+            session_id=None,
+        )
+
+    def test_control_passes_selected_session_id(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch("raygent_tui.tui.run_control", return_value=0) as run_control,
+        ):
+            code = main(
+                [
+                    "control",
+                    "--base-dir",
+                    "/tmp/transcripts",
+                    "--session-id",
+                    "sess-open",
+                ]
+            )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertEqual(error_stream.getvalue(), "")
+        run_control.assert_called_once_with(
+            "/tmp/transcripts",
+            state_path=None,
+            session_id="sess-open",
+        )
 
     def test_live_sdk_renewed_state_does_not_load_provider_or_session(self) -> None:
         stream = io.StringIO()

@@ -56,6 +56,7 @@ from raygent_tui.product.replay_gateway import (
     discovered_session_to_events,
     export_summary_to_events,
     replay_session_to_events,
+    replay_workspace_to_events,
     session_discovery_to_events,
 )
 from raygent_tui.product.shell_state import (
@@ -128,6 +129,7 @@ __all__ = [
     "live_snapshot_to_events",
     "object_detail_for_id",
     "replay_session_to_events",
+    "replay_workspace_to_events",
     "select_shell_object",
     "session_discovery_to_events",
     "transcript_events",

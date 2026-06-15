@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 
 from raygent_tui.adapters.discovery import discover_transcript_sessions
-from raygent_tui.product.replay_gateway import session_discovery_to_events
+from raygent_tui.product.replay_gateway import replay_workspace_to_events
 from raygent_tui.product.shell import run_renewed_product_shell
 
 
@@ -26,11 +26,19 @@ def run_control(
     base_dir: str = ".raygent/transcripts",
     *,
     state_path: str | None = None,
+    session_id: str | None = None,
 ) -> int:
     discovery = discover_transcript_sessions(base_dir)
     return run_renewed_product_shell(
-        events=session_discovery_to_events(discovery),
-        mode_label="control replay discovery",
+        events=replay_workspace_to_events(
+            discovery,
+            selected_session_id=session_id,
+        ),
+        mode_label=(
+            "control replay session"
+            if session_id is not None
+            else "control replay discovery"
+        ),
     )
 
 

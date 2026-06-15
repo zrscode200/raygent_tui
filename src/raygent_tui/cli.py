@@ -127,6 +127,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--state-path",
         help="legacy local JSON path for control-console UI state; ignored",
     )
+    control.add_argument(
+        "--session-id",
+        help="open a discovered replay session in the renewed control shell",
+    )
 
     live_sdk = subparsers.add_parser(
         "live-sdk",
@@ -282,7 +286,11 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         from .tui import run_control
 
-        return run_control(args.base_dir, state_path=args.state_path)
+        return run_control(
+            args.base_dir,
+            state_path=args.state_path,
+            session_id=args.session_id,
+        )
 
     if command == "live-sdk":
         return _renewed_product_unavailable("live-sdk")

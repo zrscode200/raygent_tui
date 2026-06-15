@@ -49,10 +49,11 @@ work remain available as adapter/read-model foundation:
   prompt/abort product commands into product events. Its tests use fakes only
   and keep provider clients, credentials, network calls, tool execution, and
   permission policy outside the TUI.
-- `replay_session_to_events(...)`, `session_discovery_to_events(...)`, and
-  `export_summary_to_events(...)` map replay sessions, discovered transcript
-  sessions, safe export payloads, and artifact summaries into the renewed
-  product event stream without reading raw artifact files or artifact URIs.
+- `replay_session_to_events(...)`, `session_discovery_to_events(...)`,
+  `replay_workspace_to_events(...)`, and `export_summary_to_events(...)` map
+  replay sessions, discovered transcript sessions, selected replay workspaces,
+  safe export payloads, and artifact summaries into the renewed product event
+  stream without reading raw artifact files or artifact URIs.
 
 This foundation does not attach to a daemon, mutate Raygent state, execute real
 tools, or bypass permission policy. Rich remains the enhanced CLI renderer.
@@ -86,8 +87,9 @@ transcripts, or add daemon/socket transport.
 
 `raygent-tui tui` now opens the first renewed product shell when a terminal is
 available. `raygent-tui control` routes to the same reusable product app frame
-and feeds read-only replay-discovery product events from `--base-dir`. The
-shell can render:
+and feeds read-only replay-discovery product events from `--base-dir`; with
+`--session-id`, it also opens the selected replay transcript in the same
+workspace. The shell can render:
 
 - a session/workspace rail for discovered replay sessions;
 - a chat-forward transcript center for user and assistant rows;
@@ -100,12 +102,13 @@ shell can render:
 
 This shell is a product-surface scaffold, not live runtime control. It can be
 constructed from explicit product events or a prebuilt shell state, and the
-control path now uses `session_discovery_to_events(...)` over
+control path now uses `replay_workspace_to_events(...)` over
 `discover_transcript_sessions(base_dir)`. It does not call Raygent, create
 provider clients, read credentials, execute tools, mutate permission policy,
 persist transcripts, or add daemon/socket transport. `control --base-dir`
-reads Raygent transcript JSONL through the existing replay discovery adapter
-only; it does not read raw artifact content or dereference artifact URIs.
+reads Raygent transcript JSONL through the existing replay discovery and replay
+adapters only; it does not read raw artifact content or dereference artifact
+URIs.
 
 RTUIR-002C adds `ProductShellCommandRunner`, a small product-layer seam for
 testing prompt-submit and abort flow against a gateway object that exposes
@@ -120,6 +123,12 @@ artifacts, status/error notices, and diagnostics. Detail lines are built from
 product summaries and safe scalar metadata only. Gateway logs stay out of the
 transcript, raw artifact bodies and URI/file contents are not read, and hidden
 model reasoning is not represented.
+
+RTUIR-003A connects replay discovery to selected replay opening. The selected
+session keeps discovery rows visible, opens the matching transcript through the
+read-only replay adapter, and maps the resulting `OperatorSession` through
+`replay_session_to_events(...)`. Missing, malformed, or unreadable selections
+become status/diagnostic events instead of crashes or transcript rows.
 
 ## Product Live Gateway
 
@@ -148,6 +157,9 @@ to the renewed product contract. It can:
   tool, permission/approval, artifact, status, and diagnostic product events;
 - convert `DiscoveredSession` and `SessionDiscovery` scan results into product
   session/status/log events without reading transcript files during mapping;
+- convert a replay workspace into discovery events plus an optional selected
+  replay session, preserving the session rail while replacing the active
+  transcript with the opened session;
 - convert safe `raygent-tui export` session or artifact JSON summaries into
   product `ArtifactAvailableEvent` rows;
 - keep gateway logs, unsupported transcript facts, warnings, and protocol noise
@@ -159,6 +171,8 @@ The mapper excludes raw artifact bodies, prompts, inputs, outputs, payloads,
 credentials, secrets, tokens, API keys, and other non-scalar metadata from
 product metadata. It does not create an artifact store, read artifact content,
 read artifact URIs, persist transcripts, call Raygent, or execute tools.
+Missing or unreadable selected replay sessions are represented as status and
+diagnostic product events.
 
 ## First Adapter Mode: Replay
 
@@ -441,9 +455,10 @@ live gateway seam, and replay/artifact gateway seam. RTUIR-002A added the
 reusable app frame and command routing. RTUIR-002B feeds replay-discovery
 events from `--base-dir` into a session/workspace rail. RTUIR-002C adds an
 internal command-runner seam for fake-gateway prompt submit and abort event
-flow. RTUIR-002D adds safe selected-object inspector details. Later RTUIR-002
-waves will reconnect selected replay session opening and public live composer
-submit/abort through those contracts.
+flow. RTUIR-002D adds safe selected-object inspector details. RTUIR-003A opens
+selected replay sessions through `control --session-id <id>` while preserving
+diagnostic isolation and safe replay metadata. Public live composer
+submit/abort remains staged for a later reconnect wave.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:

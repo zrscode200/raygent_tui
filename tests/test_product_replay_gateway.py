@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from raygent_tui.product import (
     build_shell_state,
     event_to_dict,
     export_summary_to_events,
+    replay_workspace_to_events,
     replay_session_to_events,
     session_discovery_to_events,
     transcript_events,
@@ -221,6 +223,150 @@ class ProductReplayGatewayTests(unittest.TestCase):
             "/repo/.raygent/transcripts/session.jsonl",
             tuple(str(payload.get("detail", "")) for payload in payloads),
         )
+
+    def test_replay_workspace_opens_selected_session(self) -> None:
+        with tempfile_directory() as tmpdir:
+            transcript_path = tmpdir / "session.jsonl"
+            transcript_path.write_text(
+                "\n".join(
+                    json.dumps(entry, sort_keys=True)
+                    for entry in (
+                        {
+                            "type": "session_metadata",
+                            "entry_id": "meta",
+                            "session_id": "sess-open",
+                            "created_at": 1.0,
+                            "label": "Replay open",
+                            "cwd": "/repo",
+                            "mode": "default",
+                        },
+                        {
+                            "type": "message",
+                            "entry_id": "user",
+                            "session_id": "sess-open",
+                            "created_at": 2.0,
+                            "message": {
+                                "role": "user",
+                                "content": "inspect this replay",
+                            },
+                        },
+                        {
+                            "type": "stream_event",
+                            "entry_id": "artifact",
+                            "session_id": "sess-open",
+                            "created_at": 3.0,
+                            "event": {
+                                "type": "artifact_created",
+                                "artifact_id": "artifact-1",
+                                "kind": "diff",
+                                "description": "planned diff",
+                                "content": "raw diff body",
+                                "metadata": {
+                                    "line_count": 4,
+                                    "api_key": "secret-token",
+                                },
+                            },
+                        },
+                    )
+                ),
+                encoding="utf-8",
+            )
+            discovery = SessionDiscovery(
+                base_dir=tmpdir,
+                sessions=(
+                    DiscoveredSession(
+                        summary=SessionSummary(
+                            id="sess-open",
+                            source="replay",
+                            label="Replay open",
+                            cwd="/repo",
+                            mode="default",
+                        ),
+                        transcript_path=transcript_path,
+                    ),
+                ),
+            )
+
+            events = replay_workspace_to_events(
+                discovery,
+                selected_session_id="sess-open",
+            )
+
+        state = build_shell_state(events)
+        rendered = json.dumps(tuple(event_to_dict(event) for event in events))
+        self.assertEqual(state.session_id, "sess-open")
+        self.assertEqual(state.title, "Replay open")
+        self.assertEqual(tuple(row.session_id for row in state.sessions), ("sess-open",))
+        self.assertEqual(tuple(row.text for row in state.transcript), ("inspect this replay",))
+        self.assertIn("artifact: diff", tuple(row.label for row in state.activity))
+        self.assertNotIn("raw diff body", rendered)
+        self.assertNotIn("secret-token", rendered)
+
+    def test_replay_workspace_missing_selection_is_safe_status(self) -> None:
+        events = replay_workspace_to_events(
+            SessionDiscovery(base_dir=Path("/missing")),
+            selected_session_id="missing-session",
+        )
+
+        state = build_shell_state(events)
+
+        self.assertEqual(state.session_id, "session-index")
+        self.assertEqual(state.transcript, ())
+        self.assertEqual(state.status, "Replay session not found")
+        self.assertIn("replay.workspace", tuple(row.source for row in state.diagnostics))
+
+    def test_replay_workspace_preserves_parser_warnings_as_diagnostics(self) -> None:
+        with tempfile_directory() as tmpdir:
+            transcript_path = tmpdir / "session.jsonl"
+            transcript_path.write_text(
+                "\n".join(
+                    (
+                        "{not json",
+                        json.dumps(
+                            {
+                                "type": "message",
+                                "entry_id": "user",
+                                "session_id": "sess-warn",
+                                "message": {
+                                    "role": "user",
+                                    "content": "still opens",
+                                },
+                            },
+                            sort_keys=True,
+                        ),
+                    )
+                ),
+                encoding="utf-8",
+            )
+            discovery = SessionDiscovery(
+                base_dir=tmpdir,
+                sessions=(
+                    DiscoveredSession(
+                        summary=SessionSummary(id="sess-warn", source="replay"),
+                        transcript_path=transcript_path,
+                    ),
+                ),
+            )
+
+            state = build_shell_state(
+                replay_workspace_to_events(
+                    discovery,
+                    selected_session_id="sess-warn",
+                )
+            )
+
+        self.assertEqual(tuple(row.text for row in state.transcript), ("still opens",))
+        self.assertGreaterEqual(state.diagnostic_count, 1)
+        self.assertIn("malformed JSON", "\n".join(state.inspector_lines))
+
+
+class tempfile_directory:
+    def __enter__(self) -> Path:
+        self._tmp = tempfile.TemporaryDirectory()
+        return Path(self._tmp.__enter__())
+
+    def __exit__(self, *args: object) -> object:
+        return self._tmp.__exit__(*args)
 
 
 if __name__ == "__main__":

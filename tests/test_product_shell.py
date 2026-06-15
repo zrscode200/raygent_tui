@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -242,6 +244,42 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.session_id, "session-index")
         self.assertEqual(state.title, "Session Discovery")
         self.assertEqual(state.sessions, ())
+
+    def test_run_control_can_open_selected_replay_session(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            transcript_path = Path(tmpdir) / "session.jsonl"
+            transcript_path.write_text(
+                "\n".join(
+                    json.dumps(entry, sort_keys=True)
+                    for entry in (
+                        {
+                            "type": "session_metadata",
+                            "entry_id": "meta",
+                            "session_id": "sess-open",
+                            "label": "Replay open",
+                        },
+                        {
+                            "type": "message",
+                            "entry_id": "user",
+                            "session_id": "sess-open",
+                            "message": {
+                                "role": "user",
+                                "content": "open selected replay",
+                            },
+                        },
+                    )
+                ),
+                encoding="utf-8",
+            )
+            with patch("raygent_tui.tui.run_renewed_product_shell", return_value=0) as run_shell:
+                code = run_control(tmpdir, session_id="sess-open")
+
+        self.assertEqual(code, 0)
+        kwargs = run_shell.call_args.kwargs
+        self.assertEqual(kwargs["mode_label"], "control replay session")
+        state = build_shell_state(kwargs["events"])
+        self.assertEqual(state.session_id, "sess-open")
+        self.assertEqual(tuple(row.text for row in state.transcript), ("open selected replay",))
 
 
 class FakeCommandGateway:

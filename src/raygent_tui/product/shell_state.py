@@ -162,7 +162,8 @@ def build_shell_state(
                 repo = event.repo or repo
                 provider_model = _provider_model(event.provider_profile, event.model)
                 status = "session discovery"
-            elif not discovery_mode:
+            elif not discovery_mode or "session.open" not in event.capabilities:
+                discovery_mode = False
                 session_id = event.session_id
                 repo = event.repo or repo
                 provider_model = _provider_model(event.provider_profile, event.model)

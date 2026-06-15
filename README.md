@@ -48,13 +48,15 @@ formatting with colors, tables, and panels. Piped or redirected output falls
 back to plain text automatically.
 
 The first renewed interactive shell is available through the fake product
-gateway and read-only replay discovery. `tui` opens the deterministic fake
-event stream; `control` opens the same renewed product app frame and feeds
-session-discovery events from a Raygent transcript directory:
+gateway and read-only replay workspace. `tui` opens the deterministic fake
+event stream; `control` opens the same renewed product app frame, feeds
+session-discovery events from a Raygent transcript directory, and can open a
+selected replay session by id:
 
 ```sh
 .venv/bin/python -m raygent_tui tui path/to/.raygent/transcripts
 .venv/bin/python -m raygent_tui control --base-dir path/to/.raygent/transcripts
+.venv/bin/python -m raygent_tui control --base-dir path/to/.raygent/transcripts --session-id session-123
 ```
 
 This shell renders the RTUIR-001B product contract as a session/workspace rail,
@@ -67,8 +69,10 @@ does not attach to Raygent or create provider/session clients yet. RTUIR-002D
 adds safe selected-object details for sessions, messages, tools, permissions,
 artifacts, status notices, errors, and diagnostics in the inspector. These
 details use product summaries only; they do not read raw artifact bodies or
-show hidden model reasoning. The `tui` transcript path is still accepted for
-command compatibility and ignored by the fake-gateway shell.
+show hidden model reasoning. RTUIR-003A opens selected replay sessions through
+the replay adapter and product mapper while keeping missing or unreadable
+sessions as safe status/diagnostic events. The `tui` transcript path is still
+accepted for command compatibility and ignored by the fake-gateway shell.
 
 The RTUIR-001D live-gateway adapter is available for the next reconnect wave:
 it translates preserved live controller snapshots and product commands into
@@ -199,10 +203,11 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
 5. Define the renewed product/gateway contract from Raygent runtime facts and
    Hermes-style product references. Done for RTUIR-001B.
 6. Rebuild richer TUI navigation for objectives, tasks, decisions, artifacts,
-   and long-running workers on the renewed contract. In progress for
-   RTUIR-002; `control` now opens the renewed app frame, shows replay
-   discovery sessions in a workspace rail, and has safe selected-object detail
-   models for the inspector.
+   and long-running workers on the renewed contract. RTUIR-002 completed the
+   reusable app frame, replay-discovery rail, command-runner seam, and safe
+   inspector detail models. RTUIR-003 is making the replay workspace navigable;
+   `control --session-id` now opens a selected replay session inside the
+   renewed shell.
 7. Add exports and replay tools for long-term work review. Safe session and
    artifact JSON summary export is available for replay transcripts, and
    RTUIR-001E maps those summaries into renewed product events; richer search

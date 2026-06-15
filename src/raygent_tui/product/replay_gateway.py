@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from raygent_tui.adapters.discovery import DiscoveredSession, SessionDiscovery
+from raygent_tui.adapters.replay import ReplayAdapter
 from raygent_tui.domain import (
     DecisionSummary,
     OperatorSession,
@@ -14,6 +15,7 @@ from raygent_tui.product.events import (
     ApprovalResultEvent,
     AssistantResultEvent,
     ArtifactAvailableEvent,
+    EventSeverity,
     GatewayLogEvent,
     GatewayReadyEvent,
     Metadata,
@@ -202,6 +204,68 @@ def session_discovery_to_events(
         )
         next_seq += 1
     return tuple(events)
+
+
+def replay_workspace_to_events(
+    discovery: SessionDiscovery,
+    *,
+    selected_session_id: str | None = None,
+    seq_start: int = 1,
+) -> tuple[ProductEvent, ...]:
+    """Map discovery plus an optional selected replay session into product events."""
+
+    events = list(session_discovery_to_events(discovery, seq_start=seq_start))
+    if selected_session_id is None:
+        return tuple(events)
+
+    selected = _discovered_session_by_id(discovery, selected_session_id)
+    next_seq = _next_seq(events)
+    if selected is None:
+        return (
+            *events,
+            *_workspace_problem_events(
+                seq_start=next_seq,
+                title="Replay session not found",
+                detail=f"unknown session id: {selected_session_id}",
+                severity="error",
+            ),
+        )
+
+    try:
+        adapter = ReplayAdapter.from_path(selected.transcript_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        return (
+            *events,
+            *_workspace_problem_events(
+                seq_start=next_seq,
+                title="Replay session could not be opened",
+                detail=f"{selected.transcript_path}: {exc}",
+                severity="error",
+            ),
+        )
+
+    available = tuple(summary.id for summary in adapter.list_sessions())
+    if selected_session_id not in available:
+        return (
+            *events,
+            *_workspace_problem_events(
+                seq_start=next_seq,
+                title="Replay session not found",
+                detail=f"{selected_session_id} missing from {selected.transcript_path}",
+                severity="error",
+            ),
+        )
+
+    session = adapter.get_session(selected_session_id)
+    opened = StatusNoticeEvent(
+        event_id=f"workspace-{next_seq:03d}",
+        seq=next_seq,
+        title="Replay session opened",
+        detail=str(selected.transcript_path),
+        severity="info",
+    )
+    replay_events = replay_session_to_events(session, seq_start=next_seq + 1)
+    return (*events, opened, *replay_events)
 
 
 def export_summary_to_events(
@@ -473,6 +537,51 @@ def _decision_to_product_event(
         decision="deny" if decision.state == "denied" else "allow",
         session_id=session_id,
         reason=decision.reason or decision.detail,
+    )
+
+
+def _discovered_session_by_id(
+    discovery: SessionDiscovery,
+    session_id: str,
+) -> DiscoveredSession | None:
+    return next(
+        (
+            discovered
+            for discovered in discovery.sessions
+            if discovered.summary.id == session_id
+        ),
+        None,
+    )
+
+
+def _next_seq(events: Sequence[ProductEvent]) -> int:
+    if not events:
+        return 1
+    return max(event.seq for event in events) + 1
+
+
+def _workspace_problem_events(
+    *,
+    seq_start: int,
+    title: str,
+    detail: str,
+    severity: EventSeverity,
+) -> tuple[ProductEvent, ProductEvent]:
+    return (
+        StatusNoticeEvent(
+            event_id=f"workspace-{seq_start:03d}",
+            seq=seq_start,
+            title=title,
+            detail=detail,
+            severity=severity,
+        ),
+        GatewayLogEvent(
+            event_id=f"workspace-{seq_start + 1:03d}",
+            seq=seq_start + 1,
+            message=detail,
+            source="replay.workspace",
+            severity=severity,
+        ),
     )
 
 
