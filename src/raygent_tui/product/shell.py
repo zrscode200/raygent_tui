@@ -306,6 +306,7 @@ class RenewedProductApp(App[None]):
                         for row in self.state.sessions:
                             yield SelectableRow(
                                 f"{row.title}\n"
+                                f"{row.kind} | {row.status or 'ready'}\n"
                                 f"{row.repo}\n"
                                 f"{row.provider_model} | {row.session_id}\n",
                                 object_id=row.session_id,

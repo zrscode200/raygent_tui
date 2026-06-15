@@ -297,6 +297,8 @@ class ProductReplayGatewayTests(unittest.TestCase):
         self.assertEqual(state.session_id, "sess-open")
         self.assertEqual(state.title, "Replay open")
         self.assertEqual(tuple(row.session_id for row in state.sessions), ("sess-open",))
+        self.assertEqual(state.sessions[0].kind, "replay")
+        self.assertEqual(state.sessions[0].status, "replay")
         self.assertEqual(tuple(row.text for row in state.transcript), ("inspect this replay",))
         self.assertIn("artifact: diff", tuple(row.label for row in state.activity))
         self.assertNotIn("raw diff body", rendered)

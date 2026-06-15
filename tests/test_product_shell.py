@@ -199,7 +199,60 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.sessions[0].title, "Replay session")
         self.assertEqual(state.sessions[0].repo, "/repo")
         self.assertEqual(state.sessions[0].provider_model, "debug")
+        self.assertEqual(state.sessions[0].kind, "discovery")
+        self.assertEqual(state.sessions[0].status, "discovered")
         self.assertEqual(state.transcript, ())
+
+    def test_shell_state_maps_live_session_to_workspace_row(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    GatewayReadyEvent(
+                        event_id="gateway-live",
+                        seq=1,
+                        session_id="sdk-live",
+                        repo="/repo",
+                        provider_profile="deepseek",
+                        model="deepseek-v4-flash",
+                        capabilities=("prompt.submit", "turn.abort", "permission.decide"),
+                    ),
+                    SessionInfoEvent(
+                        event_id="session-live",
+                        seq=2,
+                        session_id="sdk-live",
+                        title="Raygent SDK Live",
+                        repo="/repo",
+                        cwd="/repo",
+                        provider_profile="deepseek",
+                        model="deepseek-v4-flash",
+                    ),
+                    StatusNoticeEvent(
+                        event_id="status-running",
+                        seq=3,
+                        title="running",
+                        detail="running",
+                    ),
+                )
+            ),
+            "sdk-live",
+        )
+
+        self.assertEqual(state.session_id, "sdk-live")
+        self.assertEqual(tuple(row.session_id for row in state.sessions), ("sdk-live",))
+        row = state.sessions[0]
+        self.assertEqual(row.kind, "live")
+        self.assertEqual(row.status, "running")
+        self.assertEqual(row.repo, "/repo")
+        self.assertEqual(row.cwd, "/repo")
+        self.assertEqual(row.provider_model, "deepseek:deepseek-v4-flash")
+        self.assertIn("prompt.submit", row.capabilities)
+        self.assertEqual(state.transcript, ())
+        self.assertEqual(state.inspector_title, "Session: Raygent SDK Live")
+        rendered = "\n".join(state.inspector_lines)
+        self.assertIn("workspace: live", rendered)
+        self.assertIn("status: live", rendered)
+        self.assertIn("provider: deepseek:deepseek-v4-flash", rendered)
+        self.assertNotIn("secret", rendered.lower())
 
     def test_select_shell_object_shows_safe_artifact_details(self) -> None:
         state = select_shell_object(
@@ -588,6 +641,9 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.title, "Raygent SDK: demo-model")
         self.assertEqual(state.repo, "/repo")
         self.assertEqual(state.provider_model, "custom:demo-model")
+        self.assertEqual(tuple(row.session_id for row in state.sessions), ("sdk-live",))
+        self.assertEqual(state.sessions[0].kind, "live")
+        self.assertEqual(state.sessions[0].status, "ready")
         self.assertEqual(state.transcript, ())
 
 

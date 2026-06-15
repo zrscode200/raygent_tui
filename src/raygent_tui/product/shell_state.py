@@ -29,6 +29,7 @@ from raygent_tui.product.events import (
 TranscriptRole = Literal["user", "assistant"]
 ActivityTone = Literal["info", "waiting", "success", "error"]
 SearchMatchKind = Literal["session", "transcript", "activity", "diagnostic", "detail"]
+SessionKind = Literal["live", "replay", "discovery"]
 UNSAFE_DETAIL_KEYS = frozenset(
     {
         "api_key",
@@ -82,6 +83,10 @@ class SessionRow:
     repo: str
     provider_model: str
     event_id: str
+    kind: SessionKind = "replay"
+    status: str = ""
+    cwd: str = ""
+    capabilities: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -172,6 +177,7 @@ def build_shell_state(
     provider_model = "demo"
     status = "ready"
     discovery_mode = False
+    gateway_capabilities: dict[str, tuple[str, ...]] = {}
     sessions: list[SessionRow] = []
     session_indexes: dict[str, int] = {}
     object_details: list[ObjectDetail] = []
@@ -182,6 +188,7 @@ def build_shell_state(
 
     for event in events:
         if isinstance(event, GatewayReadyEvent):
+            gateway_capabilities[event.session_id] = event.capabilities
             if event.session_id == "session-index":
                 discovery_mode = True
                 session_id = event.session_id
@@ -205,6 +212,7 @@ def build_shell_state(
                     lines=_clean_lines(
                         f"repo: {event.repo or '(no repo)'}",
                         f"provider: {_provider_model(event.provider_profile, event.model)}",
+                        f"workspace: {_session_kind(event.capabilities, discovery_mode=False)}",
                         f"capabilities: {', '.join(event.capabilities) or 'none'}",
                     ),
                     event_id=event.event_id,
@@ -213,6 +221,11 @@ def build_shell_state(
         elif isinstance(event, SessionInfoEvent):
             row_repo = event.repo or event.cwd or "(no repo)"
             row_provider_model = _provider_model(event.provider_profile, event.model)
+            capabilities = gateway_capabilities.get(event.session_id, ())
+            if not capabilities and not discovery_mode:
+                capabilities = gateway_capabilities.get(session_id, ())
+            row_kind = _session_kind(capabilities, discovery_mode=discovery_mode)
+            row_status = _session_status(row_kind=row_kind, state_status=status)
             _upsert_session_row(
                 sessions,
                 session_indexes,
@@ -222,6 +235,10 @@ def build_shell_state(
                     repo=row_repo,
                     provider_model=row_provider_model,
                     event_id=event.event_id,
+                    kind=row_kind,
+                    status=row_status,
+                    cwd=event.cwd or row_repo,
+                    capabilities=capabilities,
                 ),
             )
             _upsert_object_detail(
@@ -233,8 +250,12 @@ def build_shell_state(
                     title=f"Session: {event.title}",
                     lines=_clean_lines(
                         f"id: {event.session_id}",
+                        f"workspace: {row_kind}",
+                        f"status: {row_status}",
                         f"repo: {row_repo}",
+                        f"cwd: {event.cwd or row_repo}",
                         f"provider: {row_provider_model}",
+                        f"capabilities: {', '.join(capabilities) or 'none'}",
                     ),
                     event_id=event.event_id,
                 ),
@@ -582,6 +603,12 @@ def build_shell_state(
             )
         elif isinstance(event, StatusNoticeEvent):
             status = _status_from_notice(event)
+            _update_session_status(
+                sessions,
+                session_indexes,
+                session_id=session_id,
+                status=status,
+            )
             activity.append(
                 ActivityRow(
                     object_id=event.event_id,
@@ -823,6 +850,20 @@ def _upsert_session_row(
     sessions[existing] = row
 
 
+def _update_session_status(
+    sessions: list[SessionRow],
+    indexes: dict[str, int],
+    *,
+    session_id: str,
+    status: str,
+) -> None:
+    existing = indexes.get(session_id)
+    if existing is None:
+        return
+    row = sessions[existing]
+    sessions[existing] = replace(row, status=status)
+
+
 def _upsert_object_detail(
     details: list[ObjectDetail],
     indexes: dict[str, int],
@@ -944,6 +985,34 @@ def _provider_model(provider_profile: str | None, model: str | None) -> str:
     return f"{provider}:{model}" if model else provider
 
 
+def _session_kind(
+    capabilities: tuple[str, ...],
+    *,
+    discovery_mode: bool,
+) -> SessionKind:
+    if "prompt.submit" in capabilities or "turn.abort" in capabilities:
+        return "live"
+    if discovery_mode and "session.open" in capabilities:
+        return "discovery"
+    if "session.open" in capabilities:
+        return "discovery"
+    return "replay"
+
+
+def _session_status(
+    *,
+    row_kind: SessionKind,
+    state_status: str,
+) -> str:
+    if row_kind == "live":
+        if state_status and state_status not in {"gateway ready", "session discovery"}:
+            return state_status
+        return "live"
+    if row_kind == "discovery":
+        return "discovered"
+    return "replay"
+
+
 def _tool_tone(status: str) -> ActivityTone:
     if status == "failed":
         return "error"
@@ -966,6 +1035,7 @@ __all__ = [
     "ObjectDetail",
     "ProductShellState",
     "SearchMatch",
+    "SessionKind",
     "SessionRow",
     "ShellSearchResult",
     "TranscriptRow",
