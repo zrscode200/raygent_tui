@@ -101,6 +101,44 @@ class RuntimeHandleSnapshot:
         )
 
 
+@dataclass(frozen=True)
+class RuntimeIdentitySnapshotSummary:
+    """Safe scalar summary of Raygent runtime identity descriptors.
+
+    Raygent owns descriptor construction and runtime provenance. The TUI keeps
+    only bounded summary facts here so product views can advertise descriptor
+    support without treating references as capabilities or reading raw stores.
+    """
+
+    available: bool = False
+    session_id: str | None = None
+    descriptor_count: int = 0
+    descriptor_kinds: tuple[str, ...] = ()
+    schema_version: int | None = None
+    truncated: bool = False
+    warning_count: int = 0
+    warning_keys: tuple[str, ...] = ()
+    reference_ids: tuple[str, ...] = ()
+
+    def capability_labels(self) -> tuple[str, ...]:
+        if not self.available:
+            return ()
+        return ("runtime.identity", "runtime.identity.snapshot")
+
+    def metadata(self) -> RuntimeMetadata:
+        return _safe_runtime_metadata(
+            ("runtime_identity", self.available),
+            ("runtime_identity_session_id", self.session_id),
+            ("runtime_identity_schema_version", self.schema_version),
+            ("runtime_identity_descriptor_count", self.descriptor_count),
+            ("runtime_identity_descriptor_kinds", _csv(self.descriptor_kinds)),
+            ("runtime_identity_truncated", self.truncated),
+            ("runtime_identity_warning_count", self.warning_count),
+            ("runtime_identity_warnings", _csv(self.warning_keys)),
+            ("runtime_identity_reference_ids", _csv(self.reference_ids)),
+        )
+
+
 class RaygentSDKSession(Protocol):
     """Dependency-light shape for `raygent_harness.sdk.RaygentSession`."""
 
@@ -306,6 +344,10 @@ class SDKAttachedSession:
         )
 
     @property
+    def runtime_identity_snapshot(self) -> RuntimeIdentitySnapshotSummary:
+        return describe_runtime_identity_snapshot(self.session)
+
+    @property
     def factory_mode(self) -> str | None:
         return _display_str(
             self._runtime_metadata.get("factory_mode")
@@ -496,6 +538,147 @@ def _load_sdk_module() -> object:
         raise
 
 
+def describe_runtime_identity_snapshot(
+    session_or_handles: object,
+) -> RuntimeIdentitySnapshotSummary:
+    """Return a safe optional summary from Raygent runtime identity snapshots."""
+
+    runtime_identity = _load_runtime_identity_module()
+    if runtime_identity is None:
+        return RuntimeIdentitySnapshotSummary()
+    describe = getattr(runtime_identity, "describe_runtime_session", None)
+    if not callable(describe):
+        return RuntimeIdentitySnapshotSummary()
+    try:
+        options = _runtime_identity_snapshot_options(runtime_identity)
+        snapshot = describe(session_or_handles, options=options)
+    except Exception:
+        return RuntimeIdentitySnapshotSummary()
+    return _summarize_runtime_identity_snapshot(
+        snapshot,
+        schema_version=_optional_int(
+            getattr(runtime_identity, "RUNTIME_IDENTITY_SCHEMA_VERSION", None)
+        ),
+    )
+
+
+def _load_runtime_identity_module() -> object | None:
+    try:
+        return import_module("raygent_harness.services.runtime_identity")
+    except ModuleNotFoundError as exc:
+        message = str(exc)
+        if exc.name == "raygent_harness" or (
+            exc.name is not None and exc.name.startswith("raygent_harness.")
+        ) or "raygent_harness" in message:
+            return None
+        raise
+
+
+def _runtime_identity_snapshot_options(runtime_identity: object) -> object | None:
+    options_factory = getattr(runtime_identity, "RuntimeIdentitySnapshotOptions", None)
+    if not callable(options_factory):
+        return None
+    return options_factory(
+        include_transcript_scope=True,
+        include_tasks=True,
+        include_goal_runtime=True,
+        include_active_goal=False,
+        max_tasks=25,
+        max_supplied_items=0,
+        max_descriptors=64,
+    )
+
+
+def _summarize_runtime_identity_snapshot(
+    snapshot: object,
+    *,
+    schema_version: int | None,
+) -> RuntimeIdentitySnapshotSummary:
+    descriptors = tuple(getattr(snapshot, "descriptors", ()) or ())
+    ref_values = tuple(_descriptor_ref(descriptor) for descriptor in descriptors)
+    refs = tuple(ref for ref in ref_values if ref is not None)
+    descriptor_kinds = tuple(
+        sorted(
+            {
+                kind
+                for ref in refs
+                if (kind := _display_str(getattr(ref, "kind", None))) is not None
+            }
+        )
+    )
+    reference_ids = _selected_safe_reference_ids(refs)
+    warning_values = tuple(getattr(snapshot, "warnings", ()) or ())
+    warning_keys = tuple(
+        key for value in warning_values if (key := _safe_warning_key(value)) is not None
+    )
+    return RuntimeIdentitySnapshotSummary(
+        available=True,
+        session_id=_display_str(getattr(snapshot, "session_id", None)),
+        descriptor_count=len(descriptors),
+        descriptor_kinds=descriptor_kinds,
+        schema_version=schema_version or _schema_version_from_refs(refs),
+        truncated=bool(getattr(snapshot, "truncated", False)),
+        warning_count=len(warning_values),
+        warning_keys=warning_keys[:8],
+        reference_ids=reference_ids[:8],
+    )
+
+
+def _descriptor_ref(descriptor: object) -> object | None:
+    ref = getattr(descriptor, "ref", None)
+    return ref if ref is not None else None
+
+
+def _schema_version_from_refs(refs: Sequence[object]) -> int | None:
+    for ref in refs:
+        value = _optional_int(getattr(ref, "schema_version", None))
+        if value is not None:
+            return value
+    return None
+
+
+def _selected_safe_reference_ids(refs: Sequence[object]) -> tuple[str, ...]:
+    values: list[str] = []
+    seen: set[str] = set()
+    for ref in refs:
+        kind = _display_str(getattr(ref, "kind", None))
+        object_id = _safe_reference_id(getattr(ref, "object_id", None))
+        if kind is None or object_id is None:
+            continue
+        label = f"{kind}:{object_id}"
+        if label in seen:
+            continue
+        seen.add(label)
+        values.append(label)
+    return tuple(values)
+
+
+def _safe_reference_id(value: object) -> str | None:
+    text = _display_str(value)
+    if text is None:
+        return None
+    lowered = text.casefold()
+    if len(text) > 80 or "://" in text or "/" in text or "\\" in text:
+        return None
+    if any(
+        marker in lowered
+        for marker in ("token", "secret", "api_key", "api-key", "apikey", "password")
+    ):
+        return None
+    if any(char.isspace() for char in text):
+        return None
+    return text
+
+
+def _safe_warning_key(value: object) -> str | None:
+    text = _display_str(value)
+    if text is None or len(text) > 80:
+        return None
+    if not all(char.isalnum() or char in {"_", "-", "."} for char in text):
+        return None
+    return text
+
+
 def _create_raygent_from_module(sdk_module: object) -> RaygentCreateFactory:
     factory = getattr(sdk_module, "create_raygent", None)
     if not callable(factory):
@@ -643,6 +826,14 @@ def _str(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _optional_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    return None
+
+
 def _display_str(value: object) -> str | None:
     if value in (None, ""):
         return None
@@ -664,3 +855,7 @@ def _safe_runtime_metadata(*items: tuple[str, object]) -> RuntimeMetadata:
         for key, value in items
         if isinstance(value, str | int | float | bool) or value is None
     )
+
+
+def _csv(values: Sequence[str]) -> str | None:
+    return ",".join(values) if values else None

@@ -674,8 +674,11 @@ def live_snapshot_to_events(
 ) -> tuple[ProductEvent, ...]:
     caps = capabilities or LiveGatewayCapabilities()
     capability_labels = _merge_capabilities(
-        caps.as_tuple(),
-        _runtime_snapshot_capabilities(snapshot),
+        _merge_capabilities(
+            caps.as_tuple(),
+            _runtime_snapshot_capabilities(snapshot),
+        ),
+        _runtime_identity_snapshot_capabilities(snapshot),
     )
     session_id = str(_snapshot_value(snapshot, "session_id", "live-sdk"))
     label = str(_snapshot_value(snapshot, "label", "Raygent SDK Live"))
@@ -1162,6 +1165,7 @@ def _live_session_metadata(snapshot: object, *, status: str) -> Metadata:
         ("task_count", _snapshot_count(snapshot, "tasks")),
         ("decision_count", _snapshot_count(snapshot, "decisions")),
         *_runtime_snapshot_metadata(snapshot),
+        *_runtime_identity_snapshot_metadata(snapshot),
     )
 
 
@@ -1179,6 +1183,28 @@ def _runtime_snapshot_capabilities(snapshot: object) -> tuple[str, ...]:
 def _runtime_snapshot_metadata(snapshot: object) -> Metadata:
     runtime_snapshot = _snapshot_value(snapshot, "runtime_snapshot", None)
     metadata = getattr(runtime_snapshot, "metadata", None)
+    if not callable(metadata):
+        return ()
+    values = metadata()
+    if not isinstance(values, tuple):
+        return ()
+    return _safe_metadata(*values)
+
+
+def _runtime_identity_snapshot_capabilities(snapshot: object) -> tuple[str, ...]:
+    identity_snapshot = _snapshot_value(snapshot, "runtime_identity_snapshot", None)
+    labels = getattr(identity_snapshot, "capability_labels", None)
+    if not callable(labels):
+        return ()
+    values = labels()
+    if not isinstance(values, tuple):
+        return ()
+    return tuple(value for value in values if isinstance(value, str) and value)
+
+
+def _runtime_identity_snapshot_metadata(snapshot: object) -> Metadata:
+    identity_snapshot = _snapshot_value(snapshot, "runtime_identity_snapshot", None)
+    metadata = getattr(identity_snapshot, "metadata", None)
     if not callable(metadata):
         return ()
     values = metadata()

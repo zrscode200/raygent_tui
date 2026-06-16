@@ -11,9 +11,11 @@ from raygent_tui.adapters.permissions import OperatorPermissionDecisionFlow
 from raygent_tui.adapters.sdk import (
     RaygentSDKUnavailableError,
     RuntimeHandleSnapshot,
+    RuntimeIdentitySnapshotSummary,
     SDKAttachedSession,
     SDKSessionAdapter,
     create_raygent_sdk_session,
+    describe_runtime_identity_snapshot,
 )
 
 
@@ -128,6 +130,31 @@ class FakeAllowDecision:
     behavior: str = "allow"
     message: str = "operator allowed"
     updated_input: dict[str, object] | None = None
+
+
+@dataclass(frozen=True)
+class FakeRuntimeObjectReference:
+    kind: str
+    object_id: str
+    schema_version: int = 7
+
+
+@dataclass(frozen=True)
+class FakeRuntimeDescriptor:
+    ref: FakeRuntimeObjectReference
+
+
+@dataclass(frozen=True)
+class FakeRuntimeIdentitySnapshot:
+    session_id: str
+    descriptors: tuple[FakeRuntimeDescriptor, ...]
+    warnings: tuple[str, ...] = ()
+    truncated: bool = False
+
+
+class FakeRuntimeIdentityOptions:
+    def __init__(self, **kwargs: object) -> None:
+        self.kwargs = kwargs
 
 
 class SDKSessionAdapterTests(unittest.TestCase):
@@ -349,6 +376,111 @@ class SDKSessionAdapterTests(unittest.TestCase):
         self.assertEqual(metadata["runtime_handles"], False)
         self.assertEqual(metadata["runtime_provider_profile"], "custom")
         self.assertEqual(metadata["runtime_model"], "demo-model")
+
+    def test_runtime_identity_snapshot_uses_lazy_bounded_descriptor_summary(self) -> None:
+        captured: dict[str, object] = {}
+
+        def describe_runtime_session(
+            target: object,
+            *,
+            options: FakeRuntimeIdentityOptions | None = None,
+        ) -> FakeRuntimeIdentitySnapshot:
+            captured["target"] = target
+            captured["options"] = options
+            return FakeRuntimeIdentitySnapshot(
+                session_id="sdk-session",
+                descriptors=(
+                    FakeRuntimeDescriptor(
+                        FakeRuntimeObjectReference("session", "sdk-session")
+                    ),
+                    FakeRuntimeDescriptor(
+                        FakeRuntimeObjectReference("task", "task-1")
+                    ),
+                    FakeRuntimeDescriptor(
+                        FakeRuntimeObjectReference("artifact", "/tmp/raw/path")
+                    ),
+                ),
+                warnings=("tasks_truncated",),
+                truncated=True,
+            )
+
+        module = SimpleNamespace(
+            RUNTIME_IDENTITY_SCHEMA_VERSION=7,
+            RuntimeIdentitySnapshotOptions=FakeRuntimeIdentityOptions,
+            describe_runtime_session=describe_runtime_session,
+        )
+        session = FakeLifecycleSession([])
+        attached = SDKAttachedSession(session)
+
+        with patch(
+            "raygent_tui.adapters.sdk._load_runtime_identity_module",
+            return_value=module,
+        ):
+            summary = attached.runtime_identity_snapshot
+
+        self.assertIsInstance(summary, RuntimeIdentitySnapshotSummary)
+        self.assertIs(captured["target"], session)
+        options = captured["options"]
+        self.assertIsInstance(options, FakeRuntimeIdentityOptions)
+        assert isinstance(options, FakeRuntimeIdentityOptions)
+        self.assertEqual(options.kwargs["max_tasks"], 25)
+        self.assertEqual(options.kwargs["max_supplied_items"], 0)
+        self.assertEqual(options.kwargs["max_descriptors"], 64)
+        self.assertFalse(options.kwargs["include_active_goal"])
+
+        metadata = dict(summary.metadata())
+        self.assertTrue(summary.available)
+        self.assertEqual(summary.descriptor_count, 3)
+        self.assertEqual(summary.descriptor_kinds, ("artifact", "session", "task"))
+        self.assertEqual(summary.schema_version, 7)
+        self.assertTrue(summary.truncated)
+        self.assertEqual(summary.warning_count, 1)
+        self.assertIn("runtime.identity", summary.capability_labels())
+        self.assertEqual(
+            metadata["runtime_identity_reference_ids"],
+            "session:sdk-session,task:task-1",
+        )
+        rendered = repr(metadata)
+        self.assertNotIn("/tmp/raw/path", rendered)
+        self.assertNotIn("FakeRuntimeDescriptor", rendered)
+
+    def test_runtime_identity_snapshot_falls_back_when_feature_is_unavailable(
+        self,
+    ) -> None:
+        session = FakeLifecycleSession([])
+
+        with patch(
+            "raygent_tui.adapters.sdk._load_runtime_identity_module",
+            return_value=None,
+        ):
+            summary = describe_runtime_identity_snapshot(session)
+
+        self.assertFalse(summary.available)
+        self.assertEqual(summary.capability_labels(), ())
+        self.assertEqual(dict(summary.metadata())["runtime_identity"], False)
+
+    def test_runtime_identity_snapshot_suppresses_descriptor_failures(self) -> None:
+        def describe_runtime_session(
+            _target: object,
+            *,
+            options: object | None = None,
+        ) -> object:
+            _ = options
+            raise RuntimeError("/tmp/raw/runtime-identity-path")
+
+        module = SimpleNamespace(
+            RuntimeIdentitySnapshotOptions=FakeRuntimeIdentityOptions,
+            describe_runtime_session=describe_runtime_session,
+        )
+
+        with patch(
+            "raygent_tui.adapters.sdk._load_runtime_identity_module",
+            return_value=module,
+        ):
+            summary = describe_runtime_identity_snapshot(FakeLifecycleSession([]))
+
+        self.assertFalse(summary.available)
+        self.assertNotIn("/tmp/raw/runtime-identity-path", repr(summary.metadata()))
 
     def test_attached_session_delegates_kernel_event_callbacks(self) -> None:
         session = FakeLifecycleSession([])

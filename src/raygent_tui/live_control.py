@@ -9,6 +9,7 @@ from typing import Literal
 from raygent_tui.adapters.live import LiveEventAdapter
 from raygent_tui.adapters.sdk import (
     RuntimeHandleSnapshot,
+    RuntimeIdentitySnapshotSummary,
     SDKAttachedSession,
     SDKSessionAdapter,
 )
@@ -43,6 +44,7 @@ class LiveControlSnapshot:
     inspector: str
     footer: str
     runtime_snapshot: RuntimeHandleSnapshot | None = None
+    runtime_identity_snapshot: RuntimeIdentitySnapshotSummary | None = None
 
 
 class LiveSDKController:
@@ -214,6 +216,11 @@ class LiveSDKController:
             inspector=self.inspector(session),
             footer=self.footer(session),
             runtime_snapshot=getattr(self._attached, "runtime_snapshot", None),
+            runtime_identity_snapshot=getattr(
+                self._attached,
+                "runtime_identity_snapshot",
+                None,
+            ),
         )
 
     def status_for_state(self, state: LiveRunState, event_count: int) -> str:

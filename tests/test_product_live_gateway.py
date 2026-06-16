@@ -13,7 +13,10 @@ from raygent_tui.domain import (
     TaskOrWorkerSummary,
     TimelineEvent,
 )
-from raygent_tui.adapters.sdk import RuntimeHandleSnapshot
+from raygent_tui.adapters.sdk import (
+    RuntimeHandleSnapshot,
+    RuntimeIdentitySnapshotSummary,
+)
 from raygent_tui.product import (
     AbortTurnCommand,
     ApprovalDecisionCommand,
@@ -83,6 +86,7 @@ class FakeSnapshot:
     )
     inspector: str = "Provider: deepseek | Model: deepseek-v4-flash"
     runtime_snapshot: RuntimeHandleSnapshot | None = None
+    runtime_identity_snapshot: RuntimeIdentitySnapshotSummary | None = None
 
 
 class FakeLiveController:
@@ -448,6 +452,46 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("TaskOutputStore", rendered)
         self.assertNotIn("TranscriptStore", rendered)
         self.assertNotIn("KernelEventBus", rendered)
+
+    def test_live_snapshot_includes_runtime_identity_capabilities_and_metadata(
+        self,
+    ) -> None:
+        events = live_snapshot_to_events(
+            FakeSnapshot(
+                runtime_identity_snapshot=RuntimeIdentitySnapshotSummary(
+                    available=True,
+                    session_id="sdk-session",
+                    descriptor_count=3,
+                    descriptor_kinds=("session", "task"),
+                    schema_version=7,
+                    truncated=True,
+                    warning_count=1,
+                    warning_keys=("tasks_truncated",),
+                    reference_ids=("session:sdk-session", "task:task-1"),
+                )
+            ),
+            seq_start=30,
+        )
+        payloads = tuple(event_to_dict(event) for event in events)
+        ready = payloads[0]
+        session = payloads[1]
+
+        self.assertIn("runtime.identity", ready["capabilities"])
+        self.assertIn("runtime.identity.snapshot", ready["capabilities"])
+        self.assertEqual(session["metadata"]["runtime_identity"], True)
+        self.assertEqual(session["metadata"]["runtime_identity_descriptor_count"], 3)
+        self.assertEqual(
+            session["metadata"]["runtime_identity_descriptor_kinds"],
+            "session,task",
+        )
+        self.assertEqual(
+            session["metadata"]["runtime_identity_reference_ids"],
+            "session:sdk-session,task:task-1",
+        )
+        self.assertTrue(session["metadata"]["runtime_identity_truncated"])
+        rendered = repr(session["metadata"])
+        self.assertNotIn("/tmp", rendered)
+        self.assertNotIn("FakeRuntimeDescriptor", rendered)
 
     def test_kernel_event_maps_to_safe_activity_and_detail(self) -> None:
         event = kernel_event_to_product_event(

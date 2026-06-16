@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 import unittest
 
+from raygent_tui.adapters.sdk import RuntimeIdentitySnapshotSummary
 from raygent_tui.domain import OperatorSession, SessionSummary, TimelineEvent
 from raygent_tui.live_control import LiveSDKController
 
@@ -44,6 +45,13 @@ class FakeAttachedSession:
     tool_profile = "none"
     context_profile = "none"
     has_kernel_event_callback = False
+    runtime_identity_snapshot = RuntimeIdentitySnapshotSummary(
+        available=True,
+        session_id="sdk-live",
+        descriptor_count=1,
+        descriptor_kinds=("session",),
+        schema_version=1,
+    )
 
     def __init__(self) -> None:
         self.prompts: list[str] = []
@@ -71,7 +79,14 @@ class LiveSDKControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(controller.active_prompt, "hello")
         self.assertEqual(snapshot.state, "ready")
         self.assertEqual(snapshot.turn_count, 1)
-        self.assertEqual(tuple(row.detail for row in snapshot.session.timeline), ("hello", "response"))
+        self.assertEqual(
+            tuple(row.detail for row in snapshot.session.timeline),
+            ("hello", "response"),
+        )
+        self.assertIs(
+            snapshot.runtime_identity_snapshot,
+            attached.runtime_identity_snapshot,
+        )
 
     async def test_run_turn_can_use_pre_recorded_turn(self) -> None:
         attached = FakeAttachedSession()
