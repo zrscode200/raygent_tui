@@ -17,6 +17,7 @@ from raygent_tui.product import (
     ArtifactCatalogRow,
     ArtifactRow,
     ArtifactAvailableEvent,
+    AssistantDeltaEvent,
     CatalogGroupRow,
     GatewayLogEvent,
     GatewayReadyEvent,
@@ -100,6 +101,10 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.status, "complete")
         self.assertEqual(tuple(row.session_id for row in state.sessions), ("demo-session",))
         self.assertEqual(tuple(row.role for row in state.transcript), ("user", "assistant", "assistant"))
+        self.assertEqual(
+            tuple(row.status for row in state.transcript),
+            ("sent", "streaming", "complete"),
+        )
         self.assertIn("Review this project", state.transcript[0].text)
         self.assertTrue(state.transcript[1].streaming)
         self.assertFalse(state.transcript[2].streaming)
@@ -129,6 +134,42 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.diagnostic_count, 1)
         self.assertEqual(state.inspector_title, "Diagnostics")
         self.assertEqual(state.inspector_lines, ("gateway.rpc: rpc heartbeat",))
+
+    def test_assistant_result_statuses_flow_to_transcript_rows(self) -> None:
+        state = build_shell_state(
+            (
+                AssistantResultEvent(
+                    event_id="assistant-complete",
+                    seq=1,
+                    message_id="message-complete",
+                    text="done",
+                    session_id="session-1",
+                    status="complete",
+                ),
+                AssistantResultEvent(
+                    event_id="assistant-failed",
+                    seq=2,
+                    message_id="message-failed",
+                    text="failed safely",
+                    session_id="session-1",
+                    status="failed",
+                ),
+                AssistantResultEvent(
+                    event_id="assistant-cancelled",
+                    seq=3,
+                    message_id="message-cancelled",
+                    text="cancelled safely",
+                    session_id="session-1",
+                    status="cancelled",
+                ),
+            )
+        )
+
+        self.assertEqual(
+            tuple(row.status for row in state.transcript),
+            ("complete", "failed", "cancelled"),
+        )
+        self.assertTrue(all(row.role == "assistant" for row in state.transcript))
 
     def test_goal_events_render_in_activity_and_inspector(self) -> None:
         state = select_shell_object(
@@ -2843,6 +2884,84 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Runtime Objects", rendered)
             self.assertNotIn("Live Activity", rendered)
             self.assertNotIn("Objects", rendered)
+
+    async def test_conversation_role_rhythm_uses_selectable_status_rows(self) -> None:
+        app = RenewedProductApp(
+            events=(
+                UserMessageEvent(
+                    event_id="user",
+                    seq=1,
+                    message_id="user-message",
+                    text="ship the shell",
+                    session_id="session-1",
+                ),
+                AssistantDeltaEvent(
+                    event_id="assistant-delta",
+                    seq=2,
+                    message_id="assistant-streaming",
+                    text="checking the workspace",
+                    session_id="session-1",
+                ),
+                AssistantResultEvent(
+                    event_id="assistant-complete",
+                    seq=3,
+                    message_id="assistant-complete",
+                    text="done",
+                    session_id="session-1",
+                    status="complete",
+                ),
+                AssistantResultEvent(
+                    event_id="assistant-failed",
+                    seq=4,
+                    message_id="assistant-failed",
+                    text="failed safely",
+                    session_id="session-1",
+                    status="failed",
+                ),
+                AssistantResultEvent(
+                    event_id="assistant-cancelled",
+                    seq=5,
+                    message_id="assistant-cancelled",
+                    text="cancelled safely",
+                    session_id="session-1",
+                    status="cancelled",
+                ),
+            )
+        )
+
+        async with app.run_test():
+            rows = tuple(
+                row
+                for row in app.query(SelectableRow)
+                if row.has_class("conversation-message")
+            )
+            rendered = "\n".join(str(row.render()) for row in rows)
+
+            self.assertEqual(len(rows), 5)
+            self.assertTrue(rows[0].has_class("message-user"))
+            self.assertTrue(rows[1].has_class("message-streaming"))
+            self.assertTrue(rows[2].has_class("message-complete"))
+            self.assertTrue(rows[3].has_class("message-failed"))
+            self.assertTrue(rows[4].has_class("message-cancelled"))
+            self.assertIn("You", rendered)
+            self.assertIn("Raygent - streaming", rendered)
+            self.assertIn("Raygent - failed", rendered)
+            self.assertIn("Raygent - cancelled", rendered)
+
+    async def test_empty_conversation_states_use_specific_copy_and_classes(self) -> None:
+        app = RenewedProductApp(events=(), mode_label="empty")
+
+        async with app.run_test() as pilot:
+            ready = app.query_one(".conversation-empty", Static)
+            self.assertTrue(ready.has_class("empty-ready"))
+            self.assertIn("Start from the composer", str(ready.render()))
+
+            app.set_search_query("missing")
+            await pilot.pause()
+
+            search_empty = app.query_one(".conversation-empty", Static)
+            self.assertTrue(search_empty.has_class("empty-search"))
+            self.assertIn("No conversation messages match", str(search_empty.render()))
 
     async def test_renewed_product_app_selects_object_and_refreshes_inspector(self) -> None:
         app = RenewedProductApp()

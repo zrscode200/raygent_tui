@@ -35,6 +35,7 @@ from raygent_tui.product.metadata_safety import is_unsafe_metadata_key
 
 
 TranscriptRole = Literal["user", "assistant"]
+TranscriptStatus = Literal["sent", "streaming", "complete", "failed", "cancelled"]
 ActivityTone = Literal["info", "waiting", "success", "error"]
 ActionTone = Literal["primary", "normal", "danger", "disabled"]
 SearchMatchKind = Literal[
@@ -106,6 +107,7 @@ class TranscriptRow:
     text: str
     event_id: str
     streaming: bool = False
+    status: TranscriptStatus = "complete"
     session_id: str = ""
 
     @property
@@ -585,6 +587,7 @@ def build_shell_state(
                     role="user",
                     text=event.text,
                     event_id=event.event_id,
+                    status="sent",
                     session_id=event.session_id,
                 )
             )
@@ -608,6 +611,7 @@ def build_shell_state(
                     text=event.text,
                     event_id=event.event_id,
                     streaming=True,
+                    status="streaming",
                     session_id=event.session_id,
                 )
             )
@@ -631,6 +635,7 @@ def build_shell_state(
                     text=event.text,
                     event_id=event.event_id,
                     streaming=False,
+                    status=event.status,
                     session_id=event.session_id,
                 )
             )
@@ -3294,6 +3299,7 @@ __all__ = [
     "ShellSearchResult",
     "TaskRow",
     "TranscriptRow",
+    "TranscriptStatus",
     "WorkerRow",
     "artifact_catalog_rows",
     "build_shell_state",

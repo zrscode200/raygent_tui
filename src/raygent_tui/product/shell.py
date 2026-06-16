@@ -29,6 +29,7 @@ from raygent_tui.product.shell_state import (
     ProductShellState,
     SearchMatch,
     ShellSearchResult,
+    TranscriptRow,
     build_shell_state,
     object_detail_for_id,
     search_shell_state,
@@ -252,13 +253,46 @@ class RenewedProductApp(App[None]):
         color: #8fb3ff;
     }
 
-    .conversation-role {
-        color: #8fb3ff;
-        padding: 1 0 0 0;
+    .conversation-message {
+        margin-bottom: 1;
+        min-height: 3;
     }
 
     .message-row {
         padding: 0 1 1 1;
+        border-left: solid #2d3648;
+    }
+
+    .message-user {
+        border-left: solid #9fe3bf;
+    }
+
+    .message-assistant {
+        border-left: solid #8fb3ff;
+    }
+
+    .message-streaming {
+        color: #d7e5ff;
+        border-left: solid #f4c76a;
+    }
+
+    .message-complete {
+        color: #edf2f7;
+    }
+
+    .message-failed {
+        color: #ffb3b3;
+        border-left: solid #ff8d8d;
+    }
+
+    .message-cancelled {
+        color: #c3cbd8;
+        border-left: solid #6f7b8d;
+    }
+
+    .conversation-empty {
+        margin: 1 0;
+        padding: 1 2;
         border-left: solid #2d3648;
     }
 
@@ -351,25 +385,18 @@ class RenewedProductApp(App[None]):
             with VerticalScroll(id="conversation"):
                 if self.state.transcript:
                     for row in self.state.transcript:
-                        prefix = "You" if row.role == "user" else "Raygent"
-                        suffix = " streaming" if row.streaming else ""
-                        yield Static(
-                            f"{prefix}{suffix}",
-                            classes="conversation-role",
-                            markup=False,
-                        )
                         yield SelectableRow(
-                            row.text,
+                            self._conversation_message_text(row),
                             object_id=row.object_key,
-                            classes=(
-                                "message-row "
-                                f"{self._selection_class(row.object_key)}"
-                            ),
+                            classes=self._conversation_message_classes(row),
                         )
                 else:
                     yield Static(
                         self._empty_conversation_text(),
-                        classes="muted",
+                        classes=(
+                            "muted conversation-empty "
+                            f"{self._empty_conversation_class()}"
+                        ),
                         markup=False,
                     )
             with VerticalScroll(
@@ -828,13 +855,43 @@ class RenewedProductApp(App[None]):
                 or "selected" in row.command.casefold()
             )
         )
-        general_rows = tuple(row for row in self.state.actions if row not in selected_rows)
+        general_rows = tuple(
+            row for row in self.state.actions if row not in selected_rows
+        )
         return (*selected_rows, *general_rows[:3])
+
+    def _conversation_message_text(self, row: TranscriptRow) -> str:
+        body = row.text or "(empty message)"
+        return f"{self._conversation_role_label(row)}\n{body}"
+
+    def _conversation_role_label(self, row: TranscriptRow) -> str:
+        if row.role == "user":
+            return "You"
+        if row.status == "streaming" or row.streaming:
+            return "Raygent - streaming"
+        if row.status == "failed":
+            return "Raygent - failed"
+        if row.status == "cancelled":
+            return "Raygent - cancelled"
+        return "Raygent"
+
+    def _conversation_message_classes(self, row: TranscriptRow) -> str:
+        status_class = (
+            "message-streaming" if row.streaming else f"message-{row.status}"
+        )
+        return (
+            "conversation-message message-row "
+            f"message-{row.role} {status_class} "
+            f"{self._selection_class(row.object_key)}"
+        )
 
     def _empty_conversation_text(self) -> str:
         if self.search_result.active:
-            return "No conversation rows match the current safe search."
-        return "Raygent is ready."
+            return "No conversation messages match this safe search."
+        return "Raygent is ready. Start from the composer."
+
+    def _empty_conversation_class(self) -> str:
+        return "empty-search" if self.search_result.active else "empty-ready"
 
     def _safe_local_command(self, raw: str) -> ReplayShellCommandResult | None:
         if raw in {"/sessions", "sessions", "/artifacts", "artifacts"}:
