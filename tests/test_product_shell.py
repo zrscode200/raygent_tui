@@ -20,6 +20,7 @@ from raygent_tui.product import (
     GoalRow,
     GoalRuntimeEvent,
     GoalStatusEvent,
+    InspectorSummary,
     NavigationRow,
     DecisionChoice,
     ErrorEvent,
@@ -633,7 +634,85 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.object_navigation, ())
         self.assertEqual(state.transcript, ())
         self.assertEqual(state.activity, ())
+        self.assertIsNone(state.inspector_summary)
         self.assertEqual(state.inspector_lines, ("Select a workspace, action, activity, or transcript row for details.",))
+
+    def test_selected_inspector_summary_is_compact_keyed_and_safe(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    RuntimeObjectEvent(
+                        event_id="runtime-task",
+                        seq=1,
+                        object_kind="task",
+                        object_id="task-1",
+                        session_id="session-1",
+                        state="running",
+                        label="Collect evidence",
+                        detail="reading safe output",
+                        owner_id="goal-1",
+                        source_id="artifact-1",
+                        metadata=(
+                            ("project", "raygent-tui"),
+                            ("access_token", "hidden-access-token"),
+                        ),
+                    ),
+                )
+            ),
+            "task-1",
+        )
+
+        summary = state.inspector_summary
+        rendered = "\n".join((*summary.facts, summary.summary)) if summary else ""
+
+        self.assertIsInstance(summary, InspectorSummary)
+        self.assertEqual(summary.kind, "task")
+        self.assertEqual(summary.object_id, "task-1")
+        self.assertEqual(summary.object_key, state.tasks[0].object_key)
+        self.assertEqual(summary.summary, "reading safe output")
+        self.assertIn(f"key: {state.tasks[0].object_key}", summary.facts)
+        self.assertIn("session: session-1", summary.facts)
+        self.assertIn("state: running", summary.facts)
+        self.assertIn("owner: goal-1", summary.facts)
+        self.assertNotIn("hidden-access-token", rendered)
+
+    def test_selected_action_summary_stays_visible_when_action_is_selected(self) -> None:
+        task_state = select_shell_object(
+            build_shell_state(
+                (
+                    RuntimeObjectEvent(
+                        event_id="runtime-task",
+                        seq=1,
+                        object_kind="task",
+                        object_id="task-1",
+                        session_id="session-1",
+                        state="running",
+                        label="Collect evidence",
+                    ),
+                )
+            ),
+            "task-1",
+        )
+        unavailable_action = next(
+            row
+            for row in task_state.actions
+            if row.action_id == "action.task.unavailable"
+        )
+
+        action_state = select_shell_object(task_state, unavailable_action.object_key)
+        summary = action_state.inspector_summary
+
+        self.assertEqual(action_state.selected_object_id, unavailable_action.object_key)
+        self.assertEqual(action_state.inspector_title, "Action: Task Actions Unavailable")
+        self.assertIsInstance(summary, InspectorSummary)
+        self.assertEqual(summary.kind, "action")
+        self.assertIn(f"key: {unavailable_action.object_key}", summary.facts)
+        self.assertIn("state: disabled", summary.facts)
+        self.assertIn("command: not available", summary.facts)
+        self.assertIn(
+            "detail: Raygent has not exposed a runtime-owned task action seam for task-1.",
+            action_state.inspector_lines,
+        )
 
     def test_object_navigation_rows_cover_safe_workspace_objects(self) -> None:
         state = select_shell_object(
@@ -2202,6 +2281,11 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(selected)
             self.assertEqual(app.state.selected_object_id, artifact_detail.object_key)
             self.assertEqual(app.state.inspector_title, "Artifact: summary")
+            summary_widgets = tuple(app.query(".inspector-summary"))
+            summary_text = "\n".join(
+                str(widget.render()) for widget in summary_widgets
+            )
+            self.assertIn(f"key: {artifact_detail.object_key}", summary_text)
             rows = tuple(app.query(SelectableRow))
             selected_rows = tuple(row for row in rows if row.has_class("selected"))
             self.assertTrue(

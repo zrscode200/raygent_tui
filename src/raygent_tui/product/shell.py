@@ -348,9 +348,9 @@ class RenewedProductApp(App[None]):
                             suffix = row.command if row.enabled else "unavailable"
                             yield SelectableRow(
                                 f"{row.label}\n{row.detail}\n{suffix}\n",
-                                object_id=row.action_id,
+                                object_id=row.object_key,
                                 action_command=command,
-                                classes=f"{row.tone} {self._selection_class(row.action_id)}",
+                                classes=f"{row.tone} {self._selection_class(row.object_key)}",
                             )
                     else:
                         yield Static(
@@ -397,6 +397,18 @@ class RenewedProductApp(App[None]):
                             )
             with Vertical(id="inspector"):
                 yield Static(self.state.inspector_title, classes="section-title")
+                summary = self.state.inspector_summary
+                if summary is not None:
+                    yield Static(summary.summary, classes="muted inspector-summary")
+                    yield Static(
+                        " | ".join(summary.facts[:3]),
+                        classes="muted inspector-summary",
+                    )
+                    if len(summary.facts) > 3:
+                        yield Static(
+                            " | ".join(summary.facts[3:5]),
+                            classes="muted inspector-summary",
+                        )
                 for line in self.state.inspector_lines:
                     yield SelectableRow(
                         line,

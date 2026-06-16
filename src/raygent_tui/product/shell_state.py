@@ -198,6 +198,16 @@ class ObjectDetail:
 
 
 @dataclass(frozen=True)
+class InspectorSummary:
+    object_id: str
+    object_key: str
+    kind: str
+    title: str
+    summary: str
+    facts: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class SearchMatch:
     object_id: str
     kind: SearchMatchKind
@@ -300,6 +310,13 @@ class ProductShellState:
     @property
     def object_navigation(self) -> tuple[NavigationRow, ...]:
         return object_navigation_rows(self)
+
+    @property
+    def inspector_summary(self) -> InspectorSummary | None:
+        selected = self.selected_detail
+        if selected is None:
+            return None
+        return inspector_summary_for_detail(selected)
 
 
 def build_shell_state(
@@ -1373,6 +1390,17 @@ def object_navigation_rows(state: ProductShellState) -> tuple[NavigationRow, ...
     return tuple(rows)
 
 
+def inspector_summary_for_detail(detail: ObjectDetail) -> InspectorSummary:
+    return InspectorSummary(
+        object_id=detail.object_id,
+        object_key=detail.object_key,
+        kind=detail.kind,
+        title=detail.title,
+        summary=_inspector_summary_line(detail),
+        facts=_inspector_fact_lines(detail),
+    )
+
+
 def _object_key(
     kind: str,
     object_id: str,
@@ -1404,6 +1432,14 @@ def _replace_selection(
     state: ProductShellState,
     selected_object_id: str | None,
 ) -> ProductShellState:
+    selected_action_detail = next(
+        (
+            detail
+            for detail in state.object_details
+            if detail.kind == "action" and detail.object_key == selected_object_id
+        ),
+        None,
+    )
     base_object_details = tuple(
         detail for detail in state.object_details if detail.kind != "action"
     )
@@ -1414,13 +1450,22 @@ def _replace_selection(
         selected_object_id=selected_object_id,
         object_details=base_object_details,
     )
+    action_details = tuple(_action_detail(row) for row in actions)
+    if (
+        selected_action_detail is not None
+        and all(
+            detail.object_key != selected_action_detail.object_key
+            for detail in action_details
+        )
+    ):
+        action_details = (*action_details, selected_action_detail)
     return replace(
         state,
         selected_object_id=selected_object_id,
         actions=actions,
         object_details=(
             *base_object_details,
-            *(_action_detail(row) for row in actions),
+            *action_details,
         ),
     )
 
@@ -1432,6 +1477,69 @@ def _navigation_summary(detail: ObjectDetail) -> str:
     if len(detail.lines) == 1:
         return first
     return f"{first} | {detail.lines[1]}"
+
+
+def _inspector_summary_line(detail: ObjectDetail) -> str:
+    for prefix in (
+        "summary:",
+        "detail:",
+        "objective:",
+        "reason:",
+        "output:",
+        "input:",
+        "status:",
+        "state:",
+    ):
+        value = _line_value(detail.lines, prefix)
+        if value:
+            return value
+    if detail.lines:
+        return detail.lines[0]
+    return detail.object_id
+
+
+def _inspector_fact_lines(detail: ObjectDetail) -> tuple[str, ...]:
+    facts = [
+        f"kind: {detail.kind}",
+        f"id: {detail.object_id}",
+        f"key: {detail.object_key}",
+    ]
+    session = detail.session_id or _line_value(detail.lines, "session:")
+    if session:
+        facts.append(f"session: {session}")
+    seen = set(facts)
+    for prefix in (
+        "state:",
+        "status:",
+        "workspace:",
+        "decision:",
+        "command:",
+        "tool:",
+        "affected scope:",
+        "owner:",
+        "source:",
+        "turn:",
+    ):
+        line = _line_with_prefix(detail.lines, prefix)
+        if line and line not in seen:
+            facts.append(line)
+            seen.add(line)
+    return tuple(facts)
+
+
+def _line_value(lines: tuple[str, ...], prefix: str) -> str:
+    line = _line_with_prefix(lines, prefix)
+    if line is None:
+        return ""
+    return line[len(prefix):].strip()
+
+
+def _line_with_prefix(lines: tuple[str, ...], prefix: str) -> str | None:
+    normalized_prefix = prefix.casefold()
+    return next(
+        (line for line in lines if line.casefold().startswith(normalized_prefix)),
+        None,
+    )
 
 
 def _upsert_session_row(
@@ -2154,6 +2262,7 @@ __all__ = [
     "ArtifactRow",
     "DiagnosticRow",
     "GoalRow",
+    "InspectorSummary",
     "ObjectDetail",
     "ProductShellState",
     "SearchMatch",
@@ -2164,7 +2273,9 @@ __all__ = [
     "TranscriptRow",
     "WorkerRow",
     "build_shell_state",
+    "inspector_summary_for_detail",
     "object_detail_for_id",
+    "object_navigation_rows",
     "search_shell_state",
     "select_shell_object",
     "session_replay_handoff_command",
