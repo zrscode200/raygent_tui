@@ -308,6 +308,10 @@ and provider-factory imports for code paths that call the adapter directly:
 | `openai` | `raygent_tui.providers.openai:build_provider` | `OPENAI_API_KEY` | `openai` |
 | `anthropic` | `raygent_tui.providers.anthropic:build_provider` | `ANTHROPIC_API_KEY` | `anthropic` |
 
+The provider factories read credentials from an explicit factory argument, the
+process environment, or the repo-local `.env` file. Copy `.env.example` to
+`.env` and fill in only the providers you use; `.env` is ignored by git.
+
 The DeepSeek factory uses DeepSeek's Anthropic-compatible endpoint and default
 model `deepseek-v4-flash`. OpenAI defaults to `gpt-5.5`; Anthropic defaults to
 `claude-sonnet-4-6`. The renewed CLI constructs those clients only when the

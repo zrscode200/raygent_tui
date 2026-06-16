@@ -8,10 +8,13 @@ import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from raygent_tui.providers.common import (
     ProviderCredentialError,
     ProviderDependencyError,
+    dotenv_value,
     optional_import,
     require_api_key,
 )
@@ -97,17 +100,50 @@ class ProviderFactoryTests(unittest.TestCase):
                 "explicit-key",
             )
 
+    def test_require_api_key_accepts_local_dotenv_value(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            env_path = Path(tmp_dir) / ".env"
+            env_path.write_text(
+                "\n".join(
+                    (
+                        "# local provider credentials",
+                        "DEEPSEEK_API_KEY='dotenv-key'",
+                        "OPENAI_API_KEY=openai-dotenv # inline comment",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                with patch(
+                    "raygent_tui.providers.common.Path.cwd",
+                    return_value=Path(tmp_dir),
+                ):
+                    self.assertEqual(dotenv_value("DEEPSEEK_API_KEY"), "dotenv-key")
+                    self.assertEqual(
+                        require_api_key(
+                            None,
+                            env_var="OPENAI_API_KEY",
+                            provider_label="OpenAI",
+                        ),
+                        "openai-dotenv",
+                    )
+
     def test_require_api_key_reports_missing_credential(self) -> None:
-        with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(
-                ProviderCredentialError,
-                "OpenAI provider requires api_key or OPENAI_API_KEY",
-            ):
-                require_api_key(
-                    None,
-                    env_var="OPENAI_API_KEY",
-                    provider_label="OpenAI",
-                )
+        with TemporaryDirectory() as tmp_dir:
+            with patch.dict(os.environ, {}, clear=True):
+                with patch(
+                    "raygent_tui.providers.common.Path.cwd",
+                    return_value=Path(tmp_dir),
+                ):
+                    with self.assertRaisesRegex(
+                        ProviderCredentialError,
+                        "OpenAI provider requires api_key, OPENAI_API_KEY, or .env",
+                    ):
+                        require_api_key(
+                            None,
+                            env_var="OPENAI_API_KEY",
+                            provider_label="OpenAI",
+                        )
 
     def test_optional_import_reports_missing_top_level_dependency(self) -> None:
         missing = ModuleNotFoundError("No module named 'openai'", name="openai")
@@ -262,30 +298,41 @@ class ProviderFactoryTests(unittest.TestCase):
     def test_provider_factories_report_missing_credentials(self) -> None:
         from raygent_tui.providers import anthropic, deepseek, openai
 
-        with patch.dict(os.environ, {}, clear=True):
-            with patch(
-                "raygent_tui.providers.openai.optional_import",
-                return_value=SimpleNamespace(AsyncOpenAI=object),
-            ):
-                with self.assertRaisesRegex(ProviderCredentialError, "OPENAI_API_KEY"):
-                    openai.build_provider()
-
-            with patch(
-                "raygent_tui.providers.anthropic.optional_import",
-                return_value=SimpleNamespace(AsyncAnthropic=object),
-            ):
-                with self.assertRaisesRegex(
-                    ProviderCredentialError,
-                    "ANTHROPIC_API_KEY",
+        with TemporaryDirectory() as tmp_dir:
+            with patch.dict(os.environ, {}, clear=True):
+                with patch(
+                    "raygent_tui.providers.common.Path.cwd",
+                    return_value=Path(tmp_dir),
                 ):
-                    anthropic.build_provider()
+                    with patch(
+                        "raygent_tui.providers.openai.optional_import",
+                        return_value=SimpleNamespace(AsyncOpenAI=object),
+                    ):
+                        with self.assertRaisesRegex(
+                            ProviderCredentialError,
+                            "OPENAI_API_KEY",
+                        ):
+                            openai.build_provider()
 
-            with patch(
-                "raygent_tui.providers.deepseek.optional_import",
-                return_value=SimpleNamespace(AsyncAnthropic=object),
-            ):
-                with self.assertRaisesRegex(ProviderCredentialError, "DEEPSEEK_API_KEY"):
-                    deepseek.build_provider()
+                    with patch(
+                        "raygent_tui.providers.anthropic.optional_import",
+                        return_value=SimpleNamespace(AsyncAnthropic=object),
+                    ):
+                        with self.assertRaisesRegex(
+                            ProviderCredentialError,
+                            "ANTHROPIC_API_KEY",
+                        ):
+                            anthropic.build_provider()
+
+                    with patch(
+                        "raygent_tui.providers.deepseek.optional_import",
+                        return_value=SimpleNamespace(AsyncAnthropic=object),
+                    ):
+                        with self.assertRaisesRegex(
+                            ProviderCredentialError,
+                            "DEEPSEEK_API_KEY",
+                        ):
+                            deepseek.build_provider()
 
 
 if __name__ == "__main__":

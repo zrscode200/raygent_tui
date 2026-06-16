@@ -583,6 +583,9 @@ The optional factories use `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, or
 URL `https://api.deepseek.com/anthropic` through the `anthropic` SDK package;
 OpenAI uses the `openai` SDK package; Anthropic uses the `anthropic` SDK
 package. Those SDK packages are intentionally outside the core install.
+Credential lookup checks an explicit factory argument first, then the process
+environment, then the repo-local `.env` file. The checked-in `.env.example`
+contains blank keys; the real `.env` is ignored by git and should stay local.
 
 The supported provider object is structural: it must expose `complete(...)`,
 `stream(...)`, `count_tokens(...)`, `resolve_model(...)`, `model_info(...)`,

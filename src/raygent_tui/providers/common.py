@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator, Mapping
 from importlib import import_module
 from inspect import isawaitable
 from os import environ
+from pathlib import Path
 from typing import Any
 
 
@@ -25,12 +26,71 @@ def require_api_key(
     env_var: str,
     provider_label: str,
 ) -> str:
-    api_key = explicit or environ.get(env_var)
+    api_key = explicit or environ.get(env_var) or dotenv_value(env_var)
     if api_key:
         return api_key
     raise ProviderCredentialError(
-        f"{provider_label} provider requires api_key or {env_var}."
+        f"{provider_label} provider requires api_key, {env_var}, or .env {env_var}."
     )
+
+
+def dotenv_value(env_var: str) -> str | None:
+    """Return one value from the local dotenv file without mutating os.environ."""
+
+    path = _dotenv_path()
+    if not path.is_file():
+        return None
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        parsed = _parse_dotenv_assignment(line)
+        if parsed is None:
+            continue
+        key, value = parsed
+        if key == env_var and value:
+            return value
+    return None
+
+
+def _dotenv_path() -> Path:
+    configured = environ.get("RAYGENT_TUI_ENV_FILE")
+    if configured:
+        return Path(configured).expanduser()
+    return Path.cwd() / ".env"
+
+
+def _parse_dotenv_assignment(line: str) -> tuple[str, str] | None:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    if stripped.startswith("export "):
+        stripped = stripped.removeprefix("export ").lstrip()
+    key, separator, raw_value = stripped.partition("=")
+    if not separator:
+        return None
+    key = key.strip()
+    if not key:
+        return None
+    value = _clean_dotenv_value(raw_value)
+    return key, value
+
+
+def _clean_dotenv_value(raw_value: str) -> str:
+    value = raw_value.strip()
+    if not value:
+        return ""
+    if value[0] in {"'", '"'}:
+        quote = value[0]
+        end = value.find(quote, 1)
+        if end != -1:
+            return value[1:end]
+        return value[1:]
+    comment_start = value.find(" #")
+    if comment_start != -1:
+        value = value[:comment_start].rstrip()
+    return value
 
 
 def optional_import(module_name: str, *, package_name: str) -> object:
