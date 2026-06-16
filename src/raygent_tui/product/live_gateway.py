@@ -63,6 +63,66 @@ GoalInvokeResult: TypeAlias = tuple[str, object | None]
 _MAX_TRANSCRIPT_SEARCH_RESULTS = 25
 _MAX_TASK_OUTPUT_INSPECT_BYTES = 64 * 1024
 _MAX_TASK_OUTPUT_PREVIEW_CHARS = 1_000
+_RUNTIME_IDENTITY_METADATA_KEYS = frozenset(
+    {
+        "runtime_descriptor_type",
+        "runtime_ref_kind",
+        "runtime_ref_id",
+        "runtime_lifecycle_category",
+        "runtime_native_status",
+        "runtime_source",
+        "runtime_session_id",
+        "runtime_agent_id",
+        "runtime_provenance_task_id",
+        "runtime_provenance_goal_id",
+        "runtime_provenance_tool_use_id",
+        "runtime_provenance_transcript_entry_id",
+        "runtime_provenance_event_id",
+        "cwd_path_present",
+        "transcript_path_present",
+        "output_dir_path_present",
+        "task_store_present",
+        "task_output_store_present",
+        "transcript_store_present",
+        "observability_present",
+        "goal_runtime_attached",
+        "task_type",
+        "tool_use_id",
+        "output_file_present",
+        "output_reference_present",
+        "task_id",
+        "store_kind",
+        "path_present",
+        "bytes_total",
+        "start_offset",
+        "bytes_read",
+        "next_offset",
+        "truncated_before",
+        "truncated_after",
+        "native_goal_status",
+        "turn_count",
+        "tokens_used",
+        "pending_task_count",
+        "artifact_count",
+        "artifact_kind",
+        "uri_present",
+        "metadata_only",
+        "event_type",
+        "sequence",
+        "event_source",
+        "content_policy",
+        "data_present",
+        "entry_type",
+        "role",
+        "source_path_present",
+        "is_sidechain",
+        "message_fields_present",
+        "warning_count",
+        "restored_route_count",
+        "task_output_status_count",
+        "improvement_chain_status",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -1051,6 +1111,8 @@ def _safe_runtime_identity_metadata(*items: tuple[str, object]) -> Metadata:
     safe_items: list[tuple[str, object]] = []
     for key, value in items:
         if not isinstance(key, str):
+            continue
+        if key not in _RUNTIME_IDENTITY_METADATA_KEYS:
             continue
         if is_unsafe_metadata_key(key):
             continue

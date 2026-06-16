@@ -85,6 +85,12 @@ results, task-output references and bounded read results, and kernel-event
 callback payloads. The TUI turns those into safe product facts only; Raygent
 continues to own sessions, stores, callbacks, tools, permissions, goal/task
 lifecycle, memory, provider execution, and continuation.
+RTUIR-013 consumes Raygent runtime identity descriptors from
+`raygent_harness.services.runtime_identity`. The TUI treats those descriptors
+as Raygent-owned kernel facts and maps bounded, filtered descriptor records
+into existing product rows and selected-object details. Raygent
+`RuntimeObjectReference` values remain provenance metadata; `ProductObjectKey`
+remains the TUI selection/navigation identity.
 
 ## Renewed Product Contract
 
@@ -671,6 +677,57 @@ registry, daemon/socket transport, TUI-owned transcript store, TUI-owned
 task-output store, artifact store, runtime event schema, task runner, worker
 scheduler, permission policy, provider client, or goal lifecycle.
 
+## Runtime Identity Descriptor Integration
+
+RTUIR-013 consumes Raygent's runtime identity descriptor layer through lazy,
+optional adapter code. The integration starts from an attached Raygent session
+or its handles and asks Raygent for a bounded
+`describe_runtime_session(...)` snapshot when
+`raygent_harness.services.runtime_identity` is available.
+
+The TUI adapter exposes a product-facing `RuntimeIdentitySnapshotSummary`:
+
+- descriptor support appears as `runtime.identity` capability labels;
+- summary metadata includes descriptor counts/kinds, schema version,
+  truncation/warning facts, and filtered reference labels;
+- bounded `RuntimeIdentityDescriptorRecord` values carry safe
+  descriptor/provenance/lifecycle facts for product mapping;
+- missing or older Raygent checkouts return an unavailable summary and keep the
+  existing runtime-handle fallback behavior.
+
+Descriptor records map into existing product events rather than introducing a
+new product schema:
+
+- `session` descriptors enrich `SessionInfoEvent` metadata;
+- `task` descriptors become `RuntimeObjectEvent` task rows;
+- `goal` descriptors become `GoalStatusEvent` rows;
+- `artifact` and `task_output` descriptors become metadata-only
+  `ArtifactAvailableEvent` rows;
+- `event` descriptors become safe `KernelEventObservedEvent` rows;
+- unsupported descriptor kinds remain diagnostic gateway log facts until the
+  product contract has a natural row type for them.
+
+Selected-object details render compact runtime identity facts such as
+descriptor type, reference kind/id, native/coarse lifecycle, and safe
+provenance ids. Raw runtime-identity metadata keys are not dumped directly into
+inspector lines, but row metadata remains available for product state and safe
+rendered-state search.
+
+The boundary is intentionally low authority:
+
+- no raw transcript bodies, task-output bodies, tool input/output, descriptor
+  metadata bodies, provider objects, store objects, or credential-like values
+  are rendered by default;
+- raw local paths stay hidden behind Raygent's descriptor path-disclosure
+  policy and are not converted into product identity;
+- descriptor refs are not permission tokens, store handles, resume handles, or
+  action capabilities;
+- the TUI does not scan stores, replay full transcripts, read task-output
+  bodies, mutate lifecycle, start providers, invoke tools, or edit Raygent
+  source;
+- search ranking, session grouping, display labels, pins, persistence, and
+  operator navigation remain product-owned TUI behavior.
+
 ## Renewed Control Workspace Status
 
 The old `raygent-tui control` cockpit was removed on `epic/renewed`. The public
@@ -715,6 +772,10 @@ RTUIR-012 turns those mappings into live operator workflows: refresh drains
 kernel callbacks, `/transcript search <query>` runs attached bounded transcript
 search, and `/task-output inspect <task-id|selected>` performs capped
 task-output tail inspection.
+RTUIR-013 adds runtime identity descriptor integration: bounded Raygent
+descriptor snapshots can feed existing session/task/goal/artifact/event rows,
+and selected-object details now show compact runtime identity, lifecycle, and
+provenance facts without changing product row identity or runtime authority.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:

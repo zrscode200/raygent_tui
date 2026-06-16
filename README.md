@@ -47,6 +47,10 @@ The repo keeps the useful Raygent-facing foundation:
 - explicit live runtime-service commands for `/transcript search <query>` and
   `/task-output inspect <task-id|selected>` over attached Raygent-owned
   transcript/task-output handles;
+- runtime identity descriptor integration over Raygent's
+  `raygent_harness.services.runtime_identity` snapshot helpers, mapping safe
+  descriptor/provenance/lifecycle facts into existing product rows and
+  inspector details without treating Raygent refs as TUI action capabilities;
 - productized live workspace rows, visible live controls, clearer
   permission-decision details, and live/replay/demo workspace framing in the
   renewed shell;
@@ -161,6 +165,16 @@ Raygent task-output store and maps it back to safe `task_output` artifact/task
 metadata. `/search` remains local rendered-state filtering, and none of these
 commands create a TUI-owned store, daemon, session registry, raw-output pane,
 or runtime lifecycle action.
+RTUIR-013 consumes Raygent's runtime identity descriptor layer. When an
+attached session exposes `raygent_harness.services.runtime_identity`, the TUI
+builds a bounded optional snapshot summary, maps descriptor records into the
+existing session/task/goal/artifact/task-output/event product rows, and renders
+compact runtime identity, lifecycle, and provenance facts in selected-object
+details. Raygent owns descriptor construction, object references, lifecycle
+truth, transcript/task-output stores, and recovery semantics. Raygent TUI owns
+product keys, grouping, display labels, search ranking, and operator
+navigation. Descriptor refs remain provenance metadata only; they are not
+permission tokens, store handles, resume handles, or action capabilities.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -217,6 +231,14 @@ and `TaskOutputReference` plus bounded read-result data can map to
 render raw task-output bodies or search raw transcript payloads. RTUIR-012
 uses those same mappers from `live-sdk` commands only when the attached
 Raygent session exposes the required handles.
+RTUIR-013 adds Raygent runtime identity descriptor consumption on top of those
+service seams. `RuntimeIdentitySnapshotSummary` is lazy and optional, so older
+or fake sessions still use runtime-handle metadata. Descriptor records are
+bounded, scalar, and filtered before entering product rows. The inspector shows
+runtime identity/provenance/lifecycle facts as readable detail lines, while
+raw paths, transcript bodies, task-output bodies, tool input/output, provider
+objects, store objects, credential-like values, and descriptor metadata bodies
+remain outside default rendering.
 
 The remaining old interactive commands still return an explicit staged-state
 message instead of launching the removed Textual UI:
@@ -382,3 +404,10 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     `/transcript search <query>` runs attached-session bounded transcript
     search, and `/task-output inspect <task-id|selected>` reads capped
     Raygent-owned task-output tails into safe artifact/task metadata.
+14. Consume Raygent runtime identity descriptors as product facts. Done for
+    RTUIR-013: live attached sessions can expose bounded descriptor snapshots;
+    descriptor-backed session, task, goal, artifact/task-output, and event
+    facts map into existing product rows; selected-object details show compact
+    runtime identity/provenance/lifecycle facts; and `ProductObjectKey` remains
+    the TUI navigation identity while Raygent `RuntimeObjectReference` values
+    remain provenance metadata only.

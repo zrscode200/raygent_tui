@@ -788,7 +788,9 @@ def _descriptor_specific_metadata(descriptor: object) -> RuntimeMetadata:
             ("store_kind", getattr(descriptor, "store_kind", None)),
             ("path_present", getattr(descriptor, "path_present", None)),
             ("bytes_total", getattr(descriptor, "bytes_total", None)),
+            ("start_offset", getattr(descriptor, "start_offset", None)),
             ("bytes_read", getattr(descriptor, "bytes_read", None)),
+            ("next_offset", getattr(descriptor, "next_offset", None)),
             ("truncated_before", getattr(descriptor, "truncated_before", None)),
             ("truncated_after", getattr(descriptor, "truncated_after", None)),
         )

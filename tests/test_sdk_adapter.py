@@ -141,14 +141,34 @@ class FakeRuntimeObjectReference:
 
 
 @dataclass(frozen=True)
+class FakeRuntimeProvenance:
+    task_ref: FakeRuntimeObjectReference | None = None
+    source: str | None = None
+
+
+@dataclass(frozen=True)
 class FakeRuntimeDescriptor:
     ref: FakeRuntimeObjectReference
 
 
 @dataclass(frozen=True)
+class TaskOutputDescriptor:
+    ref: FakeRuntimeObjectReference
+    provenance: FakeRuntimeProvenance
+    store_kind: str = "bounded_read"
+    path_present: bool = False
+    bytes_total: int | None = None
+    start_offset: int | None = None
+    bytes_read: int | None = None
+    next_offset: int | None = None
+    truncated_before: bool = False
+    truncated_after: bool = False
+
+
+@dataclass(frozen=True)
 class FakeRuntimeIdentitySnapshot:
     session_id: str
-    descriptors: tuple[FakeRuntimeDescriptor, ...]
+    descriptors: tuple[object, ...]
     warnings: tuple[str, ...] = ()
     truncated: bool = False
 
@@ -469,6 +489,52 @@ class SDKSessionAdapterTests(unittest.TestCase):
         self.assertFalse(summary.available)
         self.assertEqual(summary.capability_labels(), ())
         self.assertEqual(dict(summary.metadata())["runtime_identity"], False)
+
+    def test_runtime_identity_task_output_record_keeps_bounded_offsets(self) -> None:
+        def describe_runtime_session(
+            _target: object,
+            *,
+            options: FakeRuntimeIdentityOptions | None = None,
+        ) -> FakeRuntimeIdentitySnapshot:
+            _ = options
+            return FakeRuntimeIdentitySnapshot(
+                session_id="sdk-session",
+                descriptors=(
+                    TaskOutputDescriptor(
+                        ref=FakeRuntimeObjectReference("task_output", "output-1"),
+                        provenance=FakeRuntimeProvenance(
+                            task_ref=FakeRuntimeObjectReference("task", "task-1"),
+                            source="task_output_read_result",
+                        ),
+                        bytes_total=100,
+                        start_offset=10,
+                        bytes_read=20,
+                        next_offset=30,
+                        truncated_before=True,
+                    ),
+                ),
+            )
+
+        module = SimpleNamespace(
+            RuntimeIdentitySnapshotOptions=FakeRuntimeIdentityOptions,
+            describe_runtime_session=describe_runtime_session,
+        )
+
+        with patch(
+            "raygent_tui.adapters.sdk._load_runtime_identity_module",
+            return_value=module,
+        ):
+            summary = describe_runtime_identity_snapshot(FakeLifecycleSession([]))
+
+        self.assertEqual(len(summary.records), 1)
+        metadata = dict(summary.records[0].metadata)
+        self.assertEqual(metadata["task_id"], "task-1")
+        self.assertEqual(metadata["store_kind"], "bounded_read")
+        self.assertEqual(metadata["bytes_total"], 100)
+        self.assertEqual(metadata["start_offset"], 10)
+        self.assertEqual(metadata["bytes_read"], 20)
+        self.assertEqual(metadata["next_offset"], 30)
+        self.assertTrue(metadata["truncated_before"])
 
     def test_runtime_identity_snapshot_suppresses_descriptor_failures(self) -> None:
         def describe_runtime_session(

@@ -519,7 +519,11 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
                     lifecycle_category="running",
                     native_status="pending",
                     agent_id="agent-1",
-                    metadata=(("task_type", "tool"), ("tool_use_id", "tool-1")),
+                    metadata=(
+                        ("task_type", "tool"),
+                        ("tool_use_id", "tool-1"),
+                        ("summary", "raw transcript"),
+                    ),
                 ),
                 RuntimeIdentityDescriptorRecord(
                     descriptor_type="goal",
