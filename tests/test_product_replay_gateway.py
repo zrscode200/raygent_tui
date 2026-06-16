@@ -18,6 +18,7 @@ from raygent_tui.product import (
     build_shell_state,
     event_to_dict,
     export_summary_to_events,
+    object_detail_for_id,
     replay_workspace_to_events,
     replay_session_to_events,
     session_discovery_to_events,
@@ -148,6 +149,45 @@ class ProductReplayGatewayTests(unittest.TestCase):
         self.assertEqual(tuple(row.task_id for row in shell_state.tasks), ("task-1",))
         self.assertEqual(shell_state.tasks[0].state, "completed")
 
+    def test_replay_task_summaries_keep_same_display_id_per_session(self) -> None:
+        first = OperatorSession(
+            summary=SessionSummary(id="replay-one", source="replay"),
+            tasks=(
+                TaskOrWorkerSummary(
+                    id="task-1",
+                    label="first task",
+                    state="completed",
+                    kind="task",
+                ),
+            ),
+        )
+        second = OperatorSession(
+            summary=SessionSummary(id="replay-two", source="replay"),
+            tasks=(
+                TaskOrWorkerSummary(
+                    id="task-1",
+                    label="second task",
+                    state="running",
+                    kind="task",
+                ),
+            ),
+        )
+
+        state = build_shell_state(
+            (
+                *replay_session_to_events(first, seq_start=1),
+                *replay_session_to_events(second, seq_start=50),
+            )
+        )
+
+        self.assertEqual(tuple(row.task_id for row in state.tasks), ("task-1", "task-1"))
+        self.assertEqual(
+            tuple(row.session_id for row in state.tasks),
+            ("replay-one", "replay-two"),
+        )
+        self.assertNotEqual(state.tasks[0].object_key, state.tasks[1].object_key)
+        self.assertIsNone(object_detail_for_id(state, "task-1"))
+
     def test_gateway_logs_do_not_enter_shell_transcript(self) -> None:
         session = OperatorSession(
             summary=SessionSummary(id="sess-log", source="replay"),
@@ -229,6 +269,49 @@ class ProductReplayGatewayTests(unittest.TestCase):
         assert event is not None
         payload = event_to_dict(event)
         self.assertEqual(payload["metadata"], {"safe_count": 3, "status": "ready"})
+
+    def test_task_output_artifacts_keep_task_and_artifact_keys_by_session(self) -> None:
+        first = artifact_summary_to_event(
+            {
+                "id": "shared-output",
+                "kind": "task_output",
+                "description": "first task output",
+                "metadata": {"task_id": "task-1", "line_count": 4},
+            },
+            session_id="session-one",
+            seq=1,
+        )
+        second = artifact_summary_to_event(
+            {
+                "id": "shared-output",
+                "kind": "task_output",
+                "description": "second task output",
+                "metadata": {"task_id": "task-1", "line_count": 8},
+            },
+            session_id="session-two",
+            seq=10,
+        )
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        assert first is not None
+        assert second is not None
+
+        state = build_shell_state((first, second))
+
+        self.assertEqual(
+            tuple(row.artifact_id for row in state.artifacts),
+            ("shared-output", "shared-output"),
+        )
+        self.assertEqual(tuple(row.task_id for row in state.tasks), ("task-1", "task-1"))
+        self.assertEqual(
+            tuple(row.session_id for row in state.tasks),
+            ("session-one", "session-two"),
+        )
+        self.assertNotEqual(state.artifacts[0].object_key, state.artifacts[1].object_key)
+        self.assertNotEqual(state.tasks[0].object_key, state.tasks[1].object_key)
+        self.assertNotEqual(state.artifacts[0].object_key, state.tasks[0].object_key)
+        self.assertIsNone(object_detail_for_id(state, "shared-output"))
+        self.assertIsNone(object_detail_for_id(state, "task-1"))
 
     def test_session_discovery_maps_rows_without_reading_transcripts(self) -> None:
         events = session_discovery_to_events(

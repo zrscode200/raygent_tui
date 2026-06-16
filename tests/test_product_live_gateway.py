@@ -9,6 +9,7 @@ from raygent_tui.domain import (
     DecisionSummary,
     OperatorSession,
     SessionSummary,
+    TaskOrWorkerSummary,
     TimelineEvent,
 )
 from raygent_tui.product import (
@@ -22,6 +23,7 @@ from raygent_tui.product import (
     build_shell_state,
     event_to_dict,
     live_snapshot_to_events,
+    object_detail_for_id,
     transcript_events,
 )
 
@@ -296,6 +298,51 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("permission.request", tuple(payload["type"] for payload in payloads))
         self.assertIn("gateway.log", tuple(payload["type"] for payload in payloads))
+
+    def test_live_task_summaries_keep_same_display_id_per_session(self) -> None:
+        first = FakeSnapshot(
+            session_id="live-one",
+            session=OperatorSession(
+                summary=SessionSummary(id="live-one", source="live"),
+                tasks=(
+                    TaskOrWorkerSummary(
+                        id="task-1",
+                        label="first task",
+                        state="running",
+                        kind="task",
+                    ),
+                ),
+            ),
+        )
+        second = FakeSnapshot(
+            session_id="live-two",
+            session=OperatorSession(
+                summary=SessionSummary(id="live-two", source="live"),
+                tasks=(
+                    TaskOrWorkerSummary(
+                        id="task-1",
+                        label="second task",
+                        state="pending",
+                        kind="task",
+                    ),
+                ),
+            ),
+        )
+
+        state = build_shell_state(
+            (
+                *live_snapshot_to_events(first, seq_start=1),
+                *live_snapshot_to_events(second, seq_start=50),
+            )
+        )
+
+        self.assertEqual(tuple(row.task_id for row in state.tasks), ("task-1", "task-1"))
+        self.assertEqual(
+            tuple(row.session_id for row in state.tasks),
+            ("live-one", "live-two"),
+        )
+        self.assertNotEqual(state.tasks[0].object_key, state.tasks[1].object_key)
+        self.assertIsNone(object_detail_for_id(state, "task-1"))
 
     async def test_submit_prompt_starts_nonblocking_turn(self) -> None:
         controller = FakeLiveController()
@@ -639,6 +686,60 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(shell_state.tasks[0].owner_id, "goal-1")
         self.assertEqual(shell_state.tasks[0].metadata, (("source", "goal.pending_task_ids"),))
+
+    async def test_goal_pending_task_ids_keep_same_display_id_per_session(self) -> None:
+        runtime = FakeGoalRuntime()
+        runtime.store.states.extend(
+            (
+                FakeGoalState(
+                    goal_id="goal-one",
+                    session_id="session-one",
+                    status="active",
+                    spec=FakeGoalSpec("ship one"),
+                    pending_task_ids=("task-1",),
+                ),
+                FakeGoalState(
+                    goal_id="goal-two",
+                    session_id="session-two",
+                    status="active",
+                    spec=FakeGoalSpec("ship two"),
+                    pending_task_ids=("task-1",),
+                ),
+            )
+        )
+        gateway = ProductLiveGateway(FakeGoalController(runtime))
+
+        first = await gateway.handle_command(
+            GoalActionCommand(
+                command_id="goal-status-one",
+                action="status",
+                session_id="session-one",
+            ),
+            seq_start=70,
+        )
+        second = await gateway.handle_command(
+            GoalActionCommand(
+                command_id="goal-status-two",
+                action="status",
+                session_id="session-two",
+            ),
+            seq_start=90,
+        )
+        shell_state = build_shell_state((*first, *second))
+
+        self.assertEqual(tuple(row.task_id for row in shell_state.tasks), ("task-1", "task-1"))
+        self.assertEqual(
+            tuple(row.session_id for row in shell_state.tasks),
+            ("session-one", "session-two"),
+        )
+        self.assertEqual(
+            tuple(row.owner_id for row in shell_state.tasks),
+            ("goal-one", "goal-two"),
+        )
+        self.assertNotEqual(
+            shell_state.tasks[0].object_key,
+            shell_state.tasks[1].object_key,
+        )
 
     async def test_goal_resume_and_cancel_require_goal_id(self) -> None:
         runtime = FakeGoalRuntime()
