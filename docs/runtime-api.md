@@ -97,6 +97,14 @@ and task-output rows, while `CatalogGroupRow` summarizes the current in-memory
 sessions, tasks, and artifacts. The catalog is product-owned presentation
 state; it is not a Raygent object catalog, persistent store, raw search index,
 artifact reader, or lifecycle authority.
+RTUIR-015 adds session continuity and recovery handoff read models over those
+same product rows. `SessionContinuityRow` summarizes safe `SessionRow` metadata
+for source, status, transcript-path presence, runtime identity support, warning
+counts, sidechain hints, recovery counts, and replay-open availability.
+Runtime identity `recovery` descriptors become safe session metadata, selected
+session detail lines, local search facets, and visible handoff actions when
+Raygent supplies them. The shell still does not run recovery, resume sessions,
+read transcript/task-output stores, expose raw paths, or claim lifecycle truth.
 
 ## Renewed Product Contract
 
@@ -141,8 +149,8 @@ workspace. The shell can render:
 - a diagnostics inspector that keeps gateway logs out of the transcript;
 - a bottom composer that routes replay commands in replay mode and routes live
   prompts plus `/refresh`, `/abort`, `/allow`, `/deny`, `/objects`,
-  `/matches`, `/select`, `/search`, `/reset`, and `/goal` through the live
-  product layer in `live-sdk` mode.
+  `/matches`, `/select`, `/search`, `/resume`, `/reset`, and `/goal` through
+  the live product layer in `live-sdk` mode.
 
 This shell can be constructed from explicit product events or a prebuilt shell
 state. The `control` path uses `replay_workspace_to_events(...)` over
@@ -161,6 +169,15 @@ commands. Disabled controls explain missing context, such as no selected
 pending permission request. Search remains a rendered-state filter, and reset
 clears selection/search while preserving the active live or replay workspace
 identity.
+
+Session handoff controls are also product-shell affordances. `Open Replay`
+calls `/open selected`, which returns a copyable replay command only when the
+selected session already carries a safe transcript path in metadata. `Resume
+Handoff` calls `/resume selected`, which is intentionally non-executing until
+Raygent exposes a public attached-session resume seam. It reports that Raygent
+resume is not attached and summarizes safe recovery counts from
+`SessionContinuityRow`. In live-sdk mode, `/resume` stays local and is not sent
+to `ProductLiveGateway` or Raygent as a prompt.
 
 RTUIR-002C added `ProductShellCommandRunner`, a small product-layer seam for
 testing prompt-submit and abort flow against a gateway object that exposes
@@ -242,7 +259,9 @@ and `/goal ...` emits product goal commands over the attached Raygent
 `GoalRuntime` handle when enabled. RTUIR-012 adds
 `/transcript search <query>` as an attached Raygent transcript-service search
 and `/task-output inspect <task-id|selected>` as a capped task-output tail
-inspection workflow. `/search <query>` remains the local rendered-state filter.
+inspection workflow. RTUIR-015 adds `/resume <session-id|selected>` as a local
+non-executing recovery handoff status command. `/search <query>` remains the
+local rendered-state filter.
 
 ## Product Live Gateway
 

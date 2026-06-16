@@ -55,6 +55,9 @@ The repo keeps the useful Raygent-facing foundation:
   runtime identity, ownership, lifecycle, bounded task-output facts, and
   descriptor-backed versus fallback source visible through safe product search
   and inspector details;
+- session continuity rows and recovery descriptor surfacing that make live,
+  replayable, recoverable, and descriptor-backed session facts visible without
+  running Raygent recovery or owning runtime lifecycle truth;
 - productized live workspace rows, visible live controls, clearer
   permission-decision details, and live/replay/demo workspace framing in the
   renewed shell;
@@ -189,6 +192,21 @@ explicitly labeled as product fallback rows when no runtime identity descriptor
 is available. This remains a TUI-owned read model over existing product rows; it
 does not scan Raygent stores, read artifact bodies, dereference URIs, persist a
 catalog database, or treat descriptor refs as action authority.
+RTUIR-015 adds session continuity and recovery handoff read models. Exported
+`SessionContinuityRow` values summarize safe `SessionRow` metadata such as
+source, status, transcript-path presence, runtime-identity support, warning
+counts, sidechain hints, recovery counts, and replay-open availability.
+Runtime identity `recovery` descriptors become safe session metadata and
+selected-session detail lines when Raygent supplies them, but the TUI does not
+invoke recovery, read stores, expose raw paths, or claim lifecycle authority.
+`/open <session-id|selected>` remains the replay-open handoff and returns a
+copyable `raygent-tui control --base-dir ... --session-id ...` command only
+when a transcript path is already present in safe session metadata.
+`/resume <session-id|selected>` is intentionally a non-executing product
+handoff: it reports that Raygent resume is not attached in the shell and shows
+safe recovery counts such as warnings, restored routes, task-output statuses,
+and improvement-chain status. It stays local in live shells and is not sent to
+Raygent as a prompt or gateway command.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -198,7 +216,8 @@ existing SDK attach helper, feeds an initial `ProductLiveGateway` snapshot into
 the shell, and routes composer prompts plus `/refresh`, `/abort`, `/allow`,
 `/deny`, `/objects`, `/matches`, `/select`, `/search`,
 `/transcript search <query>`, `/task-output inspect <task-id|selected>`,
-`/reset`, and `/goal` through the live product layer:
+`/resume`, `/reset`, and `/goal` through the live product layer. `/resume`
+remains a local non-executing handoff command and is not forwarded to Raygent:
 
 ```sh
 .venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .
