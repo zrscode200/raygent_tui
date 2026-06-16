@@ -87,6 +87,7 @@ class FakeLiveController:
         self.prompts: list[str] = []
         self.aborted = False
         self.snapshot_states: list[str] = []
+        self.kernel_events: list[object] = []
 
     def snapshot(self, *, state: str) -> FakeSnapshot:
         self.snapshot_states.append(state)
@@ -98,6 +99,11 @@ class FakeLiveController:
 
     def request_abort(self) -> None:
         self.aborted = True
+
+    def drain_kernel_events(self) -> tuple[object, ...]:
+        events = tuple(self.kernel_events)
+        self.kernel_events.clear()
+        return events
 
 
 class FailingLiveController(FakeLiveController):
@@ -485,6 +491,63 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(event.severity, "error")
         self.assertEqual(state.activity[0].tone, "error")
+
+    def test_refresh_drains_live_kernel_events_before_idle_status(self) -> None:
+        controller = FakeLiveController()
+        controller.kernel_events.append(
+            SimpleNamespace(
+                id="evt-live",
+                type="turn.iteration.completed",
+                source="query",
+                sequence=3,
+                content_policy="metadata_only",
+                data={"duration_ms": 25, "message": "raw model text"},
+            )
+        )
+        gateway = ProductLiveGateway(controller)
+
+        first = gateway.refresh_events(seq_start=70)
+        second = gateway.refresh_events(seq_start=80)
+        shell_state = build_shell_state(first)
+
+        self.assertEqual(tuple(event.type for event in first), ("kernel.event",))
+        self.assertEqual(first[0].event_id, "live-kernel-070")
+        self.assertEqual(first[0].session_id, "sdk-session")
+        self.assertEqual(dict(first[0].metadata)["duration_ms"], 25)
+        self.assertNotIn("message", dict(first[0].metadata))
+        self.assertIn(
+            "kernel: turn.iteration.completed",
+            tuple(row.label for row in shell_state.activity),
+        )
+        self.assertEqual(second[0].type, "status.notice")
+        self.assertIn("idle", second[0].title.lower())
+
+    async def test_refresh_includes_kernel_events_while_turn_runs(self) -> None:
+        controller = SlowLiveController()
+        gateway = ProductLiveGateway(controller)
+
+        await gateway.handle_command(
+            SubmitPromptCommand(command_id="cmd-slow", prompt="hello"),
+            seq_start=1,
+        )
+        await controller.started.wait()
+        controller.kernel_events.append(
+            SimpleNamespace(id="evt-running", type="tool.started", source="tool")
+        )
+        running = await gateway.handle_command(
+            RefreshLiveCommand(command_id="refresh-running", session_id="sdk-session"),
+            seq_start=20,
+        )
+
+        self.assertIn("kernel.event", tuple(event.type for event in running))
+        self.assertEqual(controller.kernel_events, [])
+
+        controller.release.set()
+        await asyncio.sleep(0)
+        await gateway.handle_command(
+            RefreshLiveCommand(command_id="refresh-cleanup", session_id="sdk-session"),
+            seq_start=40,
+        )
 
     async def test_submit_prompt_starts_nonblocking_turn(self) -> None:
         controller = FakeLiveController()

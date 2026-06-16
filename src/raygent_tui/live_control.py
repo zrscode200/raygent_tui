@@ -74,6 +74,9 @@ class LiveSDKController:
         self._turn_count = 0
         self._attached_closed = False
         self._accepting_prompts = True
+        self._kernel_events: list[object] = []
+        self._kernel_event_callback_handle: object | None = None
+        self._register_kernel_event_callback()
 
     @property
     def attached(self) -> SDKAttachedSession:
@@ -169,6 +172,16 @@ class LiveSDKController:
 
     def record_message(self, message: object) -> None:
         self._active_events.append(message)
+
+    def record_kernel_event(self, event: object) -> None:
+        self._kernel_events.append(event)
+
+    def drain_kernel_events(self) -> tuple[object, ...]:
+        if not self._kernel_events:
+            return ()
+        events = tuple(self._kernel_events)
+        self._kernel_events.clear()
+        return events
 
     def complete_turn(self, adapter: SDKSessionAdapter) -> None:
         session = adapter.get_session(self._session_id)
@@ -332,15 +345,16 @@ class LiveSDKController:
     async def close_attached(self) -> str | None:
         if self._attached_closed:
             return None
+        callback_close_error = self._close_kernel_event_callback()
         close = getattr(self._attached, "close", None)
         if not callable(close):
-            return None
+            return callback_close_error
         try:
             result = close(drain_memory_extractions_timeout_s=0.1)
             if hasattr(result, "__await__"):
                 await result
             self._attached_closed = True
-            return None
+            return callback_close_error
         except Exception as exc:
             return f"Raygent SDK session close failed: {exc}"
 
@@ -365,6 +379,30 @@ class LiveSDKController:
     def close_permission_controller(self) -> None:
         if self._permission_controller is not None:
             self._permission_controller.close()
+
+    def _register_kernel_event_callback(self) -> None:
+        if not bool(getattr(self._attached, "has_kernel_event_callback", False)):
+            return
+        register = getattr(self._attached, "add_kernel_event_callback", None)
+        if not callable(register):
+            return
+        with suppress(Exception):
+            self._kernel_event_callback_handle = register(self.record_kernel_event)
+
+    def _close_kernel_event_callback(self) -> str | None:
+        handle = self._kernel_event_callback_handle
+        if handle is None:
+            return None
+        self._kernel_event_callback_handle = None
+        close = getattr(handle, "close", None)
+        try:
+            if callable(close):
+                close()
+            elif callable(handle):
+                handle()
+            return None
+        except Exception as exc:
+            return f"Raygent kernel event callback close failed: {exc}"
 
     def _combined_session(self) -> OperatorSession:
         active_session = self._session_from_events(self._active_events)

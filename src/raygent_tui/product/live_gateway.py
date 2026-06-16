@@ -167,12 +167,16 @@ class ProductLiveGateway:
     ) -> LiveGatewayCommandResult:
         if self._active_turn is None:
             snapshot = self._snapshot(state="ready")
-            permission_events = self._drain_permission_ask_events(
+            kernel_events = self._drain_kernel_event_events(
                 snapshot,
                 seq_start=seq_start,
             )
-            if permission_events:
-                return permission_events
+            permission_events = self._drain_permission_ask_events(
+                snapshot,
+                seq_start=seq_start + len(kernel_events),
+            )
+            if kernel_events or permission_events:
+                return (*kernel_events, *permission_events)
             return (
                 StatusNoticeEvent(
                     event_id=f"live-refresh-{seq_start:03d}",
@@ -188,6 +192,12 @@ class ProductLiveGateway:
                     snapshot,
                     capabilities=self.capabilities,
                     seq_start=seq_start,
+                )
+            )
+            events.extend(
+                self._drain_kernel_event_events(
+                    snapshot,
+                    seq_start=seq_start + len(events),
                 )
             )
             events.extend(
@@ -220,6 +230,12 @@ class ProductLiveGateway:
                     )
                 )
                 events.extend(
+                    self._drain_kernel_event_events(
+                        snapshot,
+                        seq_start=seq_start + len(events),
+                    )
+                )
+                events.extend(
                     self._drain_permission_ask_events(
                         snapshot,
                         seq_start=seq_start + len(events),
@@ -233,6 +249,12 @@ class ProductLiveGateway:
                 snapshot,
                 capabilities=self.capabilities,
                 seq_start=seq_start,
+            )
+        )
+        events.extend(
+            self._drain_kernel_event_events(
+                snapshot,
+                seq_start=seq_start + len(events),
             )
         )
         events.extend(
@@ -455,6 +477,29 @@ class ProductLiveGateway:
             )
             seq += 1
         return tuple(events)
+
+    def _drain_kernel_event_events(
+        self,
+        snapshot: object,
+        *,
+        seq_start: int,
+    ) -> tuple[ProductEvent, ...]:
+        drain = getattr(self.controller, "drain_kernel_events", None)
+        if not callable(drain):
+            return ()
+        raw_events = tuple(drain())
+        if not raw_events:
+            return ()
+        session_id = str(_snapshot_value(snapshot, "session_id", "live-sdk"))
+        return tuple(
+            kernel_event_to_product_event(
+                event,
+                seq=seq_start + index,
+                session_id=session_id,
+                event_id_prefix="live-kernel",
+            )
+            for index, event in enumerate(raw_events)
+        )
 
 
 def live_snapshot_to_events(

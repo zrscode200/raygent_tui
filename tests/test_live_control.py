@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 import unittest
 
 from raygent_tui.domain import OperatorSession, SessionSummary, TimelineEvent
@@ -42,6 +43,7 @@ class FakeAttachedSession:
     is_closed = False
     tool_profile = "none"
     context_profile = "none"
+    has_kernel_event_callback = False
 
     def __init__(self) -> None:
         self.prompts: list[str] = []
@@ -87,6 +89,76 @@ class LiveSDKControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(controller.turn_count, 1)
         self.assertEqual(controller.submitted_prompts, ("hello",))
         self.assertEqual(snapshot.turn_count, 1)
+
+
+class CallbackHandle:
+    def __init__(self, callbacks: list[object], callback: object) -> None:
+        self.callbacks = callbacks
+        self.callback = callback
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+        self.callbacks.remove(self.callback)
+
+
+class KernelCallbackAttachedSession(FakeAttachedSession):
+    has_kernel_event_callback = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.kernel_callbacks: list[object] = []
+        self.callback_handle: CallbackHandle | None = None
+        self.closed_with: dict[str, object] | None = None
+
+    def add_kernel_event_callback(self, callback: object) -> CallbackHandle:
+        self.kernel_callbacks.append(callback)
+        self.callback_handle = CallbackHandle(self.kernel_callbacks, callback)
+        return self.callback_handle
+
+    async def close(self, **kwargs: object) -> bool:
+        self.closed_with = kwargs
+        self.is_closed = True
+        return True
+
+
+class LiveSDKControllerKernelCallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_registers_and_drains_kernel_event_callbacks(self) -> None:
+        attached = KernelCallbackAttachedSession()
+        controller = LiveSDKController(
+            attached,  # type: ignore[arg-type]
+            "",
+            session_id="sdk-live",
+        )
+
+        self.assertEqual(len(attached.kernel_callbacks), 1)
+        callback = attached.kernel_callbacks[0]
+        callback(SimpleNamespace(id="event-1"))  # type: ignore[operator]
+        callback(SimpleNamespace(id="event-2"))  # type: ignore[operator]
+
+        drained = controller.drain_kernel_events()
+
+        self.assertEqual(tuple(event.id for event in drained), ("event-1", "event-2"))
+        self.assertEqual(controller.drain_kernel_events(), ())
+
+    async def test_closes_kernel_event_callback_handle_with_attached_session(self) -> None:
+        attached = KernelCallbackAttachedSession()
+        controller = LiveSDKController(
+            attached,  # type: ignore[arg-type]
+            "",
+            session_id="sdk-live",
+        )
+        assert attached.callback_handle is not None
+
+        error = await controller.close_attached()
+
+        self.assertIsNone(error)
+        self.assertTrue(attached.callback_handle.closed)
+        self.assertEqual(attached.kernel_callbacks, [])
+        self.assertEqual(
+            attached.closed_with,
+            {"drain_memory_extractions_timeout_s": 0.1},
+        )
 
 
 if __name__ == "__main__":
