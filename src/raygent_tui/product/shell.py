@@ -576,6 +576,13 @@ class RenewedProductApp(App[None]):
                 base_state=self.base_state,
                 target=target,
             )
+        if raw == "/resume" or raw.startswith("/resume ") or raw.startswith("resume "):
+            target = raw.removeprefix("/resume").removeprefix("resume").strip()
+            return _resume_session_command_result(
+                state=self.state,
+                base_state=self.base_state,
+                target=target,
+            )
         if raw.startswith("/export artifact ") or raw.startswith("export artifact "):
             artifact_id = raw.removeprefix("/export artifact").removeprefix(
                 "export artifact"
@@ -614,7 +621,7 @@ class RenewedProductApp(App[None]):
             status="error",
             detail=(
                 "replay commands: /sessions, /objects, /matches, /select, "
-                "/artifacts, /search <query>, /export, /open, /reset; "
+                "/artifacts, /search <query>, /export, /open, /resume, /reset; "
                 "live prompt submit remains staged"
             ),
             state=self.state,
@@ -639,6 +646,13 @@ class RenewedProductApp(App[None]):
         if raw == "/open" or raw.startswith("/open ") or raw.startswith("open "):
             target = raw.removeprefix("/open").removeprefix("open").strip()
             return _open_replay_command_result(
+                state=self.state,
+                base_state=self.base_state,
+                target=target,
+            )
+        if raw == "/resume" or raw.startswith("/resume ") or raw.startswith("resume "):
+            target = raw.removeprefix("/resume").removeprefix("resume").strip()
+            return _resume_session_command_result(
                 state=self.state,
                 base_state=self.base_state,
                 target=target,
@@ -841,6 +855,8 @@ class RenewedProductApp(App[None]):
             return self.execute_replay_command(raw)
         if raw.startswith("/export ") or raw.startswith("export "):
             return self.execute_replay_command(raw)
+        if raw == "/resume" or raw.startswith("/resume ") or raw.startswith("resume "):
+            return self.execute_replay_command(raw)
         return None
 
     def _workspace_label(self) -> str:
@@ -860,11 +876,11 @@ class RenewedProductApp(App[None]):
             return (
                 "Message Raygent; /objects /matches /select /refresh /abort /search "
                 "/transcript search /task-output inspect /artifacts /export /reset "
-                "/allow selected /deny selected /goal"
+                "/resume /allow selected /deny selected /goal"
             )
         return (
             "Replay commands: /sessions, /objects, /matches, /select, /artifacts, "
-            "/search <query>, /export, /open, /reset"
+            "/search <query>, /export, /open, /resume, /reset"
         )
 
     def _select_object_command(
@@ -1067,7 +1083,11 @@ def _open_replay_command_result(
     session_id = target or "selected"
     if session_id == "selected":
         detail = state.selected_detail
-        session_id = detail.object_id if detail is not None and detail.kind == "session" else ""
+        session_id = (
+            detail.object_id
+            if detail is not None and detail.kind == "session"
+            else ""
+        )
     if not session_id:
         return ReplayShellCommandResult(
             command="open",
@@ -1100,6 +1120,82 @@ def _open_replay_command_result(
         detail=command,
         state=state,
     )
+
+
+def _resume_session_command_result(
+    *,
+    state: ProductShellState,
+    base_state: ProductShellState,
+    target: str,
+) -> ReplayShellCommandResult:
+    session_id = target or "selected"
+    if session_id == "selected":
+        detail = state.selected_detail
+        session_id = (
+            detail.object_id
+            if detail is not None and detail.kind == "session"
+            else ""
+        )
+    if not session_id:
+        return ReplayShellCommandResult(
+            command="resume",
+            status="error",
+            detail="usage: /resume <session-id|selected>",
+            state=state,
+        )
+    row = next(
+        (session for session in base_state.sessions if session.session_id == session_id),
+        None,
+    )
+    if row is None:
+        return ReplayShellCommandResult(
+            command="resume",
+            status="error",
+            detail=f"unknown session: {session_id}",
+            state=state,
+        )
+    continuity = next(
+        (
+            item
+            for item in base_state.session_continuity
+            if item.session_id == session_id
+        ),
+        None,
+    )
+    if continuity is None or not continuity.recovery_present:
+        return ReplayShellCommandResult(
+            command="resume",
+            status="error",
+            detail=f"session has no recovery handoff: {session_id}",
+            state=state,
+        )
+    parts = _resume_handoff_parts(continuity)
+    return ReplayShellCommandResult(
+        command="resume",
+        status="ok",
+        detail=(
+            f"resume handoff only: {session_id}; Raygent resume is not attached"
+            f"{'; ' + ', '.join(parts) if parts else ''}"
+        ),
+        state=state,
+    )
+
+
+def _resume_handoff_parts(continuity: object) -> tuple[str, ...]:
+    parts: list[str] = []
+    warning_count = getattr(continuity, "warning_count", 0)
+    if warning_count:
+        parts.append(f"warnings={warning_count}")
+    restored_route_count = getattr(continuity, "restored_route_count", 0)
+    if restored_route_count:
+        parts.append(f"routes={restored_route_count}")
+    task_output_status_count = getattr(continuity, "task_output_status_count", 0)
+    if task_output_status_count:
+        parts.append(f"task_outputs={task_output_status_count}")
+    improvement_chain_status = getattr(continuity, "improvement_chain_status", "")
+    if improvement_chain_status:
+        parts.append(f"improvement={improvement_chain_status}")
+    return tuple(parts)
 
 
 def _decision_parts(value: str) -> tuple[str, str]:

@@ -2718,16 +2718,7 @@ def _action_rows(
                 )
             )
     rows.extend(_runtime_object_action_rows(selected_object_id, object_details))
-    replay_handoff = _selected_replay_handoff_command(selected_object_id, sessions)
-    if replay_handoff is not None:
-        rows.append(
-            ActionRow(
-                action_id="action.open_replay",
-                label="Open Replay",
-                detail="Show the replay-open handoff command for the selected session.",
-                command="/open selected",
-            )
-        )
+    rows.extend(_session_handoff_action_rows(selected_object_id, sessions))
     return tuple(rows)
 
 
@@ -2738,17 +2729,50 @@ def _replay_action_rows(
     object_details: tuple[ObjectDetail, ...],
 ) -> tuple[ActionRow, ...]:
     rows: list[ActionRow] = []
-    if _selected_replay_handoff_command(selected_object_id, sessions) is not None:
+    rows.extend(
+        _session_handoff_action_rows(
+            selected_object_id,
+            sessions,
+            open_replay_tone="primary",
+        )
+    )
+    rows.extend(_runtime_object_action_rows(selected_object_id, object_details))
+    return tuple(rows)
+
+
+def _session_handoff_action_rows(
+    selected_object_id: str | None,
+    sessions: tuple[SessionRow, ...],
+    *,
+    open_replay_tone: ActionTone = "normal",
+) -> tuple[ActionRow, ...]:
+    row = _selected_session_row(selected_object_id, sessions)
+    if row is None:
+        return ()
+    continuity = _session_continuity_row(row)
+    rows: list[ActionRow] = []
+    if continuity.replay_openable:
         rows.append(
             ActionRow(
                 action_id="action.open_replay",
                 label="Open Replay",
                 detail="Show the replay-open handoff command for the selected session.",
                 command="/open selected",
-                tone="primary",
+                tone=open_replay_tone,
             )
         )
-    rows.extend(_runtime_object_action_rows(selected_object_id, object_details))
+    if continuity.recovery_present:
+        rows.append(
+            ActionRow(
+                action_id="action.resume_session",
+                label="Resume Handoff",
+                detail=(
+                    "Show recovery/resume handoff status; Raygent resume is "
+                    "not attached in this shell."
+                ),
+                command="/resume selected",
+            )
+        )
     return tuple(rows)
 
 
@@ -2818,15 +2842,22 @@ def _selected_replay_handoff_command(
     selected_object_id: str | None,
     sessions: tuple[SessionRow, ...],
 ) -> str | None:
-    if selected_object_id is None:
-        return None
-    row = next(
-        (session for session in sessions if session.object_key == selected_object_id),
-        None,
-    )
+    row = _selected_session_row(selected_object_id, sessions)
     if row is None:
         return None
     return session_replay_handoff_command(row)
+
+
+def _selected_session_row(
+    selected_object_id: str | None,
+    sessions: tuple[SessionRow, ...],
+) -> SessionRow | None:
+    if selected_object_id is None:
+        return None
+    return next(
+        (session for session in sessions if session.object_key == selected_object_id),
+        None,
+    )
 
 
 def _selected_pending_permission_id(

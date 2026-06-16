@@ -1136,6 +1136,10 @@ class ProductShellTests(unittest.TestCase):
         )
         self.assertEqual(tuple(row.session_id for row in result.state.sessions), ("sess-1",))
         self.assertIn("recovery=present", match.excerpt)
+        self.assertEqual(
+            tuple(row.action_id for row in state.actions),
+            ("action.open_replay", "action.resume_session"),
+        )
 
     def test_recovery_session_update_preserves_existing_session_fields(self) -> None:
         state = select_shell_object(
@@ -1211,6 +1215,48 @@ class ProductShellTests(unittest.TestCase):
             tuple(row.session_id for row in result.state.sessions),
             ("sess-1",),
         )
+
+    def test_resume_handoff_is_visible_and_non_executing(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    SessionInfoEvent(
+                        event_id="session",
+                        seq=1,
+                        session_id="sess-recover",
+                        title="Recoverable session",
+                        metadata=(
+                            ("runtime_descriptor_type", "recovery"),
+                            ("runtime_ref_kind", "recovery"),
+                            ("runtime_ref_id", "sess-recover:runtime-recovery"),
+                            ("transcript_path_present", True),
+                            ("warning_count", 2),
+                            ("restored_route_count", 3),
+                            ("task_output_status_count", 4),
+                            ("improvement_chain_status", "complete"),
+                        ),
+                    ),
+                )
+            ),
+            "sess-recover",
+        )
+        app = RenewedProductApp(state=state)
+
+        [action] = app.state.actions
+        result = app.execute_replay_command("/resume selected")
+        missing = app.execute_replay_command("/resume missing")
+
+        self.assertEqual(action.action_id, "action.resume_session")
+        self.assertEqual(action.command, "/resume selected")
+        self.assertIn("Raygent resume is not attached", action.detail)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.command, "resume")
+        self.assertIn("resume handoff only: sess-recover", result.detail)
+        self.assertIn("Raygent resume is not attached", result.detail)
+        self.assertIn("routes=3", result.detail)
+        self.assertIn("task_outputs=4", result.detail)
+        self.assertEqual(missing.status, "error")
+        self.assertEqual(missing.detail, "unknown session: missing")
 
     def test_replay_open_handoff_uses_selected_session_metadata(self) -> None:
         state = select_shell_object(
@@ -2576,6 +2622,40 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reset.command, "reset")
         self.assertEqual(app.search_query, "")
         self.assertGreater(len(reset.state.transcript), 0)
+        self.assertEqual(gateway.commands, [])
+
+    async def test_live_app_resume_handoff_stays_local(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sess-recover",
+                    repo="/repo",
+                    capabilities=("prompt.submit", "turn.abort"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-recovery",
+                    seq=2,
+                    session_id="sess-recover",
+                    title="Recoverable live session",
+                    metadata=(
+                        ("runtime_descriptor_type", "recovery"),
+                        ("runtime_ref_kind", "recovery"),
+                        ("restored_route_count", 2),
+                    ),
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live",
+        )
+        app.select_object("sess-recover")
+
+        result = await app.execute_composer_command("/resume selected")
+
+        self.assertEqual(result.status, "ok")
+        self.assertIn("resume handoff only: sess-recover", result.detail)
         self.assertEqual(gateway.commands, [])
 
     async def test_live_app_composer_keeps_safe_artifact_commands_local(self) -> None:
