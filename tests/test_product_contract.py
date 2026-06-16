@@ -9,6 +9,7 @@ from raygent_tui.product import (
     ApprovalResultEvent,
     ArtifactAvailableEvent,
     ArtifactCatalogRow,
+    CatalogGroupRow,
     DecisionChoice,
     ExportSummaryCommand,
     FakeProductGateway,
@@ -33,6 +34,7 @@ from raygent_tui.product import (
     UserMessageEvent,
     artifact_catalog_rows,
     build_shell_state,
+    catalog_group_rows,
     command_to_dict,
     default_fake_events,
     diagnostic_events,
@@ -263,6 +265,9 @@ class ProductContractTests(unittest.TestCase):
         self.assertIsInstance(catalog, ArtifactCatalogRow)
         self.assertEqual(catalog.artifact_id, "artifact-1")
         self.assertEqual(catalog.descriptor_type, "artifact")
+        [group] = catalog_group_rows(state)
+        self.assertIsInstance(group, CatalogGroupRow)
+        self.assertEqual(group.group_id, "artifacts")
 
     def test_goal_events_are_activity_events_not_transcript(self) -> None:
         status = GoalStatusEvent(

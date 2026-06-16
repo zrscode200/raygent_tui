@@ -15,6 +15,7 @@ from raygent_tui.product import (
     ArtifactCatalogRow,
     ArtifactRow,
     ArtifactAvailableEvent,
+    CatalogGroupRow,
     GatewayLogEvent,
     GatewayReadyEvent,
     GoalActionCommand,
@@ -42,6 +43,7 @@ from raygent_tui.product import (
     WorkerRow,
     artifact_catalog_rows,
     build_shell_state,
+    catalog_group_rows,
     default_fake_events,
     object_detail_for_id,
     object_navigation_rows,
@@ -560,6 +562,96 @@ class ProductShellTests(unittest.TestCase):
             ("artifact", "output-1"),
             tuple((match.kind, match.object_id) for match in result.matches),
         )
+
+    def test_artifact_catalog_marks_fallback_and_groups_current_state(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    GatewayReadyEvent(
+                        event_id="gateway",
+                        seq=1,
+                        session_id="session-1",
+                        capabilities=("prompt.submit",),
+                    ),
+                    SessionInfoEvent(
+                        event_id="session",
+                        seq=2,
+                        session_id="session-1",
+                        title="Live session",
+                    ),
+                    RuntimeObjectEvent(
+                        event_id="task",
+                        seq=3,
+                        object_kind="task",
+                        object_id="task-1",
+                        session_id="session-1",
+                        state="running",
+                        label="Collect evidence",
+                    ),
+                    ArtifactAvailableEvent(
+                        event_id="artifact-fallback",
+                        seq=4,
+                        artifact_id="artifact-1",
+                        kind="summary",
+                        session_id="session-1",
+                        status="available",
+                        summary="legacy replay artifact",
+                        metadata=(("access_token", "hidden-access-token"),),
+                    ),
+                    ArtifactAvailableEvent(
+                        event_id="artifact-descriptor",
+                        seq=5,
+                        artifact_id="artifact-2",
+                        kind="artifact",
+                        session_id="session-1",
+                        status="available",
+                        summary="descriptor artifact",
+                        metadata=(("runtime_descriptor_type", "artifact"),),
+                    ),
+                )
+            ),
+            "artifact-1",
+        )
+
+        catalog_by_id = {row.artifact_id: row for row in state.artifact_catalog}
+        groups = {row.group_id: row for row in state.catalog_groups}
+        fallback_result = search_shell_state(state, "source:fallback")
+        fallback_match = next(
+            match for match in fallback_result.matches if match.kind == "artifact"
+        )
+        fallback_navigation = next(
+            row
+            for row in state.object_navigation
+            if row.kind == "artifact" and row.object_id == "artifact-1"
+        )
+        rendered = "\n".join(state.inspector_lines)
+
+        self.assertTrue(
+            all(isinstance(row, CatalogGroupRow) for row in groups.values())
+        )
+        self.assertEqual(catalog_group_rows(state), state.catalog_groups)
+        self.assertFalse(catalog_by_id["artifact-1"].descriptor_backed)
+        self.assertEqual(catalog_by_id["artifact-1"].source_label, "fallback")
+        self.assertIn("source:fallback", catalog_by_id["artifact-1"].facets)
+        self.assertIn(
+            "descriptor:unavailable",
+            catalog_by_id["artifact-1"].facets,
+        )
+        self.assertTrue(catalog_by_id["artifact-2"].descriptor_backed)
+        self.assertEqual(catalog_by_id["artifact-2"].source_label, "runtime_identity")
+        self.assertEqual(fallback_match.title, "Artifact: summary fallback")
+        self.assertIn("source=fallback", fallback_match.excerpt)
+        self.assertIn("catalog source: product fallback", rendered)
+        self.assertIn("product fallback", fallback_navigation.summary)
+        self.assertEqual(groups["sessions"].count, 1)
+        self.assertIn("live=1", groups["sessions"].summary)
+        self.assertEqual(groups["tasks"].count, 1)
+        self.assertIn("running=1", groups["tasks"].summary)
+        self.assertEqual(groups["artifacts"].count, 2)
+        self.assertIn("descriptor=1", groups["artifacts"].summary)
+        self.assertIn("fallback=1", groups["artifacts"].summary)
+        self.assertIn("artifact_source:fallback=1", groups["artifacts"].facets)
+        self.assertNotIn("hidden-access-token", rendered)
 
     def test_selected_live_goal_exposes_visible_goal_actions(self) -> None:
         state = select_shell_object(

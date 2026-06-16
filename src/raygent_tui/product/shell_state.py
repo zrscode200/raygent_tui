@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import PurePath
 from shlex import quote as shell_quote
@@ -156,6 +157,8 @@ class ArtifactCatalogRow:
     descriptor_type: str = ""
     runtime_ref: str = ""
     lifecycle: str = ""
+    descriptor_backed: bool = False
+    source_label: str = "fallback"
     path_present: bool | None = None
     uri_present: bool | None = None
     store_kind: str = ""
@@ -165,6 +168,15 @@ class ArtifactCatalogRow:
     next_offset: int | None = None
     truncated_before: bool | None = None
     truncated_after: bool | None = None
+    facets: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CatalogGroupRow:
+    group_id: str
+    label: str
+    count: int
+    summary: str
     facets: tuple[str, ...] = ()
 
 
@@ -381,6 +393,10 @@ class ProductShellState:
     @property
     def artifact_catalog(self) -> tuple[ArtifactCatalogRow, ...]:
         return artifact_catalog_rows(self)
+
+    @property
+    def catalog_groups(self) -> tuple[CatalogGroupRow, ...]:
+        return catalog_group_rows(self)
 
     @property
     def inspector_summary(self) -> InspectorSummary | None:
@@ -1544,6 +1560,62 @@ def artifact_catalog_rows(state: ProductShellState) -> tuple[ArtifactCatalogRow,
     return tuple(_artifact_catalog_row(row) for row in state.artifacts)
 
 
+def catalog_group_rows(state: ProductShellState) -> tuple[CatalogGroupRow, ...]:
+    rows: list[CatalogGroupRow] = []
+    if state.sessions:
+        session_kinds = _count_by(row.kind for row in state.sessions)
+        rows.append(
+            CatalogGroupRow(
+                group_id="sessions",
+                label="Sessions",
+                count=len(state.sessions),
+                summary=_group_summary("session", len(state.sessions), session_kinds),
+                facets=_group_facets("session", session_kinds),
+            )
+        )
+    if state.tasks:
+        task_states = _count_by(row.state for row in state.tasks if row.state)
+        rows.append(
+            CatalogGroupRow(
+                group_id="tasks",
+                label="Tasks",
+                count=len(state.tasks),
+                summary=_group_summary("task", len(state.tasks), task_states),
+                facets=_group_facets("task", task_states),
+            )
+        )
+    artifact_catalog = artifact_catalog_rows(state)
+    if artifact_catalog:
+        artifact_facets = _count_by(
+            (
+                "descriptor"
+                if row.descriptor_backed
+                else "fallback"
+            )
+            for row in artifact_catalog
+        )
+        rows.append(
+            CatalogGroupRow(
+                group_id="artifacts",
+                label="Artifacts",
+                count=len(artifact_catalog),
+                summary=_group_summary(
+                    "artifact",
+                    len(artifact_catalog),
+                    artifact_facets,
+                ),
+                facets=(
+                    *_group_facets(
+                        "artifact",
+                        _count_by(row.kind for row in artifact_catalog),
+                    ),
+                    *_group_facets("artifact_source", artifact_facets),
+                ),
+            )
+        )
+    return tuple(rows)
+
+
 def inspector_summary_for_detail(detail: ObjectDetail) -> InspectorSummary:
     return InspectorSummary(
         object_id=detail.object_id,
@@ -1638,14 +1710,37 @@ def _navigation_summary(detail: ObjectDetail) -> str:
 def _artifact_navigation_summary(detail: ObjectDetail) -> str:
     catalog = _line_value(detail.lines, "catalog:")
     bounds = _line_value(detail.lines, "task output bounds:")
+    source = _line_value(detail.lines, "catalog source:")
     status = _line_value(detail.lines, "status:")
     summary = _line_value(detail.lines, "summary:")
-    parts = tuple(value for value in (catalog, bounds, status or summary) if value)
+    parts = tuple(
+        value for value in (catalog, bounds or source, status or summary) if value
+    )
     if parts:
         return " | ".join(parts[:2])
     if detail.lines:
         return detail.lines[0]
     return detail.object_id
+
+
+def _count_by(values: Iterable[str]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for value in values:
+        if not isinstance(value, str) or not value:
+            continue
+        counts[value] = counts.get(value, 0) + 1
+    return counts
+
+
+def _group_summary(label: str, count: int, counts: dict[str, int]) -> str:
+    noun = label if count == 1 else f"{label}s"
+    parts = [f"{count} {noun}"]
+    parts.extend(f"{key}={value}" for key, value in sorted(counts.items()))
+    return " | ".join(parts)
+
+
+def _group_facets(prefix: str, counts: dict[str, int]) -> tuple[str, ...]:
+    return tuple(f"{prefix}:{key}={value}" for key, value in sorted(counts.items()))
 
 
 def _inspector_summary_line(detail: ObjectDetail) -> str:
@@ -1945,6 +2040,8 @@ def _artifact_catalog_row(row: ArtifactRow) -> ArtifactCatalogRow:
     ref_kind = _metadata_str(values, "runtime_ref_kind") or ""
     ref_id = _metadata_str(values, "runtime_ref_id") or ""
     runtime_ref = f"{ref_kind}:{ref_id}" if ref_kind and ref_id else ref_kind or ref_id
+    descriptor_backed = bool(descriptor_type or runtime_ref)
+    source_label = "runtime_identity" if descriptor_backed else "fallback"
     lifecycle = (
         _metadata_str(values, "runtime_native_status")
         or _metadata_str(values, "runtime_lifecycle_category")
@@ -1972,6 +2069,8 @@ def _artifact_catalog_row(row: ArtifactRow) -> ArtifactCatalogRow:
         row,
         descriptor_type=descriptor_type,
         runtime_ref_kind=ref_kind,
+        descriptor_backed=descriptor_backed,
+        source_label=source_label,
         lifecycle=lifecycle,
         owner_id=owner_id,
         path_present=path_present,
@@ -1995,6 +2094,8 @@ def _artifact_catalog_row(row: ArtifactRow) -> ArtifactCatalogRow:
         descriptor_type=descriptor_type,
         runtime_ref=runtime_ref,
         lifecycle=lifecycle,
+        descriptor_backed=descriptor_backed,
+        source_label=source_label,
         path_present=path_present,
         uri_present=uri_present,
         store_kind=store_kind,
@@ -2013,6 +2114,8 @@ def _artifact_catalog_facets(
     *,
     descriptor_type: str,
     runtime_ref_kind: str,
+    descriptor_backed: bool,
+    source_label: str,
     lifecycle: str,
     owner_id: str,
     path_present: bool | None,
@@ -2034,6 +2137,9 @@ def _artifact_catalog_facets(
         facets.append(f"owner:{owner_id}")
     if descriptor_type:
         facets.append(f"descriptor:{descriptor_type}")
+    elif not descriptor_backed:
+        facets.append("descriptor:unavailable")
+    facets.append(f"source:{source_label}")
     if runtime_ref_kind:
         facets.append(f"runtime:{runtime_ref_kind}")
     if lifecycle:
@@ -2067,7 +2173,10 @@ def _artifact_catalog_detail_lines(
         parts.append(f"descriptor={catalog.descriptor_type}")
     if catalog.lifecycle:
         parts.append(f"lifecycle={catalog.lifecycle}")
-    lines = [f"catalog: {', '.join(parts)}"]
+    lines = [
+        f"catalog: {', '.join(parts)}",
+        f"catalog source: {_artifact_catalog_source_label(catalog)}",
+    ]
     if catalog.facets:
         lines.append(f"catalog facets: {', '.join(catalog.facets)}")
     bounds = _task_output_bounds_line(catalog)
@@ -2079,7 +2188,7 @@ def _artifact_catalog_detail_lines(
 def _artifact_search_title(catalog: ArtifactCatalogRow) -> str:
     if catalog.descriptor_type:
         return f"Artifact: {catalog.kind} descriptor"
-    return f"Artifact: {catalog.kind}"
+    return f"Artifact: {catalog.kind} fallback"
 
 
 def _artifact_search_excerpt(catalog: ArtifactCatalogRow) -> str:
@@ -2088,6 +2197,7 @@ def _artifact_search_excerpt(catalog: ArtifactCatalogRow) -> str:
         parts.append(catalog.summary)
     if catalog.owner_id:
         parts.append(f"owner={catalog.owner_id}")
+    parts.append(f"source={catalog.source_label}")
     if catalog.lifecycle:
         parts.append(f"lifecycle={catalog.lifecycle}")
     bounds = _task_output_bounds_line(catalog)
@@ -2100,6 +2210,12 @@ def _artifact_search_excerpt(catalog: ArtifactCatalogRow) -> str:
     if parts:
         return " | ".join(parts)
     return catalog.status or catalog.kind
+
+
+def _artifact_catalog_source_label(catalog: ArtifactCatalogRow) -> str:
+    if catalog.descriptor_backed:
+        return "runtime identity descriptor"
+    return "product fallback"
 
 
 def _task_output_bounds_line(catalog: ArtifactCatalogRow) -> str | None:
@@ -2707,6 +2823,7 @@ def _artifact_catalog_search_values(row: ArtifactRow) -> tuple[object, ...]:
         catalog.descriptor_type,
         catalog.runtime_ref,
         catalog.lifecycle,
+        catalog.source_label,
         catalog.owner_id,
         catalog.store_kind,
         catalog.bytes_total,
@@ -2812,6 +2929,7 @@ __all__ = [
     "ActivityRow",
     "ArtifactCatalogRow",
     "ArtifactRow",
+    "CatalogGroupRow",
     "DiagnosticRow",
     "GoalRow",
     "InspectorSummary",
@@ -2826,6 +2944,7 @@ __all__ = [
     "WorkerRow",
     "artifact_catalog_rows",
     "build_shell_state",
+    "catalog_group_rows",
     "inspector_summary_for_detail",
     "object_detail_for_id",
     "object_navigation_rows",
