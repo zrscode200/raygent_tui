@@ -90,6 +90,7 @@ from raygent_tui.product.shell_state import (
     TaskRow,
     SearchMatch,
     SessionKind,
+    SessionContinuityRow,
     SessionRow,
     ShellSearchResult,
     TranscriptRow,
@@ -102,6 +103,7 @@ from raygent_tui.product.shell_state import (
     object_navigation_rows,
     search_shell_state,
     select_shell_object,
+    session_continuity_rows,
 )
 
 __all__ = [
@@ -155,6 +157,7 @@ __all__ = [
     "SearchMatch",
     "SelectObjectCommand",
     "SessionKind",
+    "SessionContinuityRow",
     "SessionRow",
     "SessionInfoEvent",
     "SetModelProfileCommand",
@@ -195,6 +198,7 @@ __all__ = [
     "runtime_identity_snapshot_to_events",
     "search_shell_state",
     "select_shell_object",
+    "session_continuity_rows",
     "session_discovery_to_events",
     "task_output_reference_to_event",
     "transcript_events",

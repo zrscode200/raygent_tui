@@ -252,6 +252,28 @@ class SessionRow:
 
 
 @dataclass(frozen=True)
+class SessionContinuityRow:
+    session_id: str
+    object_key: str
+    title: str
+    kind: SessionKind
+    status: str
+    source_label: str
+    continuity_status: str
+    event_id: str
+    replay_openable: bool = False
+    transcript_path_present: bool | None = None
+    runtime_identity: bool = False
+    recovery_present: bool = False
+    warning_count: int = 0
+    sidechain_agent_count: int = 0
+    restored_route_count: int = 0
+    task_output_status_count: int = 0
+    improvement_chain_status: str = ""
+    facets: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class ActionRow:
     action_id: str
     label: str
@@ -391,6 +413,10 @@ class ProductShellState:
         return object_navigation_rows(self)
 
     @property
+    def session_continuity(self) -> tuple[SessionContinuityRow, ...]:
+        return session_continuity_rows(self)
+
+    @property
     def artifact_catalog(self) -> tuple[ArtifactCatalogRow, ...]:
         return artifact_catalog_rows(self)
 
@@ -492,6 +518,7 @@ def build_shell_state(
                 capabilities=capabilities,
                 metadata=metadata,
             )
+            continuity = _session_continuity_row(session_row)
             _upsert_session_row(
                 sessions,
                 session_indexes,
@@ -512,6 +539,7 @@ def build_shell_state(
                         f"cwd: {event.cwd or row_repo}",
                         f"provider: {row_provider_model}",
                         f"capabilities: {', '.join(capabilities) or 'none'}",
+                        *_session_continuity_detail_lines(continuity),
                         *_metadata_lines(metadata),
                         _session_handoff_line(session_row),
                     ),
@@ -1265,12 +1293,14 @@ def search_shell_state(
 
     for row in state.sessions:
         object_key = row.object_key
+        continuity = _session_continuity_row(row)
         if _search_match(
             normalized_query,
             row.title,
             row.repo,
             row.provider_model,
             row.session_id,
+            *_session_continuity_search_values(row),
             *_metadata_search_values(row.metadata),
         ):
             matches.append(
@@ -1278,7 +1308,7 @@ def search_shell_state(
                     object_id=row.session_id,
                     kind="session",
                     title=row.title,
-                    excerpt=row.repo,
+                    excerpt=_session_search_excerpt(continuity),
                     event_id=row.event_id,
                     object_key=object_key,
                 )
@@ -1554,6 +1584,10 @@ def object_navigation_rows(state: ProductShellState) -> tuple[NavigationRow, ...
             )
         )
     return tuple(rows)
+
+
+def session_continuity_rows(state: ProductShellState) -> tuple[SessionContinuityRow, ...]:
+    return tuple(_session_continuity_row(row) for row in state.sessions)
 
 
 def artifact_catalog_rows(state: ProductShellState) -> tuple[ArtifactCatalogRow, ...]:
@@ -2009,6 +2043,219 @@ def _worker_detail(row: WorkerRow) -> ObjectDetail:
         event_id=row.event_id,
         session_id=row.session_id,
     )
+
+
+def _session_continuity_row(row: SessionRow) -> SessionContinuityRow:
+    values = dict(_safe_metadata(row.metadata))
+    source_label = (
+        _metadata_str(values, "index_source")
+        or _metadata_str(values, "source")
+        or row.kind
+    )
+    handoff_command = session_replay_handoff_command(row) or ""
+    transcript_path_present = _session_transcript_path_present(values)
+    runtime_identity = (
+        values.get("runtime_identity") is True
+        or _metadata_int(values, "runtime_identity_descriptor_count") is not None
+    )
+    warning_count = (
+        _metadata_int(values, "warning_count")
+        or _metadata_int(values, "runtime_identity_warning_count")
+        or 0
+    )
+    sidechain_agent_count = _metadata_int(values, "sidechain_agent_count") or 0
+    if _metadata_bool(values, "is_sidechain") is True and sidechain_agent_count == 0:
+        sidechain_agent_count = 1
+    restored_route_count = _metadata_int(values, "restored_route_count") or 0
+    task_output_status_count = _metadata_int(values, "task_output_status_count") or 0
+    improvement_chain_status = _metadata_str(values, "improvement_chain_status") or ""
+    recovery_present = (
+        _metadata_str(values, "runtime_descriptor_type") == "recovery"
+        or restored_route_count > 0
+        or task_output_status_count > 0
+        or bool(improvement_chain_status)
+    )
+    continuity_status = _session_continuity_status(
+        row,
+        recovery_present=recovery_present,
+        replay_openable=bool(handoff_command),
+        values=values,
+    )
+    facets = _session_continuity_facets(
+        row,
+        source_label=source_label,
+        continuity_status=continuity_status,
+        replay_openable=bool(handoff_command),
+        transcript_path_present=transcript_path_present,
+        runtime_identity=runtime_identity,
+        recovery_present=recovery_present,
+        warning_count=warning_count,
+        sidechain_agent_count=sidechain_agent_count,
+        restored_route_count=restored_route_count,
+        task_output_status_count=task_output_status_count,
+        improvement_chain_status=improvement_chain_status,
+    )
+    return SessionContinuityRow(
+        session_id=row.session_id,
+        object_key=row.object_key,
+        title=row.title,
+        kind=row.kind,
+        status=row.status,
+        source_label=source_label,
+        continuity_status=continuity_status,
+        event_id=row.event_id,
+        replay_openable=bool(handoff_command),
+        transcript_path_present=transcript_path_present,
+        runtime_identity=runtime_identity,
+        recovery_present=recovery_present,
+        warning_count=warning_count,
+        sidechain_agent_count=sidechain_agent_count,
+        restored_route_count=restored_route_count,
+        task_output_status_count=task_output_status_count,
+        improvement_chain_status=improvement_chain_status,
+        facets=facets,
+    )
+
+
+def _session_transcript_path_present(values: dict[str, object]) -> bool | None:
+    explicit = _metadata_bool(values, "transcript_path_present")
+    if explicit is not None:
+        return explicit
+    for key in ("transcript_path", "runtime_transcript_path"):
+        value = _metadata_str(values, key)
+        if value:
+            return True
+    return None
+
+
+def _session_continuity_status(
+    row: SessionRow,
+    *,
+    recovery_present: bool,
+    replay_openable: bool,
+    values: dict[str, object],
+) -> str:
+    if recovery_present:
+        return "recoverable"
+    if (
+        _metadata_bool(values, "closed") is True
+        or _metadata_bool(values, "runtime_closed") is True
+    ):
+        return "closed"
+    if replay_openable:
+        return "replayable"
+    if row.status:
+        return row.status
+    return row.kind
+
+
+def _session_continuity_facets(
+    row: SessionRow,
+    *,
+    source_label: str,
+    continuity_status: str,
+    replay_openable: bool,
+    transcript_path_present: bool | None,
+    runtime_identity: bool,
+    recovery_present: bool,
+    warning_count: int,
+    sidechain_agent_count: int,
+    restored_route_count: int,
+    task_output_status_count: int,
+    improvement_chain_status: str,
+) -> tuple[str, ...]:
+    facets = [
+        f"session:{row.kind}",
+        f"status:{continuity_status}",
+        f"source:{source_label}",
+    ]
+    if replay_openable:
+        facets.append("handoff:replay_open")
+    if transcript_path_present is not None:
+        facets.append(
+            f"transcript:{'present' if transcript_path_present else 'missing'}"
+        )
+    if runtime_identity:
+        facets.append("runtime_identity:present")
+    if recovery_present:
+        facets.append("recovery:present")
+    if warning_count:
+        facets.append(f"warnings:{warning_count}")
+    if sidechain_agent_count:
+        facets.append(f"sidechains:{sidechain_agent_count}")
+    if restored_route_count:
+        facets.append(f"restored_routes:{restored_route_count}")
+    if task_output_status_count:
+        facets.append(f"task_outputs:{task_output_status_count}")
+    if improvement_chain_status:
+        facets.append(f"improvement:{improvement_chain_status}")
+    return tuple(dict.fromkeys(facets))
+
+
+def _session_continuity_detail_lines(
+    continuity: SessionContinuityRow,
+) -> tuple[str, ...]:
+    lines = [
+        (
+            "continuity: "
+            f"{continuity.continuity_status}, source={continuity.source_label}"
+        )
+    ]
+    if continuity.transcript_path_present is not None:
+        lines.append(
+            "transcript: "
+            f"{'present' if continuity.transcript_path_present else 'missing'}"
+        )
+    if continuity.replay_openable:
+        lines.append("handoff: replay open available")
+    if continuity.runtime_identity:
+        lines.append("runtime identity: present")
+    if continuity.recovery_present:
+        parts: list[str] = []
+        if continuity.warning_count:
+            parts.append(f"warnings={continuity.warning_count}")
+        if continuity.restored_route_count:
+            parts.append(f"routes={continuity.restored_route_count}")
+        if continuity.task_output_status_count:
+            parts.append(f"task_outputs={continuity.task_output_status_count}")
+        if continuity.improvement_chain_status:
+            parts.append(f"improvement={continuity.improvement_chain_status}")
+        lines.append(f"recovery: {', '.join(parts) if parts else 'present'}")
+    if continuity.sidechain_agent_count:
+        lines.append(f"lineage: sidechains={continuity.sidechain_agent_count}")
+    if continuity.facets:
+        lines.append(f"continuity facets: {', '.join(continuity.facets)}")
+    return tuple(lines)
+
+
+def _session_continuity_search_values(row: SessionRow) -> tuple[object, ...]:
+    continuity = _session_continuity_row(row)
+    return (
+        continuity.source_label,
+        continuity.continuity_status,
+        continuity.warning_count,
+        continuity.sidechain_agent_count,
+        continuity.restored_route_count,
+        continuity.task_output_status_count,
+        continuity.improvement_chain_status,
+        *continuity.facets,
+    )
+
+
+def _session_search_excerpt(continuity: SessionContinuityRow) -> str:
+    parts = [
+        continuity.continuity_status,
+        f"source={continuity.source_label}",
+    ]
+    if continuity.replay_openable:
+        parts.append("handoff=replay_open")
+    if continuity.recovery_present:
+        parts.append("recovery=present")
+    if continuity.warning_count:
+        parts.append(f"warnings={continuity.warning_count}")
+    if continuity.sidechain_agent_count:
+        parts.append(f"sidechains={continuity.sidechain_agent_count}")
+    return " | ".join(parts)
 
 
 def _artifact_detail(row: ArtifactRow) -> ObjectDetail:
@@ -2937,6 +3184,7 @@ __all__ = [
     "ProductShellState",
     "SearchMatch",
     "SessionKind",
+    "SessionContinuityRow",
     "SessionRow",
     "ShellSearchResult",
     "TaskRow",
@@ -2950,5 +3198,6 @@ __all__ = [
     "object_navigation_rows",
     "search_shell_state",
     "select_shell_object",
+    "session_continuity_rows",
     "session_replay_handoff_command",
 ]

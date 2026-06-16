@@ -26,6 +26,8 @@ from raygent_tui.product import (
     ResumeSessionCommand,
     RuntimeObjectEvent,
     SelectObjectCommand,
+    SessionContinuityRow,
+    SessionInfoEvent,
     SetModelProfileCommand,
     SubmitPromptCommand,
     TaskOutputInspectCommand,
@@ -41,6 +43,7 @@ from raygent_tui.product import (
     event_to_dict,
     is_transcript_event,
     product_object_key,
+    session_continuity_rows,
     transcript_events,
 )
 
@@ -268,6 +271,35 @@ class ProductContractTests(unittest.TestCase):
         [group] = catalog_group_rows(state)
         self.assertIsInstance(group, CatalogGroupRow)
         self.assertEqual(group.group_id, "artifacts")
+
+    def test_session_continuity_row_is_exported_from_product_contract(self) -> None:
+        state = build_shell_state(
+            (
+                GatewayReadyEvent(
+                    event_id="gateway",
+                    seq=1,
+                    session_id="session-1",
+                    capabilities=("session.open", "session.replay"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-1",
+                    seq=2,
+                    session_id="session-1",
+                    title="Replay session",
+                    metadata=(
+                        ("index_source", "replay.discovery"),
+                        ("transcript_path", "/repo/session.jsonl"),
+                    ),
+                ),
+            )
+        )
+
+        [continuity] = session_continuity_rows(state)
+
+        self.assertIsInstance(continuity, SessionContinuityRow)
+        self.assertEqual(continuity.session_id, "session-1")
+        self.assertTrue(continuity.replay_openable)
+        self.assertIn("handoff:replay_open", continuity.facets)
 
     def test_goal_events_are_activity_events_not_transcript(self) -> None:
         status = GoalStatusEvent(

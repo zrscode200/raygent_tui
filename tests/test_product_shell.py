@@ -32,6 +32,7 @@ from raygent_tui.product import (
     ProductShellState,
     RefreshLiveCommand,
     RuntimeObjectEvent,
+    SessionContinuityRow,
     SessionInfoEvent,
     StatusNoticeEvent,
     SubmitPromptCommand,
@@ -50,6 +51,7 @@ from raygent_tui.product import (
     search_shell_state,
     select_shell_object,
     replay_workspace_to_events,
+    session_continuity_rows,
     session_discovery_to_events,
 )
 from raygent_tui.product.shell import (
@@ -1057,6 +1059,83 @@ class ProductShellTests(unittest.TestCase):
         result = search_shell_state(state, "transcript_path")
 
         self.assertEqual(tuple(row.session_id for row in result.state.sessions), ("sess-1",))
+
+    def test_session_continuity_rows_summarize_recovery_and_handoffs(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    GatewayReadyEvent(
+                        event_id="gateway",
+                        seq=1,
+                        session_id="sess-1",
+                        repo="/repo",
+                        capabilities=("session.open", "session.replay"),
+                    ),
+                    SessionInfoEvent(
+                        event_id="session",
+                        seq=2,
+                        session_id="sess-1",
+                        title="Recoverable session",
+                        repo="/repo",
+                        metadata=(
+                            ("index_source", "replay.discovery"),
+                            (
+                                "transcript_path",
+                                "/repo/.raygent/transcripts/session.jsonl",
+                            ),
+                            ("runtime_identity", True),
+                            ("runtime_identity_descriptor_count", 5),
+                            ("runtime_descriptor_type", "recovery"),
+                            ("transcript_path_present", True),
+                            ("warning_count", 2),
+                            ("sidechain_agent_count", 1),
+                            ("restored_route_count", 3),
+                            ("task_output_status_count", 4),
+                            ("improvement_chain_status", "complete"),
+                        ),
+                    ),
+                )
+            ),
+            "sess-1",
+        )
+
+        [continuity] = state.session_continuity
+        rendered = "\n".join(state.inspector_lines)
+        result = search_shell_state(state, "recovery:present")
+        match = next(match for match in result.matches if match.kind == "session")
+
+        self.assertIsInstance(continuity, SessionContinuityRow)
+        self.assertEqual(session_continuity_rows(state), state.session_continuity)
+        self.assertEqual(continuity.session_id, "sess-1")
+        self.assertEqual(continuity.object_key, state.sessions[0].object_key)
+        self.assertEqual(continuity.continuity_status, "recoverable")
+        self.assertEqual(continuity.source_label, "replay.discovery")
+        self.assertTrue(continuity.replay_openable)
+        self.assertTrue(continuity.transcript_path_present)
+        self.assertTrue(continuity.runtime_identity)
+        self.assertTrue(continuity.recovery_present)
+        self.assertEqual(continuity.warning_count, 2)
+        self.assertEqual(continuity.sidechain_agent_count, 1)
+        self.assertEqual(continuity.restored_route_count, 3)
+        self.assertEqual(continuity.task_output_status_count, 4)
+        self.assertEqual(continuity.improvement_chain_status, "complete")
+        self.assertIn("status:recoverable", continuity.facets)
+        self.assertIn("source:replay.discovery", continuity.facets)
+        self.assertIn("handoff:replay_open", continuity.facets)
+        self.assertIn("transcript:present", continuity.facets)
+        self.assertIn("runtime_identity:present", continuity.facets)
+        self.assertIn("recovery:present", continuity.facets)
+        self.assertIn("sidechains:1", continuity.facets)
+        self.assertIn("restored_routes:3", continuity.facets)
+        self.assertIn("task_outputs:4", continuity.facets)
+        self.assertIn("continuity: recoverable, source=replay.discovery", rendered)
+        self.assertIn("handoff: replay open available", rendered)
+        self.assertIn(
+            "recovery: warnings=2, routes=3, task_outputs=4, improvement=complete",
+            rendered,
+        )
+        self.assertEqual(tuple(row.session_id for row in result.state.sessions), ("sess-1",))
+        self.assertIn("recovery=present", match.excerpt)
 
     def test_replay_open_handoff_uses_selected_session_metadata(self) -> None:
         state = select_shell_object(
