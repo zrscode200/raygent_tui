@@ -35,6 +35,7 @@ from raygent_tui.product import (
     SubmitPromptCommand,
     TaskRow,
     ToolStartedEvent,
+    TranscriptSearchCommand,
     UserMessageEvent,
     WorkerRow,
     build_shell_state,
@@ -1861,6 +1862,15 @@ class FakeCommandGateway:
                     detail=command.session_id or "session",
                 ),
             )
+        if isinstance(command, TranscriptSearchCommand):
+            return (
+                StatusNoticeEvent(
+                    event_id=f"fake-{seq_start:03d}",
+                    seq=seq_start,
+                    title="transcript search complete",
+                    detail=command.query,
+                ),
+            )
         if isinstance(command, PermissionDecisionCommand):
             return (
                 PermissionResultEvent(
@@ -1924,6 +1934,30 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0].type, "status.notice")
         self.assertEqual(runner.state.status, "refreshed")
 
+    async def test_transcript_search_appends_gateway_status_to_state(self) -> None:
+        gateway = FakeCommandGateway()
+        runner = ProductShellCommandRunner(
+            gateway=gateway,
+            events=(
+                GatewayReadyEvent(
+                    event_id="ready",
+                    seq=1,
+                    session_id="session-1",
+                    capabilities=("prompt.submit",),
+                ),
+            ),
+        )
+
+        events = await runner.search_transcript("needle", max_results=3)
+
+        command = gateway.commands[0]
+        self.assertIsInstance(command, TranscriptSearchCommand)
+        self.assertEqual(command.query, "needle")
+        self.assertEqual(command.session_id, "session-1")
+        self.assertEqual(command.max_results, 3)
+        self.assertEqual(events[0].type, "status.notice")
+        self.assertEqual(runner.state.status, "transcript search complete")
+
     async def test_runner_requires_gateway_command_handler(self) -> None:
         runner = ProductShellCommandRunner(gateway=object())
 
@@ -1965,6 +1999,19 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.command, "refresh")
         self.assertIsInstance(gateway.commands[0], RefreshLiveCommand)
         self.assertEqual(app.state.status, "refreshed")
+
+    async def test_live_app_composer_runs_runtime_transcript_search(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(events=(), gateway=gateway, mode_label="live")
+
+        result = await app.execute_composer_command("/transcript search needle")
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.command, "transcript.search")
+        command = gateway.commands[0]
+        self.assertIsInstance(command, TranscriptSearchCommand)
+        self.assertEqual(command.query, "needle")
+        self.assertEqual(app.state.status, "transcript search complete")
 
     async def test_live_app_reset_preserves_workspace_identity(self) -> None:
         gateway = FakeCommandGateway()

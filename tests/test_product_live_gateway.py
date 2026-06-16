@@ -4,6 +4,7 @@ import asyncio
 import unittest
 from dataclasses import dataclass
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from raygent_tui.domain import (
     DecisionSummary,
@@ -21,6 +22,7 @@ from raygent_tui.product import (
     ProductLiveGateway,
     RefreshLiveCommand,
     SubmitPromptCommand,
+    TranscriptSearchCommand,
     build_shell_state,
     event_to_dict,
     kernel_event_to_product_event,
@@ -286,6 +288,24 @@ class FakeGoalController(FakeLiveController):
         super().__init__()
         self.goal_runtime = runtime
         self.has_goal_runtime = True
+
+
+class TranscriptSearchController(FakeLiveController):
+    session_id = "sdk-session"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.transcript_store = object()
+        self.transcript_scope = SimpleNamespace(
+            session_id="sdk-session",
+            runtime_session_id="runtime-1",
+        )
+        self.attached = SimpleNamespace(
+            handles=SimpleNamespace(
+                transcript_store=self.transcript_store,
+                transcript_scope=self.transcript_scope,
+            )
+        )
 
 
 class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
@@ -987,6 +1007,82 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("limit", missing[0].title.lower())
         self.assertEqual(invalid[0].type, "status.notice")
         self.assertEqual(invalid[0].severity, "error")
+
+    async def test_transcript_search_uses_attached_store_and_maps_results(self) -> None:
+        controller = TranscriptSearchController()
+        gateway = ProductLiveGateway(controller)
+        captured: dict[str, object] = {}
+
+        async def fake_search(store: object, **kwargs: object) -> object:
+            captured["store"] = store
+            captured.update(kwargs)
+            return SimpleNamespace(
+                matches=(
+                    SimpleNamespace(
+                        session_id="sdk-session",
+                        entry_id="entry-1",
+                        role="assistant",
+                        snippet="bounded match",
+                        score=10,
+                        order=1,
+                        created_at=12.5,
+                        runtime_session_id="runtime-1",
+                        source_path="/repo/.raygent/transcripts/sdk-session.jsonl",
+                    ),
+                ),
+                warnings=(),
+                scopes_searched=(controller.transcript_scope,),
+                scanned_entry_count=3,
+                matched_entry_count=1,
+                dropped_match_count=0,
+                truncated=False,
+                read_stats=(),
+            )
+
+        with patch(
+            "raygent_tui.product.live_gateway.search_raygent_transcripts",
+            fake_search,
+        ):
+            events = await gateway.handle_command(
+                TranscriptSearchCommand(
+                    command_id="search-1",
+                    query="bounded",
+                    session_id="sdk-session",
+                    max_results=4,
+                ),
+                seq_start=130,
+            )
+
+        payloads = tuple(event_to_dict(event) for event in events)
+        shell_state = build_shell_state(events)
+
+        self.assertIs(captured["store"], controller.transcript_store)
+        self.assertIs(captured["transcript_scope"], controller.transcript_scope)
+        self.assertEqual(captured["query"], "bounded")
+        self.assertEqual(captured["max_results"], 4)
+        self.assertEqual(payloads[0]["type"], "gateway.ready")
+        self.assertIn("transcript.search", payloads[0]["capabilities"])
+        self.assertIn(
+            "transcript.search.match",
+            tuple(payload["type"] for payload in payloads),
+        )
+        self.assertEqual(shell_state.transcript, ())
+        self.assertIn(
+            "search: assistant",
+            tuple(row.label for row in shell_state.activity),
+        )
+
+    async def test_transcript_search_without_attached_handles_warns(self) -> None:
+        gateway = ProductLiveGateway(FakeLiveController())
+
+        events = await gateway.handle_command(
+            TranscriptSearchCommand(command_id="search-missing", query="hello"),
+            seq_start=140,
+        )
+
+        self.assertEqual(events[0].type, "status.notice")
+        self.assertEqual(events[0].severity, "warning")
+        self.assertIn("unavailable", events[0].title.lower())
 
     def test_permission_results_map_to_allow_or_deny(self) -> None:
         snapshot = FakeSnapshot(

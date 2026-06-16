@@ -15,6 +15,7 @@ from raygent_tui.product.commands import (
     SelectObjectCommand,
     SetModelProfileCommand,
     SubmitPromptCommand,
+    TranscriptSearchCommand,
     command_to_dict,
     product_object_key,
 )
@@ -157,6 +158,7 @@ __all__ = [
     "ToolStatus",
     "ToolUpdatedEvent",
     "TranscriptSearchMatchEvent",
+    "TranscriptSearchCommand",
     "TranscriptRow",
     "TaskRow",
     "UserMessageEvent",

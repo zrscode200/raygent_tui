@@ -93,6 +93,16 @@ class RefreshLiveCommand:
 
 
 @dataclass(frozen=True)
+class TranscriptSearchCommand:
+    command_id: str
+    query: str
+    session_id: str | None = None
+    max_results: int = 5
+    include_all_sidechains: bool = False
+    type: Literal["transcript.search"] = field(default="transcript.search", init=False)
+
+
+@dataclass(frozen=True)
 class GoalActionCommand:
     command_id: str
     action: GoalAction
@@ -162,6 +172,7 @@ ProductCommand: TypeAlias = Union[
     SubmitPromptCommand,
     AbortTurnCommand,
     RefreshLiveCommand,
+    TranscriptSearchCommand,
     GoalActionCommand,
     PermissionDecisionCommand,
     ApprovalDecisionCommand,
@@ -222,6 +233,7 @@ __all__ = [
     "SelectObjectCommand",
     "SetModelProfileCommand",
     "SubmitPromptCommand",
+    "TranscriptSearchCommand",
     "command_to_dict",
     "product_object_key",
 ]

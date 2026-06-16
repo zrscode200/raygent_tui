@@ -18,6 +18,7 @@ from raygent_tui.product.commands import (
     ProductCommand,
     RefreshLiveCommand,
     SubmitPromptCommand,
+    TranscriptSearchCommand,
 )
 from raygent_tui.product.fake_gateway import default_fake_events
 from raygent_tui.product.events import ProductEvent
@@ -80,6 +81,23 @@ class ProductShellCommandRunner:
         command = RefreshLiveCommand(
             command_id=f"refresh-{seq:03d}",
             session_id=self.state.session_id,
+        )
+        return await self.handle_command(command, seq_start=seq)
+
+    async def search_transcript(
+        self,
+        query: str,
+        *,
+        max_results: int = 5,
+        include_all_sidechains: bool = False,
+    ) -> tuple[ProductEvent, ...]:
+        seq = _next_event_seq(self.events)
+        command = TranscriptSearchCommand(
+            command_id=f"transcript-search-{seq:03d}",
+            query=query,
+            session_id=self.state.session_id,
+            max_results=max_results,
+            include_all_sidechains=include_all_sidechains,
         )
         return await self.handle_command(command, seq_start=seq)
 
@@ -624,7 +642,24 @@ class RenewedProductApp(App[None]):
                 detail="usage: /search <query>",
                 state=self.state,
             )
-        if raw in {"/reset", "reset"}:
+        if raw.startswith("/transcript search "):
+            query = raw.removeprefix("/transcript search ").strip()
+            if not query:
+                return _live_command_error(
+                    "transcript.search",
+                    "usage: /transcript search <query>",
+                    self.state,
+                )
+            await self.command_runner.search_transcript(query)
+            detail = "runtime transcript search requested"
+            command = "transcript.search"
+        elif raw == "/transcript search":
+            return _live_command_error(
+                "transcript.search",
+                "usage: /transcript search <query>",
+                self.state,
+            )
+        elif raw in {"/reset", "reset"}:
             self.base_state = select_shell_object(self.base_state, None)
             self.search_query = ""
             self._apply_search()
@@ -636,7 +671,7 @@ class RenewedProductApp(App[None]):
                 detail="live selection and filters cleared",
                 state=self.state,
             )
-        if raw in {"/abort", "abort"}:
+        elif raw in {"/abort", "abort"}:
             await self.command_runner.abort_turn()
             detail = "abort requested"
             command = "abort"
@@ -786,7 +821,8 @@ class RenewedProductApp(App[None]):
         if self.command_runner is not None:
             return (
                 "Message Raygent; /objects /matches /select /refresh /abort /search "
-                "/artifacts /export /reset /allow selected /deny selected /goal"
+                "/transcript search /artifacts /export /reset /allow selected "
+                "/deny selected /goal"
             )
         return (
             "Replay commands: /sessions, /objects, /matches, /select, /artifacts, "

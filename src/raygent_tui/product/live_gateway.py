@@ -8,6 +8,10 @@ from types import SimpleNamespace
 from typing import Literal, TypeAlias
 
 from raygent_tui.adapters.permissions import OperatorAllowDecision, OperatorDenyDecision
+from raygent_tui.adapters.replay import (
+    RaygentTranscriptServiceUnavailableError,
+    search_raygent_transcripts,
+)
 from raygent_tui.domain import (
     DecisionSummary,
     OperatorSession,
@@ -22,6 +26,7 @@ from raygent_tui.product.commands import (
     ProductCommand,
     RefreshLiveCommand,
     SubmitPromptCommand,
+    TranscriptSearchCommand,
 )
 from raygent_tui.product.events import (
     ApprovalRequestEvent,
@@ -44,6 +49,7 @@ from raygent_tui.product.events import (
     AssistantResultEvent,
 )
 from raygent_tui.product.metadata_safety import is_unsafe_metadata_key
+from raygent_tui.product.replay_gateway import transcript_search_result_to_events
 
 
 LiveGatewayCommandResult: TypeAlias = tuple[ProductEvent, ...]
@@ -133,6 +139,8 @@ class ProductLiveGateway:
                 return self.refresh_events(seq_start=seq_start)
             except Exception as exc:
                 return _command_error_event(exc, command_type=command.type, seq=seq_start)
+        if isinstance(command, TranscriptSearchCommand):
+            return await self._handle_transcript_search(command, seq_start=seq_start)
         if isinstance(command, PermissionDecisionCommand):
             try:
                 return self._handle_permission_decision(command, seq_start=seq_start)
@@ -385,6 +393,73 @@ class ProductLiveGateway:
             )
         except Exception as exc:
             return _command_error_event(exc, command_type=command.type, seq=seq_start)
+
+    async def _handle_transcript_search(
+        self,
+        command: TranscriptSearchCommand,
+        *,
+        seq_start: int,
+    ) -> LiveGatewayCommandResult:
+        query = command.query.strip()
+        if not query:
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-transcript-search-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Transcript search query required",
+                    detail="Use /transcript search <query>.",
+                    severity="error",
+                ),
+            )
+        store, scope = _controller_transcript_search_handles(self.controller)
+        if store is None or scope is None:
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-transcript-search-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Transcript search unavailable",
+                    detail=(
+                        "The attached Raygent session does not expose a "
+                        "transcript store and scope."
+                    ),
+                    severity="warning",
+                ),
+            )
+        session_id = (
+            command.session_id
+            or _optional_str(getattr(scope, "session_id", None))
+            or str(getattr(self.controller, "session_id", "live-sdk"))
+        )
+        try:
+            result = await search_raygent_transcripts(
+                store,
+                query=query,
+                session_id=session_id,
+                transcript_scope=scope,
+                include_all_sidechains=command.include_all_sidechains,
+                max_results=max(1, command.max_results),
+            )
+        except RaygentTranscriptServiceUnavailableError as exc:
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-transcript-search-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Transcript service unavailable",
+                    detail=str(exc),
+                    severity="warning",
+                ),
+            )
+        except Exception as exc:
+            return _command_error_event(
+                exc,
+                command_type=command.type,
+                seq=seq_start,
+            )
+        return transcript_search_result_to_events(
+            result,
+            session_id=session_id,
+            seq_start=seq_start,
+        )
 
     def _snapshot(self, *, state: str) -> object:
         snapshot = getattr(self.controller, "snapshot", None)
@@ -954,6 +1029,20 @@ def _controller_goal_runtime(controller: object) -> object | None:
     if bool(getattr(controller, "has_goal_runtime", False)):
         return runtime
     return None
+
+
+def _controller_transcript_search_handles(
+    controller: object,
+) -> tuple[object | None, object | None]:
+    attached = getattr(controller, "attached", None)
+    handles = getattr(attached, "handles", None)
+    if handles is None:
+        session = getattr(controller, "session", None)
+        handles = getattr(session, "handles", None)
+    return (
+        getattr(handles, "transcript_store", None),
+        getattr(handles, "transcript_scope", None),
+    )
 
 
 def _live_session_metadata(snapshot: object, *, status: str) -> Metadata:
