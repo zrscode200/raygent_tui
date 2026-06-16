@@ -463,6 +463,10 @@ def live_snapshot_to_events(
     seq_start: int = 1,
 ) -> tuple[ProductEvent, ...]:
     caps = capabilities or LiveGatewayCapabilities()
+    capability_labels = _merge_capabilities(
+        caps.as_tuple(),
+        _runtime_snapshot_capabilities(snapshot),
+    )
     session_id = str(_snapshot_value(snapshot, "session_id", "live-sdk"))
     label = str(_snapshot_value(snapshot, "label", "Raygent SDK Live"))
     repo = _optional_str(
@@ -488,7 +492,7 @@ def live_snapshot_to_events(
             repo=repo,
             provider_profile=provider_profile,
             model=model,
-            capabilities=caps.as_tuple(),
+            capabilities=capability_labels,
         ),
         SessionInfoEvent(
             event_id=f"live-{seq_start + 1:03d}",
@@ -869,7 +873,44 @@ def _live_session_metadata(snapshot: object, *, status: str) -> Metadata:
         ("closed", _snapshot_value(snapshot, "is_closed", None)),
         ("task_count", _snapshot_count(snapshot, "tasks")),
         ("decision_count", _snapshot_count(snapshot, "decisions")),
+        *_runtime_snapshot_metadata(snapshot),
     )
+
+
+def _runtime_snapshot_capabilities(snapshot: object) -> tuple[str, ...]:
+    runtime_snapshot = _snapshot_value(snapshot, "runtime_snapshot", None)
+    labels = getattr(runtime_snapshot, "capability_labels", None)
+    if not callable(labels):
+        return ()
+    values = labels()
+    if not isinstance(values, tuple):
+        return ()
+    return tuple(value for value in values if isinstance(value, str) and value)
+
+
+def _runtime_snapshot_metadata(snapshot: object) -> Metadata:
+    runtime_snapshot = _snapshot_value(snapshot, "runtime_snapshot", None)
+    metadata = getattr(runtime_snapshot, "metadata", None)
+    if not callable(metadata):
+        return ()
+    values = metadata()
+    if not isinstance(values, tuple):
+        return ()
+    return _safe_metadata(*values)
+
+
+def _merge_capabilities(
+    first: tuple[str, ...],
+    second: tuple[str, ...],
+) -> tuple[str, ...]:
+    values: list[str] = []
+    seen: set[str] = set()
+    for value in (*first, *second):
+        if value in seen:
+            continue
+        seen.add(value)
+        values.append(value)
+    return tuple(values)
 
 
 def _goal_objective(state: object) -> str:

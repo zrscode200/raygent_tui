@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterable, Mapping, Sequence
-from dataclasses import is_dataclass, replace
+from dataclasses import dataclass, is_dataclass, replace
 from importlib import import_module
 from inspect import isawaitable
 from typing import Any, Callable, Protocol
@@ -21,10 +21,84 @@ from raygent_tui.domain import (
 
 
 RaygentCreateFactory = Callable[..., object]
+RuntimeMetadataValue = str | int | float | bool | None
+RuntimeMetadata = tuple[tuple[str, RuntimeMetadataValue], ...]
 
 
 class RaygentSDKUnavailableError(RuntimeError):
     """Raised when the optional `raygent_harness.sdk` factory is unavailable."""
+
+
+@dataclass(frozen=True)
+class RuntimeHandleSnapshot:
+    """Safe scalar summary of an attached Raygent SDK session's runtime handles."""
+
+    session_id: str | None = None
+    cwd: str | None = None
+    output_dir: str | None = None
+    transcript_path: str | None = None
+    has_handles: bool = False
+    has_task_store: bool = False
+    has_task_output_store: bool = False
+    has_transcript_store: bool = False
+    has_transcript_scope: bool = False
+    has_observability: bool = False
+    has_abort_event: bool = False
+    has_goal_runtime: bool = False
+    task_count: int | None = None
+    is_closed: bool | None = None
+    tool_profile: str | None = None
+    context_profile: str | None = None
+    provider_profile: str | None = None
+    model: str | None = None
+    factory_mode: str | None = None
+
+    def capability_labels(self) -> tuple[str, ...]:
+        """Return observed handle labels, not executable action permissions."""
+
+        labels: list[str] = []
+        if self.has_handles:
+            labels.append("runtime.handle")
+        if (
+            self.has_transcript_store
+            or self.has_transcript_scope
+            or self.transcript_path
+        ):
+            labels.append("runtime.handle.transcript")
+        if self.has_task_output_store or self.output_dir:
+            labels.append("runtime.handle.task_output")
+        if self.has_task_store:
+            labels.append("runtime.handle.task_store")
+        if self.has_observability:
+            labels.append("runtime.handle.observability")
+        if self.has_abort_event:
+            labels.append("runtime.handle.abort_event")
+        if self.has_goal_runtime:
+            labels.append("runtime.handle.goal_runtime")
+        return tuple(labels)
+
+    def metadata(self) -> RuntimeMetadata:
+        return _safe_runtime_metadata(
+            ("runtime_handles", self.has_handles),
+            ("runtime_session_id", self.session_id),
+            ("runtime_cwd", self.cwd),
+            ("runtime_output_dir", self.output_dir),
+            ("runtime_transcript_path", self.transcript_path),
+            ("runtime_transcript_store", self.has_transcript_store),
+            ("runtime_transcript_scope", self.has_transcript_scope),
+            ("runtime_task_store", self.has_task_store),
+            ("runtime_task_output_store", self.has_task_output_store),
+            ("runtime_task_count", self.task_count),
+            ("runtime_observability", self.has_observability),
+            ("runtime_abort_event", self.has_abort_event),
+            ("runtime_goal_runtime", self.has_goal_runtime),
+            ("runtime_closed", self.is_closed),
+            ("runtime_tool_profile", self.tool_profile),
+            ("runtime_context_profile", self.context_profile),
+            ("runtime_provider_profile", self.provider_profile),
+            ("runtime_model", self.model),
+            ("runtime_factory_mode", self.factory_mode),
+        )
 
 
 class RaygentSDKSession(Protocol):
@@ -201,6 +275,31 @@ class SDKAttachedSession:
     @property
     def runtime_metadata(self) -> Mapping[str, object]:
         return dict(self._runtime_metadata)
+
+    @property
+    def runtime_snapshot(self) -> RuntimeHandleSnapshot:
+        handles = self.handles
+        return RuntimeHandleSnapshot(
+            session_id=self.session_id,
+            cwd=self.cwd,
+            output_dir=_display_str(self.output_dir),
+            transcript_path=self.transcript_path,
+            has_handles=handles is not None,
+            has_task_store=_nested_attr(handles, "task_store") is not None,
+            has_task_output_store=_nested_attr(handles, "task_output_store") is not None,
+            has_transcript_store=_nested_attr(handles, "transcript_store") is not None,
+            has_transcript_scope=_nested_attr(handles, "transcript_scope") is not None,
+            has_observability=_nested_attr(handles, "observability") is not None,
+            has_abort_event=_nested_attr(handles, "abort_event") is not None,
+            has_goal_runtime=self.has_goal_runtime,
+            task_count=_task_count(_nested_attr(handles, "task_store")),
+            is_closed=self.is_closed,
+            tool_profile=self.tool_profile,
+            context_profile=self.context_profile,
+            provider_profile=self.provider_profile,
+            model=self.model,
+            factory_mode=self.factory_mode,
+        )
 
     @property
     def factory_mode(self) -> str | None:
@@ -536,3 +635,20 @@ def _display_str(value: object) -> str | None:
     if value in (None, ""):
         return None
     return str(value)
+
+
+def _task_count(task_store: object | None) -> int | None:
+    tasks = getattr(task_store, "tasks", None)
+    if isinstance(tasks, Mapping):
+        return len(tasks)
+    if isinstance(tasks, Sequence) and not isinstance(tasks, str | bytes):
+        return len(tasks)
+    return None
+
+
+def _safe_runtime_metadata(*items: tuple[str, object]) -> RuntimeMetadata:
+    return tuple(
+        (key, value)
+        for key, value in items
+        if isinstance(value, str | int | float | bool) or value is None
+    )

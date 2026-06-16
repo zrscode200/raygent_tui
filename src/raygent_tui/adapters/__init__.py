@@ -11,6 +11,7 @@ from .permissions import (
 from .replay import ReplayAdapter
 from .sdk import (
     RaygentSDKUnavailableError,
+    RuntimeHandleSnapshot,
     SDKAttachedSession,
     SDKSessionAdapter,
     create_raygent_sdk_session,
@@ -25,6 +26,7 @@ __all__ = [
     "RaygentSDKUnavailableError",
     "RaygentRuntimeAdapter",
     "ReplayAdapter",
+    "RuntimeHandleSnapshot",
     "SDKAttachedSession",
     "SDKSessionAdapter",
     "SessionDiscovery",

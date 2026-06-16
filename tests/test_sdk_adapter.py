@@ -10,6 +10,7 @@ from unittest.mock import patch
 from raygent_tui.adapters.permissions import OperatorPermissionDecisionFlow
 from raygent_tui.adapters.sdk import (
     RaygentSDKUnavailableError,
+    RuntimeHandleSnapshot,
     SDKAttachedSession,
     SDKSessionAdapter,
     create_raygent_sdk_session,
@@ -65,10 +66,24 @@ class FakeLifecycleSession(FakeRaygentSession):
         goal_runtime: object | None = None,
     ) -> None:
         super().__init__(events)
+        self.raw_task_store = SimpleNamespace(
+            tasks={"task-1": object(), "task-2": object()}
+        )
+        self.raw_task_output_store = object()
+        self.raw_transcript_store = object()
+        self.raw_transcript_scope = object()
+        self.raw_observability = object()
+        self.raw_abort_event = object()
         self.handles = SimpleNamespace(
             cwd="/repo-from-handles",
             output_dir="/tmp/raygent-tasks",
             transcript_path="/tmp/raygent-transcript.jsonl",
+            task_store=self.raw_task_store,
+            task_output_store=self.raw_task_output_store,
+            transcript_store=self.raw_transcript_store,
+            transcript_scope=self.raw_transcript_scope,
+            observability=self.raw_observability,
+            abort_event=self.raw_abort_event,
             goal_runtime=goal_runtime,
         )
         self.is_closed = False
@@ -235,6 +250,8 @@ class SDKSessionAdapterTests(unittest.TestCase):
         self.assertEqual(attached.tool_profile, "project")
         self.assertEqual(attached.context_profile, "environment")
         self.assertEqual(attached.factory_mode, "create_raygent")
+        self.assertIsInstance(attached.runtime_snapshot, RuntimeHandleSnapshot)
+        self.assertTrue(attached.runtime_snapshot.has_handles)
 
         adapter = self.run_async(attached.run_prompt("hello"))
         self.assertEqual(session.prompts, ["hello"])
@@ -260,6 +277,62 @@ class SDKSessionAdapterTests(unittest.TestCase):
 
         self.assertIs(attached.goal_runtime, goal_runtime)
         self.assertTrue(attached.has_goal_runtime)
+        self.assertTrue(attached.runtime_snapshot.has_goal_runtime)
+
+    def test_runtime_snapshot_contains_only_safe_scalar_metadata(self) -> None:
+        session = FakeLifecycleSession([], goal_runtime=object())
+        attached = SDKAttachedSession(
+            session,
+            tool_profile="project",
+            context_profile="environment",
+            runtime_metadata={
+                "provider_profile": "deepseek",
+                "model": "deepseek-chat",
+                "raw_provider": object(),
+            },
+            factory_mode="RaygentFactory",
+        )
+
+        snapshot = attached.runtime_snapshot
+        metadata = dict(snapshot.metadata())
+
+        self.assertTrue(snapshot.has_handles)
+        self.assertTrue(snapshot.has_task_store)
+        self.assertTrue(snapshot.has_task_output_store)
+        self.assertTrue(snapshot.has_transcript_store)
+        self.assertTrue(snapshot.has_transcript_scope)
+        self.assertTrue(snapshot.has_observability)
+        self.assertTrue(snapshot.has_abort_event)
+        self.assertEqual(snapshot.task_count, 2)
+        self.assertEqual(metadata["runtime_task_count"], 2)
+        self.assertEqual(metadata["runtime_output_dir"], "/tmp/raygent-tasks")
+        self.assertEqual(metadata["runtime_provider_profile"], "deepseek")
+        self.assertEqual(metadata["runtime_model"], "deepseek-chat")
+        self.assertIn("runtime.handle.task_output", snapshot.capability_labels())
+        for value in metadata.values():
+            self.assertIsInstance(value, str | int | float | bool | type(None))
+        rendered = repr(metadata)
+        self.assertNotIn("raw_task_store", rendered)
+        self.assertNotIn("raw_task_output_store", rendered)
+        self.assertNotIn("raw_transcript_store", rendered)
+        self.assertNotIn("raw_observability", rendered)
+
+    def test_runtime_snapshot_gracefully_handles_sessions_without_handles(self) -> None:
+        attached = SDKAttachedSession(
+            FakeRaygentSession([]),
+            runtime_metadata={"provider_profile": "custom"},
+        )
+
+        snapshot = attached.runtime_snapshot
+        metadata = dict(snapshot.metadata())
+
+        self.assertFalse(snapshot.has_handles)
+        self.assertFalse(snapshot.has_task_store)
+        self.assertIsNone(snapshot.task_count)
+        self.assertEqual(snapshot.capability_labels(), ())
+        self.assertEqual(metadata["runtime_handles"], False)
+        self.assertEqual(metadata["runtime_provider_profile"], "custom")
+        self.assertEqual(metadata["runtime_model"], "demo-model")
 
     def test_factory_attach_can_add_permission_flow_to_config(self) -> None:
         original_config = FakeRaygentFactoryConfig(

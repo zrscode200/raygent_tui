@@ -7,7 +7,11 @@ from types import SimpleNamespace
 from typing import Literal
 
 from raygent_tui.adapters.live import LiveEventAdapter
-from raygent_tui.adapters.sdk import SDKAttachedSession, SDKSessionAdapter
+from raygent_tui.adapters.sdk import (
+    RuntimeHandleSnapshot,
+    SDKAttachedSession,
+    SDKSessionAdapter,
+)
 from raygent_tui.domain import OperatorSession
 from raygent_tui.live_sdk import LivePermissionAsk, LivePermissionController
 
@@ -38,6 +42,7 @@ class LiveControlSnapshot:
     meta_lines: tuple[str, ...]
     inspector: str
     footer: str
+    runtime_snapshot: RuntimeHandleSnapshot | None = None
 
 
 class LiveSDKController:
@@ -195,6 +200,7 @@ class LiveSDKController:
             meta_lines=self.meta_lines(session),
             inspector=self.inspector(session),
             footer=self.footer(session),
+            runtime_snapshot=getattr(self._attached, "runtime_snapshot", None),
         )
 
     def status_for_state(self, state: LiveRunState, event_count: int) -> str:
@@ -250,6 +256,7 @@ class LiveSDKController:
     def inspector(self, session: OperatorSession | None) -> str:
         task_count = len(session.tasks) if session is not None else 0
         decision_count = len(session.decisions) if session is not None else 0
+        runtime_snapshot = getattr(self._attached, "runtime_snapshot", None)
         rows = (
             ("Session", self._session_id),
             ("Factory", _runtime_value(self._attached, "factory_mode")),
@@ -267,6 +274,22 @@ class LiveSDKController:
             ("Closed", getattr(self._attached, "is_closed", None)),
             ("Tools", _runtime_value(self._attached, "tool_profile")),
             ("Context", _runtime_value(self._attached, "context_profile")),
+            (
+                "Runtime handles",
+                getattr(runtime_snapshot, "has_handles", None),
+            ),
+            (
+                "Task output store",
+                getattr(runtime_snapshot, "has_task_output_store", None),
+            ),
+            (
+                "Transcript store",
+                getattr(runtime_snapshot, "has_transcript_store", None),
+            ),
+            (
+                "Kernel events",
+                getattr(runtime_snapshot, "has_observability", None),
+            ),
             ("Permissions", _metadata_value(self._attached, "permissions")),
             ("Persistence", _metadata_value(self._attached, "persistence")),
             ("Memory", _metadata_value(self._attached, "memory")),

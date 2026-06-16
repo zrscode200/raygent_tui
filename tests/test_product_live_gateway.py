@@ -12,6 +12,7 @@ from raygent_tui.domain import (
     TaskOrWorkerSummary,
     TimelineEvent,
 )
+from raygent_tui.adapters.sdk import RuntimeHandleSnapshot
 from raygent_tui.product import (
     AbortTurnCommand,
     ApprovalDecisionCommand,
@@ -77,6 +78,7 @@ class FakeSnapshot:
         ),
     )
     inspector: str = "Provider: deepseek | Model: deepseek-v4-flash"
+    runtime_snapshot: RuntimeHandleSnapshot | None = None
 
 
 class FakeLiveController:
@@ -343,6 +345,52 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotEqual(state.tasks[0].object_key, state.tasks[1].object_key)
         self.assertIsNone(object_detail_for_id(state, "task-1"))
+
+    def test_live_snapshot_includes_runtime_handle_capabilities_and_metadata(self) -> None:
+        events = live_snapshot_to_events(
+            FakeSnapshot(
+                runtime_snapshot=RuntimeHandleSnapshot(
+                    session_id="sdk-session",
+                    cwd="/repo",
+                    output_dir="/repo/.raygent/tasks",
+                    transcript_path="/repo/.raygent/transcripts/sdk-session.jsonl",
+                    has_handles=True,
+                    has_task_store=True,
+                    has_task_output_store=True,
+                    has_transcript_store=True,
+                    has_transcript_scope=True,
+                    has_observability=True,
+                    has_abort_event=True,
+                    has_goal_runtime=True,
+                    task_count=3,
+                    is_closed=False,
+                    tool_profile="project",
+                    context_profile="project",
+                    provider_profile="deepseek",
+                    model="deepseek-chat",
+                    factory_mode="RaygentFactory",
+                )
+            ),
+            seq_start=20,
+        )
+        payloads = tuple(event_to_dict(event) for event in events)
+        ready = payloads[0]
+        session = payloads[1]
+
+        self.assertIn("runtime.handle", ready["capabilities"])
+        self.assertIn("runtime.handle.task_output", ready["capabilities"])
+        self.assertIn("runtime.handle.transcript", ready["capabilities"])
+        self.assertIn("runtime.handle.goal_runtime", ready["capabilities"])
+        self.assertEqual(session["metadata"]["runtime_handles"], True)
+        self.assertEqual(session["metadata"]["runtime_task_count"], 3)
+        self.assertEqual(
+            session["metadata"]["runtime_transcript_path"],
+            "/repo/.raygent/transcripts/sdk-session.jsonl",
+        )
+        rendered = repr(session["metadata"])
+        self.assertNotIn("TaskOutputStore", rendered)
+        self.assertNotIn("TranscriptStore", rendered)
+        self.assertNotIn("KernelEventBus", rendered)
 
     async def test_submit_prompt_starts_nonblocking_turn(self) -> None:
         controller = FakeLiveController()
