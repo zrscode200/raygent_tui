@@ -49,6 +49,31 @@ SearchMatchKind = Literal[
     "detail",
 ]
 SessionKind = Literal["live", "replay", "discovery"]
+
+_RUNTIME_IDENTITY_METADATA_KEYS = frozenset(
+    {
+        "runtime_identity",
+        "runtime_identity_session_id",
+        "runtime_identity_schema_version",
+        "runtime_identity_descriptor_count",
+        "runtime_identity_descriptor_kinds",
+        "runtime_identity_truncated",
+        "runtime_identity_warning_count",
+        "runtime_identity_warnings",
+        "runtime_identity_reference_ids",
+        "runtime_descriptor_type",
+        "runtime_ref_kind",
+        "runtime_ref_id",
+        "runtime_lifecycle_category",
+        "runtime_native_status",
+        "runtime_source",
+        "runtime_session_id",
+        "runtime_agent_id",
+    }
+)
+_RUNTIME_IDENTITY_METADATA_PREFIXES = ("runtime_provenance_",)
+
+
 @dataclass(frozen=True)
 class TranscriptRow:
     object_id: str
@@ -2250,9 +2275,102 @@ def _status_from_notice(event: StatusNoticeEvent) -> str:
 
 def _metadata_lines(metadata: tuple[tuple[str, object], ...]) -> tuple[str, ...]:
     lines: list[str] = []
-    for key, value in _safe_metadata(metadata):
+    safe_metadata = _safe_metadata(metadata)
+    lines.extend(_runtime_identity_detail_lines(safe_metadata))
+    for key, value in safe_metadata:
+        if _is_runtime_identity_metadata_key(key):
+            continue
         lines.append(f"{key}: {value}")
     return tuple(lines)
+
+
+def _runtime_identity_detail_lines(
+    metadata: tuple[tuple[str, object], ...],
+) -> tuple[str, ...]:
+    values = dict(metadata)
+    lines: list[str] = []
+    descriptor_count = _metadata_int(values, "runtime_identity_descriptor_count")
+    descriptor_kinds = _metadata_str(values, "runtime_identity_descriptor_kinds")
+    schema_version = _metadata_int(values, "runtime_identity_schema_version")
+    if values.get("runtime_identity") is True or descriptor_count is not None:
+        summary_parts: list[str] = []
+        if descriptor_count is not None:
+            summary_parts.append(f"{descriptor_count} descriptor(s)")
+        else:
+            summary_parts.append("available")
+        if descriptor_kinds:
+            summary_parts.append(f"kinds={descriptor_kinds}")
+        if schema_version is not None:
+            summary_parts.append(f"schema={schema_version}")
+        if values.get("runtime_identity_truncated") is True:
+            summary_parts.append("truncated")
+        lines.append(f"runtime identity: {', '.join(summary_parts)}")
+        warnings = _metadata_str(values, "runtime_identity_warnings")
+        warning_count = _metadata_int(values, "runtime_identity_warning_count")
+        if warnings:
+            lines.append(f"runtime identity warnings: {warnings}")
+        elif warning_count:
+            lines.append(f"runtime identity warnings: {warning_count}")
+        reference_ids = _metadata_str(values, "runtime_identity_reference_ids")
+        if reference_ids:
+            lines.append(f"runtime identity refs: {reference_ids}")
+
+    descriptor_type = _metadata_str(values, "runtime_descriptor_type")
+    ref_kind = _metadata_str(values, "runtime_ref_kind")
+    ref_id = _metadata_str(values, "runtime_ref_id")
+    if descriptor_type or ref_kind or ref_id:
+        if ref_kind and ref_id:
+            ref = f"{ref_kind}:{ref_id}"
+        else:
+            ref = ref_kind or ref_id or "unknown"
+        label = descriptor_type or ref_kind or "object"
+        lines.append(f"runtime descriptor: {label} ({ref})")
+        native_status = _metadata_str(values, "runtime_native_status")
+        lifecycle = _metadata_str(values, "runtime_lifecycle_category")
+        if native_status and lifecycle and native_status != lifecycle:
+            lines.append(f"runtime lifecycle: {native_status} ({lifecycle})")
+        elif native_status or lifecycle:
+            lines.append(f"runtime lifecycle: {native_status or lifecycle}")
+        provenance = _runtime_identity_provenance_parts(values)
+        if provenance:
+            lines.append(f"runtime provenance: {', '.join(provenance)}")
+    return tuple(lines)
+
+
+def _runtime_identity_provenance_parts(values: dict[str, object]) -> tuple[str, ...]:
+    parts: list[str] = []
+    for label, key in (
+        ("task", "runtime_provenance_task_id"),
+        ("goal", "runtime_provenance_goal_id"),
+        ("tool_use", "runtime_provenance_tool_use_id"),
+        ("tool_use", "tool_use_id"),
+        ("entry", "runtime_provenance_transcript_entry_id"),
+        ("event", "runtime_provenance_event_id"),
+        ("runtime_session", "runtime_session_id"),
+        ("agent", "runtime_agent_id"),
+    ):
+        value = _metadata_str(values, key)
+        if value:
+            parts.append(f"{label}={value}")
+    return tuple(dict.fromkeys(parts))
+
+
+def _metadata_str(values: dict[str, object], key: str) -> str | None:
+    value = values.get(key)
+    return value if isinstance(value, str) and value else None
+
+
+def _metadata_int(values: dict[str, object], key: str) -> int | None:
+    value = values.get(key)
+    if isinstance(value, bool):
+        return None
+    return value if isinstance(value, int) else None
+
+
+def _is_runtime_identity_metadata_key(key: str) -> bool:
+    return key in _RUNTIME_IDENTITY_METADATA_KEYS or any(
+        key.startswith(prefix) for prefix in _RUNTIME_IDENTITY_METADATA_PREFIXES
+    )
 
 
 def _metadata_search_values(metadata: tuple[tuple[str, object], ...]) -> tuple[object, ...]:
