@@ -1114,6 +1114,30 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0].severity, "warning")
         self.assertIn("unavailable", events[0].title.lower())
 
+    async def test_transcript_search_caps_requested_result_count(self) -> None:
+        controller = TranscriptSearchController()
+        gateway = ProductLiveGateway(controller)
+        captured: dict[str, object] = {}
+
+        async def fake_search(_store: object, **kwargs: object) -> object:
+            captured.update(kwargs)
+            return SimpleNamespace(matches=(), warnings=(), scopes_searched=())
+
+        with patch(
+            "raygent_tui.product.live_gateway.search_raygent_transcripts",
+            fake_search,
+        ):
+            await gateway.handle_command(
+                TranscriptSearchCommand(
+                    command_id="search-cap",
+                    query="needle",
+                    max_results=1000,
+                ),
+                seq_start=145,
+            )
+
+        self.assertEqual(captured["max_results"], 25)
+
     async def test_task_output_inspect_reads_attached_store_and_maps_event(self) -> None:
         controller = TaskOutputController()
         gateway = ProductLiveGateway(controller)

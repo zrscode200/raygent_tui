@@ -59,6 +59,7 @@ from raygent_tui.product.replay_gateway import (
 
 LiveGatewayCommandResult: TypeAlias = tuple[ProductEvent, ...]
 GoalInvokeResult: TypeAlias = tuple[str, object | None]
+_MAX_TRANSCRIPT_SEARCH_RESULTS = 25
 _MAX_TASK_OUTPUT_INSPECT_BYTES = 64 * 1024
 _MAX_TASK_OUTPUT_PREVIEW_CHARS = 1_000
 
@@ -446,7 +447,10 @@ class ProductLiveGateway:
                 session_id=session_id,
                 transcript_scope=scope,
                 include_all_sidechains=command.include_all_sidechains,
-                max_results=max(1, command.max_results),
+                max_results=min(
+                    _MAX_TRANSCRIPT_SEARCH_RESULTS,
+                    max(1, command.max_results),
+                ),
             )
         except RaygentTranscriptServiceUnavailableError as exc:
             return (

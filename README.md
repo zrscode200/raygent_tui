@@ -44,6 +44,9 @@ The repo keeps the useful Raygent-facing foundation:
 - a hardened live operator loop with nonblocking prompt submit, `/refresh`,
   `/abort`, safe rendered-state search/reset, and explicit allow/deny
   permission decisions through Raygent's permission handler seam;
+- explicit live runtime-service commands for `/transcript search <query>` and
+  `/task-output inspect <task-id|selected>` over attached Raygent-owned
+  transcript/task-output handles;
 - productized live workspace rows, visible live controls, clearer
   permission-decision details, and live/replay/demo workspace framing in the
   renewed shell;
@@ -149,6 +152,15 @@ redacted previews; and Raygent kernel-event callbacks can become safe
 observability activity rows. These are product facts over Raygent-owned
 runtime services, not a TUI-owned session registry, transcript store,
 task-output store, artifact store, daemon, or runtime event schema.
+RTUIR-012 turns those service facts into explicit live workflows:
+`/refresh` drains newly observed Raygent kernel callbacks into safe activity
+rows; `/transcript search <query>` runs bounded search only when the attached
+session exposes a Raygent transcript store and scope; and
+`/task-output inspect <task-id|selected>` reads a capped tail from the attached
+Raygent task-output store and maps it back to safe `task_output` artifact/task
+metadata. `/search` remains local rendered-state filtering, and none of these
+commands create a TUI-owned store, daemon, session registry, raw-output pane,
+or runtime lifecycle action.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -156,8 +168,9 @@ ignored by the fake-gateway shell.
 session. It constructs `LiveSDKLaunchConfig`, creates the session through the
 existing SDK attach helper, feeds an initial `ProductLiveGateway` snapshot into
 the shell, and routes composer prompts plus `/refresh`, `/abort`, `/allow`,
-`/deny`, `/objects`, `/matches`, `/select`, `/search`, `/reset`, and `/goal`
-through the live product layer:
+`/deny`, `/objects`, `/matches`, `/select`, `/search`,
+`/transcript search <query>`, `/task-output inspect <task-id|selected>`,
+`/reset`, and `/goal` through the live product layer:
 
 ```sh
 .venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .
@@ -201,7 +214,9 @@ RTUIR-011 extends that replay-side contract for public Raygent services:
 `TranscriptSearchService` results map to safe search activity and diagnostics,
 and `TaskOutputReference` plus bounded read-result data can map to
 `task_output` artifact metadata. The default product surface still does not
-render raw task-output bodies or search raw transcript payloads.
+render raw task-output bodies or search raw transcript payloads. RTUIR-012
+uses those same mappers from `live-sdk` commands only when the attached
+Raygent session exposes the required handles.
 
 The remaining old interactive commands still return an explicit staged-state
 message instead of launching the removed Textual UI:
@@ -362,3 +377,8 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     through bounded Raygent-shaped service results, and kernel events map to
     safe observability activity rows while Raygent keeps ownership of sessions,
     stores, callbacks, tools, tasks, goals, permissions, and continuation.
+13. Turn runtime-service facts into explicit operator workflows. Done for
+    RTUIR-012: live `/refresh` drains kernel callback observations,
+    `/transcript search <query>` runs attached-session bounded transcript
+    search, and `/task-output inspect <task-id|selected>` reads capped
+    Raygent-owned task-output tails into safe artifact/task metadata.

@@ -156,6 +156,12 @@ testing prompt-submit and abort flow against a gateway object that exposes
 `live-sdk` sessions. It appends returned product events and rebuilds shell
 state; Raygent still owns provider execution, tool execution, permission asks,
 transcripts, abort semantics, close semantics, and goal lifecycle state.
+RTUIR-012 extends the same seam with explicit runtime-service commands:
+`TranscriptSearchCommand` for attached-session bounded transcript search and
+`TaskOutputInspectCommand` for capped task-output tail inspection. Both
+commands append normal product events back into shell state; neither command
+creates a TUI-owned transcript store, task-output store, artifact store, raw
+output pane, or session registry.
 
 RTUIR-002D adds safe selected-object detail models for the inspector. Shell
 state can select sessions, transcript messages, tools, permissions, approvals,
@@ -221,7 +227,10 @@ prompt through `ProductLiveGateway`, `/refresh` polls live state, `/abort`
 delegates to the attached SDK session abort seam, `/allow` and `/deny` answer
 pending permission asks, local object/search commands stay inside the shell,
 and `/goal ...` emits product goal commands over the attached Raygent
-`GoalRuntime` handle when enabled.
+`GoalRuntime` handle when enabled. RTUIR-012 adds
+`/transcript search <query>` as an attached Raygent transcript-service search
+and `/task-output inspect <task-id|selected>` as a capped task-output tail
+inspection workflow. `/search <query>` remains the local rendered-state filter.
 
 ## Product Live Gateway
 
@@ -237,8 +246,16 @@ controller objects and the renewed product contract. It can:
   turn, and return completion or failure snapshots through refresh;
 - translate product refresh commands into running, completed, failed, idle, or
   pending-decision product events;
+- drain observed Raygent kernel-event callbacks into safe activity rows during
+  refresh without duplicating already drained payloads;
 - translate product abort commands by delegating to `request_abort(...)` or
   `abort_attached(...)`;
+- translate product transcript-search commands into bounded Raygent transcript
+  service calls only when the attached session exposes both transcript store
+  and scope;
+- translate product task-output inspect commands into capped Raygent
+  task-output tail reads and safe `task_output` artifact/task metadata only
+  when the attached session exposes a task-output store;
 - drain queued Raygent permission asks through the live controller seam and
   resolve matching `permission.decide` commands with Raygent-shaped allow/deny
   decisions;
@@ -258,7 +275,9 @@ It delegates only to the live controller/attached Raygent session seams it was
 given. Kernel-event mapping is observability-only and is not a product event
 schema, mutation hook, or late-attachment backlog. Goal actions remain
 product-layer commands over Raygent-owned lifecycle methods; Raygent core does
-not parse product `/goal` text.
+not parse product `/goal` text. Runtime transcript search and task-output
+inspect commands are also product-layer commands over attached Raygent-owned
+service handles; they do not make the TUI a store owner or lifecycle manager.
 
 Permission request events now carry both a safe `input_summary` and explicit
 `affected_scope` when Raygent exposes one. The shell inspector renders pending
@@ -633,6 +652,19 @@ functions and product-event mappers:
   registration when the Raygent session supports it, and
   `kernel_event_to_product_event(...)` maps one callback payload into a safe
   observability activity event.
+- `LiveSDKController` registers one callback sink when the attached Raygent
+  session supports `add_kernel_event_callback(...)`, buffers callback payloads
+  as observation-only facts, and closes the callback handle during attached
+  session close. `ProductLiveGateway.refresh_events(...)` drains those facts
+  into safe kernel activity rows.
+- `TranscriptSearchCommand` / `/transcript search <query>` uses the attached
+  session's `RaygentRuntimeHandles.transcript_store` and `transcript_scope`
+  when both are present. Missing handles produce status warnings; the TUI does
+  not fall back to raw transcript scanning in live mode.
+- `TaskOutputInspectCommand` / `/task-output inspect <task-id|selected>` uses
+  the attached `task_output_store.read_tail(...)` with a TUI-side byte cap and
+  maps the result back through `task_output_reference_to_event(...)`. Preview
+  text is bounded and redacted by the existing mapper.
 
 These surfaces keep ownership with Raygent. They do not add a global session
 registry, daemon/socket transport, TUI-owned transcript store, TUI-owned
@@ -679,6 +711,10 @@ match rows over safe rendered state.
 RTUIR-011 adds runtime-service alignment over current public Raygent handles:
 safe runtime capability metadata, bounded transcript search mapping,
 metadata-only task-output visibility, and kernel-event observability.
+RTUIR-012 turns those mappings into live operator workflows: refresh drains
+kernel callbacks, `/transcript search <query>` runs attached bounded transcript
+search, and `/task-output inspect <task-id|selected>` performs capped
+task-output tail inspection.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
