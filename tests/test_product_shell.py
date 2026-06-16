@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 import tempfile
@@ -19,6 +20,7 @@ from raygent_tui.product import (
     GoalRow,
     GoalRuntimeEvent,
     GoalStatusEvent,
+    NavigationRow,
     DecisionChoice,
     ErrorEvent,
     PermissionDecisionCommand,
@@ -37,6 +39,7 @@ from raygent_tui.product import (
     build_shell_state,
     default_fake_events,
     object_detail_for_id,
+    object_navigation_rows,
     search_shell_state,
     select_shell_object,
     replay_workspace_to_events,
@@ -627,9 +630,114 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(state.actions, ())
         self.assertEqual(state.artifacts, ())
         self.assertEqual(state.object_details, ())
+        self.assertEqual(state.object_navigation, ())
         self.assertEqual(state.transcript, ())
         self.assertEqual(state.activity, ())
         self.assertEqual(state.inspector_lines, ("Select a workspace, action, activity, or transcript row for details.",))
+
+    def test_object_navigation_rows_cover_safe_workspace_objects(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    GatewayReadyEvent(
+                        event_id="gateway-live",
+                        seq=1,
+                        session_id="session-1",
+                        capabilities=("prompt.submit", "goal.action"),
+                    ),
+                    SessionInfoEvent(
+                        event_id="session-live",
+                        seq=2,
+                        session_id="session-1",
+                        title="Live session",
+                    ),
+                    UserMessageEvent(
+                        event_id="message-user",
+                        seq=3,
+                        message_id="message-1",
+                        text="inspect objects",
+                        session_id="session-1",
+                    ),
+                    ToolStartedEvent(
+                        event_id="tool-start",
+                        seq=4,
+                        tool_call_id="tool-1",
+                        name="read_file",
+                        session_id="session-1",
+                    ),
+                    ArtifactAvailableEvent(
+                        event_id="artifact",
+                        seq=5,
+                        artifact_id="artifact-1",
+                        kind="summary",
+                        session_id="session-1",
+                        summary="safe summary",
+                    ),
+                    GoalStatusEvent(
+                        event_id="goal",
+                        seq=6,
+                        goal_id="goal-1",
+                        session_id="session-1",
+                        status="active",
+                        objective="ship navigation",
+                    ),
+                    RuntimeObjectEvent(
+                        event_id="task",
+                        seq=7,
+                        object_kind="task",
+                        object_id="task-1",
+                        session_id="session-1",
+                        state="running",
+                        label="collect evidence",
+                    ),
+                    RuntimeObjectEvent(
+                        event_id="worker",
+                        seq=8,
+                        object_kind="worker",
+                        object_id="worker-1",
+                        session_id="session-1",
+                        state="running",
+                        label="review worker",
+                    ),
+                    GatewayLogEvent(
+                        event_id="diagnostic",
+                        seq=9,
+                        message="gateway heartbeat",
+                        source="gateway",
+                    ),
+                )
+            ),
+            "task-1",
+        )
+
+        rows = state.object_navigation
+        kinds = {row.kind for row in rows}
+        selected = next(row for row in rows if row.object_id == "task-1")
+        task_action = next(
+            row
+            for row in rows
+            if row.kind == "action" and row.object_id == "action.task.unavailable"
+        )
+
+        self.assertTrue(all(isinstance(row, NavigationRow) for row in rows))
+        self.assertTrue(
+            {
+                "session",
+                "action",
+                "message",
+                "tool",
+                "artifact",
+                "goal",
+                "task",
+                "worker",
+                "diagnostic",
+            }.issubset(kinds)
+        )
+        self.assertEqual(selected.kind, "task")
+        self.assertTrue(selected.selected)
+        self.assertIn("disabled", task_action.summary)
+        self.assertEqual(tuple(row.object_key for row in rows), tuple(dict.fromkeys(row.object_key for row in rows)))
+        self.assertEqual(object_navigation_rows(state), rows)
 
     def test_shell_state_maps_discovered_sessions_to_workspace_rows(self) -> None:
         events = session_discovery_to_events(
@@ -1277,11 +1385,16 @@ class ProductShellTests(unittest.TestCase):
         app = RenewedProductApp()
 
         sessions = app.execute_replay_command("/sessions")
+        objects = app.execute_replay_command("/objects")
         search = app.execute_replay_command("/search artifact")
         reset = app.execute_replay_command("/reset")
 
         self.assertEqual(sessions.status, "ok")
         self.assertIn("1 session(s)", sessions.detail)
+        self.assertEqual(objects.status, "ok")
+        self.assertIn("object(s)", objects.detail)
+        self.assertIn("artifact-001", objects.detail)
+        self.assertIn("pok:", objects.detail)
         self.assertEqual(search.status, "ok")
         self.assertEqual(tuple(row.label for row in search.state.activity), ("artifact: summary",))
         self.assertEqual(search.state.transcript, ())
@@ -1289,6 +1402,81 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(reset.status, "ok")
         self.assertEqual(app.search_query, "")
         self.assertGreater(len(reset.state.transcript), 0)
+
+    def test_replay_select_command_accepts_stable_product_key(self) -> None:
+        app = RenewedProductApp()
+        artifact_key = app.base_state.artifacts[0].object_key
+
+        result = app.execute_replay_command(f"/select {artifact_key}")
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(app.state.selected_object_id, artifact_key)
+        self.assertEqual(app.state.inspector_title, "Artifact: summary")
+
+    def test_replay_select_command_accepts_unique_display_id(self) -> None:
+        app = RenewedProductApp()
+
+        result = app.execute_replay_command("/select artifact-001")
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(app.state.inspector_title, "Artifact: summary")
+
+    def test_replay_select_command_rejects_ambiguous_display_id(self) -> None:
+        app = RenewedProductApp(
+            events=(
+                UserMessageEvent(
+                    event_id="message",
+                    seq=1,
+                    message_id="shared",
+                    text="shared message",
+                    session_id="session-1",
+                ),
+                ArtifactAvailableEvent(
+                    event_id="artifact",
+                    seq=2,
+                    artifact_id="shared",
+                    kind="summary",
+                    session_id="session-1",
+                    summary="shared artifact",
+                ),
+            )
+        )
+
+        result = app.execute_replay_command("/select shared")
+
+        self.assertEqual(result.status, "error")
+        self.assertIn("ambiguous object id", result.detail)
+        self.assertIsNone(app.state.selected_object_id)
+
+    def test_live_app_keeps_objects_and_select_commands_local(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    capabilities=("prompt.submit",),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live",
+        )
+        session_key = app.base_state.sessions[0].object_key
+
+        objects = asyncio.run(app.execute_composer_command("/objects"))
+        selected = asyncio.run(app.execute_composer_command(f"/select {session_key}"))
+
+        self.assertEqual(objects.status, "ok")
+        self.assertEqual(selected.status, "ok")
+        self.assertEqual(app.state.selected_object_id, session_key)
+        self.assertEqual(gateway.commands, [])
 
     def test_replay_command_rejects_live_prompt_submit(self) -> None:
         app = RenewedProductApp()

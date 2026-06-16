@@ -385,6 +385,16 @@ class RenewedProductApp(App[None]):
                                 f"{self._selection_class(row.object_key or row.object_id)}"
                             ),
                         )
+                    if self.state.object_navigation:
+                        yield Static("Objects", classes="section-title")
+                        for row in self.state.object_navigation[:10]:
+                            yield SelectableRow(
+                                f"{row.kind}: {row.object_id}\n"
+                                f"{row.title}\n"
+                                f"{row.summary}\n",
+                                object_id=row.object_key,
+                                classes=self._selection_class(row.object_key),
+                            )
             with Vertical(id="inspector"):
                 yield Static(self.state.inspector_title, classes="section-title")
                 for line in self.state.inspector_lines:
@@ -435,6 +445,16 @@ class RenewedProductApp(App[None]):
                 detail=_artifacts_detail(self.base_state),
                 state=self.state,
             )
+        if raw in {"/objects", "objects"}:
+            return ReplayShellCommandResult(
+                command="objects",
+                status="ok",
+                detail=_objects_detail(self.state),
+                state=self.state,
+            )
+        if raw.startswith("/select ") or raw.startswith("select "):
+            target = raw.removeprefix("/select").removeprefix("select").strip()
+            return self._select_object_command(target, detail_prefix="replay")
         if raw.startswith("/search "):
             query = raw.removeprefix("/search ").strip()
             result = self.set_search_query(query)
@@ -450,6 +470,13 @@ class RenewedProductApp(App[None]):
                 command="search",
                 status="error",
                 detail="usage: /search <query>",
+                state=self.state,
+            )
+        if raw == "/select":
+            return ReplayShellCommandResult(
+                command="select",
+                status="error",
+                detail="usage: /select <object-key|unique-display-id>",
                 state=self.state,
             )
         if raw in {"/reset", "/replay reset", "reset"}:
@@ -686,6 +713,10 @@ class RenewedProductApp(App[None]):
     def _safe_local_command(self, raw: str) -> ReplayShellCommandResult | None:
         if raw in {"/sessions", "sessions", "/artifacts", "artifacts"}:
             return self.execute_replay_command(raw)
+        if raw in {"/objects", "objects"}:
+            return self.execute_replay_command(raw)
+        if raw.startswith("/select ") or raw.startswith("select ") or raw == "/select":
+            return self.execute_replay_command(raw)
         if raw in {"/export", "/export selected", "export"}:
             return self.execute_replay_command(raw)
         if raw.startswith("/export artifact ") or raw.startswith("export artifact "):
@@ -709,12 +740,49 @@ class RenewedProductApp(App[None]):
     def _composer_placeholder(self) -> str:
         if self.command_runner is not None:
             return (
-                "Message Raygent; /refresh /abort /search /artifacts /export "
-                "/reset /allow selected /deny selected /goal"
+                "Message Raygent; /objects /select /refresh /abort /search "
+                "/artifacts /export /reset /allow selected /deny selected /goal"
             )
         return (
-            "Replay commands: /sessions, /artifacts, /search <query>, "
-            "/export, /open, /reset"
+            "Replay commands: /sessions, /objects, /select, /artifacts, "
+            "/search <query>, /export, /open, /reset"
+        )
+
+    def _select_object_command(
+        self,
+        target: str,
+        *,
+        detail_prefix: str,
+    ) -> ReplayShellCommandResult:
+        if not target:
+            return ReplayShellCommandResult(
+                command="select",
+                status="error",
+                detail="usage: /select <object-key|unique-display-id>",
+                state=self.state,
+            )
+        detail, ambiguous = _selectable_object_detail(self.base_state, target)
+        if ambiguous:
+            return ReplayShellCommandResult(
+                command="select",
+                status="error",
+                detail=f"ambiguous object id: {target}; use a product object key",
+                state=self.state,
+            )
+        if detail is None:
+            return ReplayShellCommandResult(
+                command="select",
+                status="error",
+                detail=f"unknown object: {target}",
+                state=self.state,
+            )
+        selected = self.select_object(detail.object_key)
+        status = "ok" if selected else "error"
+        return ReplayShellCommandResult(
+            command="select",
+            status=status,
+            detail=f"{detail_prefix} selected {detail.kind}: {detail.object_id}",
+            state=self.state,
         )
 
 
@@ -757,6 +825,33 @@ def _artifacts_detail(state: ProductShellState) -> str:
     )
     suffix = "" if len(state.artifacts) <= 5 else f", +{len(state.artifacts) - 5} more"
     return f"{len(state.artifacts)} artifact(s): {', '.join(values)}{suffix}"
+
+
+def _objects_detail(state: ProductShellState) -> str:
+    rows = state.object_navigation
+    if not rows:
+        return "0 object(s)"
+    values = tuple(
+        f"{row.kind}:{row.object_id} -> {row.object_key}"
+        for row in rows[:8]
+    )
+    suffix = "" if len(rows) <= 8 else f", +{len(rows) - 8} more"
+    return f"{len(rows)} object(s): {', '.join(values)}{suffix}"
+
+
+def _selectable_object_detail(
+    state: ProductShellState,
+    target: str,
+) -> tuple[ObjectDetail | None, bool]:
+    detail = object_detail_for_id(state, target)
+    if detail is not None:
+        return detail, False
+    matches = tuple(
+        detail for detail in state.object_details if detail.object_id == target
+    )
+    if len(matches) > 1:
+        return None, True
+    return None, False
 
 
 def _export_artifact_command_result(

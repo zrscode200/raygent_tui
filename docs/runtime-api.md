@@ -666,9 +666,11 @@ allow-shaped decision with the original tool-use id and `accept_feedback`
 label. The adapter does not persist permission rules, mutate permission modes,
 or execute tools; Raygent decides what the returned feedback means.
 
-The next product steps are richer runtime-backed artifact/search surfaces,
-session discovery when Raygent exposes a stable index, fuller approval and
-permission-selection UX around the renewed live shell, and more polished
-operator navigation. Daemon or socket transport should still wait until the
-renewed local attach surface proves which facts and actions must cross a
-process boundary.
+The next likely renewed product group is `RTUIR-010`: operator workspace polish
+and object navigation on top of the stable product object key contract from
+RTUIR-009. That work should improve session/object switching, inspector
+ergonomics, safe search/filter refinement, and visible action flows without
+changing Raygent's runtime ownership. Richer runtime-backed artifact/search
+surfaces and real session discovery remain candidate follow-up groups, but they
+should start with a fresh Raygent SDK/API check instead of adding a TUI-owned
+artifact store, raw search engine, daemon, or socket transport.

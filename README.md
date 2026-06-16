@@ -311,3 +311,10 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     selection, click targets, exports, and visible action targeting use stable
     TUI product-layer object keys internally while preserving readable display
     ids and public event compatibility.
+11. Prepare the next renewed product group around operator workspace polish and
+    object navigation. The likely `RTUIR-010` boundary should build on the
+    stable product object key contract from RTUIR-009: cleaner session/object
+    switching, inspector ergonomics, search/filter refinement, and visible
+    action flows. Deeper artifact/search APIs and real session discovery should
+    still begin with a fresh Raygent SDK/API check rather than a TUI-owned
+    store or daemon.

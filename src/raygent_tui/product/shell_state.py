@@ -181,6 +181,10 @@ class ActionRow:
     enabled: bool = True
     tone: ActionTone = "normal"
 
+    @property
+    def object_key(self) -> str:
+        return _object_key("action", self.action_id)
+
 
 @dataclass(frozen=True)
 class ObjectDetail:
@@ -201,6 +205,17 @@ class SearchMatch:
     excerpt: str
     event_id: str
     object_key: str = ""
+
+
+@dataclass(frozen=True)
+class NavigationRow:
+    object_id: str
+    object_key: str
+    kind: str
+    title: str
+    summary: str
+    event_id: str
+    selected: bool = False
 
 
 @dataclass(frozen=True)
@@ -281,6 +296,10 @@ class ProductShellState:
                 for row in self.diagnostics[:4]
             )
         return ("Select a workspace, action, activity, or transcript row for details.",)
+
+    @property
+    def object_navigation(self) -> tuple[NavigationRow, ...]:
+        return object_navigation_rows(self)
 
 
 def build_shell_state(
@@ -998,9 +1017,9 @@ def build_shell_state(
             )
 
     rendered_sessions = tuple(sessions)
-    rendered_object_details = tuple(object_details)
+    base_object_details = tuple(object_details)
     resolved_selected_object_id = _resolve_object_key(
-        rendered_object_details,
+        base_object_details,
         selected_object_id,
     )
     actions = _action_rows(
@@ -1008,7 +1027,15 @@ def build_shell_state(
         status=status,
         sessions=rendered_sessions,
         selected_object_id=resolved_selected_object_id,
-        object_details=rendered_object_details,
+        object_details=base_object_details,
+    )
+    rendered_object_details = (
+        *base_object_details,
+        *(_action_detail(row) for row in actions),
+    )
+    resolved_selected_object_id = _resolve_object_key(
+        rendered_object_details,
+        selected_object_id,
     )
 
     return ProductShellState(
@@ -1078,6 +1105,7 @@ def search_shell_state(
             matched_object_keys.add(object_key)
 
     for row in state.actions:
+        object_key = row.object_key
         if _search_match(
             normalized_query,
             row.label,
@@ -1092,9 +1120,11 @@ def search_shell_state(
                     title=row.label,
                     excerpt=row.detail,
                     event_id=row.action_id,
+                    object_key=object_key,
                 )
             )
             matched_action_ids.add(row.action_id)
+            matched_object_keys.add(object_key)
 
     for row in state.artifacts:
         object_key = row.object_key
@@ -1322,6 +1352,27 @@ def object_detail_for_id(
     return None
 
 
+def object_navigation_rows(state: ProductShellState) -> tuple[NavigationRow, ...]:
+    rows: list[NavigationRow] = []
+    seen: set[str] = set()
+    for detail in state.object_details:
+        if detail.object_key in seen:
+            continue
+        seen.add(detail.object_key)
+        rows.append(
+            NavigationRow(
+                object_id=detail.object_id,
+                object_key=detail.object_key,
+                kind=detail.kind,
+                title=detail.title,
+                summary=_navigation_summary(detail),
+                event_id=detail.event_id,
+                selected=detail.object_key == state.selected_object_id,
+            )
+        )
+    return tuple(rows)
+
+
 def _object_key(
     kind: str,
     object_id: str,
@@ -1353,17 +1404,34 @@ def _replace_selection(
     state: ProductShellState,
     selected_object_id: str | None,
 ) -> ProductShellState:
+    base_object_details = tuple(
+        detail for detail in state.object_details if detail.kind != "action"
+    )
+    actions = _action_rows(
+        session_id=state.session_id,
+        status=state.status,
+        sessions=state.sessions,
+        selected_object_id=selected_object_id,
+        object_details=base_object_details,
+    )
     return replace(
         state,
         selected_object_id=selected_object_id,
-        actions=_action_rows(
-            session_id=state.session_id,
-            status=state.status,
-            sessions=state.sessions,
-            selected_object_id=selected_object_id,
-            object_details=state.object_details,
+        actions=actions,
+        object_details=(
+            *base_object_details,
+            *(_action_detail(row) for row in actions),
         ),
     )
+
+
+def _navigation_summary(detail: ObjectDetail) -> str:
+    if not detail.lines:
+        return detail.object_id
+    first = detail.lines[0]
+    if len(detail.lines) == 1:
+        return first
+    return f"{first} | {detail.lines[1]}"
 
 
 def _upsert_session_row(
@@ -1775,6 +1843,21 @@ def _runtime_object_action_rows(
             ),
         )
     return ()
+
+
+def _action_detail(row: ActionRow) -> ObjectDetail:
+    return ObjectDetail(
+        object_id=row.action_id,
+        kind="action",
+        title=f"Action: {row.label}",
+        lines=_clean_lines(
+            f"state: {'enabled' if row.enabled else 'disabled'}",
+            f"command: {row.command or 'not available'}",
+            f"detail: {row.detail}",
+        ),
+        event_id=row.action_id,
+        object_key=row.object_key,
+    )
 
 
 def _selected_replay_handoff_command(
