@@ -205,6 +205,35 @@ async def search_raygent_transcripts(
     return await TranscriptSearchService(store).search(request)
 
 
+async def read_raygent_task_output_tail(
+    store: object,
+    task_id: str,
+    *,
+    max_bytes: int = 4096,
+) -> object:
+    """Read a bounded Raygent task-output tail through a supplied store."""
+
+    read_tail = getattr(store, "read_tail", None)
+    if not callable(read_tail):
+        raise TypeError("task output store does not expose read_tail(...)")
+    return await read_tail(task_id, max_bytes=max_bytes)
+
+
+async def read_raygent_task_output_range(
+    store: object,
+    task_id: str,
+    *,
+    offset: int,
+    max_bytes: int = 4096,
+) -> object:
+    """Read a bounded Raygent task-output range through a supplied store."""
+
+    read_range = getattr(store, "read_range", None)
+    if not callable(read_range):
+        raise TypeError("task output store does not expose read_range(...)")
+    return await read_range(task_id, offset=offset, max_bytes=max_bytes)
+
+
 _SUPPORTED_ENTRY_TYPES = frozenset(
     {
         "message",

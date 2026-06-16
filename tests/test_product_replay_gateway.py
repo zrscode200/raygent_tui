@@ -24,6 +24,7 @@ from raygent_tui.product import (
     replay_session_to_events,
     session_discovery_to_events,
     search_shell_state,
+    task_output_reference_to_event,
     transcript_search_result_to_events,
     transcript_events,
 )
@@ -315,6 +316,101 @@ class ProductReplayGatewayTests(unittest.TestCase):
         self.assertNotEqual(state.artifacts[0].object_key, state.tasks[0].object_key)
         self.assertIsNone(object_detail_for_id(state, "shared-output"))
         self.assertIsNone(object_detail_for_id(state, "task-1"))
+
+    def test_task_output_reference_maps_safe_metadata_without_default_body(self) -> None:
+        event = task_output_reference_to_event(
+            SimpleNamespace(
+                task_id="task-1",
+                path="/repo/.raygent/tasks/session/tasks/task-1.output",
+                store_kind="filesystem",
+            ),
+            session_id="sess-output",
+            seq=50,
+            read_result=SimpleNamespace(
+                task_id="task-1",
+                content=b"raw output body with secret-token",
+                start_offset=20,
+                bytes_read=64,
+                bytes_total=256,
+                next_offset=84,
+                truncated_before=True,
+                truncated_after=True,
+            ),
+        )
+
+        self.assertIsNotNone(event)
+        assert event is not None
+        payload = event_to_dict(event)
+        state = build_shell_state((event,))
+        rendered = json.dumps(payload, sort_keys=True)
+
+        self.assertEqual(payload["type"], "artifact.available")
+        self.assertEqual(payload["kind"], "task_output")
+        self.assertEqual(payload["artifact_id"], "task-output-task-1")
+        self.assertEqual(payload["owner_id"], "task-1")
+        self.assertEqual(payload["status"], "truncated")
+        self.assertEqual(payload["metadata"]["task_id"], "task-1")
+        self.assertEqual(payload["metadata"]["bytes_total"], 256)
+        self.assertEqual(payload["metadata"]["truncated_before"], True)
+        self.assertNotIn("preview", payload["metadata"])
+        self.assertNotIn("raw output body", rendered)
+        self.assertNotIn("secret-token", rendered)
+        self.assertEqual(
+            tuple(row.artifact_id for row in state.artifacts),
+            ("task-output-task-1",),
+        )
+        self.assertEqual(tuple(row.task_id for row in state.tasks), ("task-1",))
+        self.assertEqual(state.tasks[0].source_id, "task-output-task-1")
+
+    def test_task_output_reference_preview_is_explicit_bounded_and_redacted(self) -> None:
+        event = task_output_reference_to_event(
+            SimpleNamespace(task_id="task-2", store_kind="filesystem"),
+            session_id="sess-output",
+            seq=51,
+            read_result=SimpleNamespace(
+                task_id="task-2",
+                content=b"hello world " * 20,
+                start_offset=0,
+                bytes_read=240,
+                bytes_total=240,
+                next_offset=240,
+                truncated_before=False,
+                truncated_after=False,
+            ),
+            include_preview=True,
+            max_preview_chars=30,
+        )
+        sensitive = task_output_reference_to_event(
+            SimpleNamespace(task_id="task-3", store_kind="filesystem"),
+            session_id="sess-output",
+            seq=52,
+            read_result=SimpleNamespace(
+                task_id="task-3",
+                content=b"api_key=secret-value",
+                start_offset=0,
+                bytes_read=20,
+                bytes_total=20,
+                next_offset=20,
+                truncated_before=False,
+                truncated_after=False,
+            ),
+            include_preview=True,
+        )
+
+        self.assertIsNotNone(event)
+        self.assertIsNotNone(sensitive)
+        assert event is not None
+        assert sensitive is not None
+        payload = event_to_dict(event)
+        sensitive_payload = event_to_dict(sensitive)
+        rendered_sensitive = json.dumps(sensitive_payload, sort_keys=True)
+
+        self.assertLessEqual(len(payload["metadata"]["preview"]), 30)
+        self.assertTrue(payload["metadata"]["preview_truncated"])
+        self.assertFalse(payload["metadata"]["preview_redacted"])
+        self.assertTrue(sensitive_payload["metadata"]["preview_redacted"])
+        self.assertNotIn("preview", sensitive_payload["metadata"])
+        self.assertNotIn("secret-value", rendered_sensitive)
 
     def test_transcript_search_result_maps_to_safe_activity_rows(self) -> None:
         result = SimpleNamespace(

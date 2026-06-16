@@ -11,6 +11,8 @@ from .permissions import (
 from .replay import (
     RaygentTranscriptServiceUnavailableError,
     ReplayAdapter,
+    read_raygent_task_output_range,
+    read_raygent_task_output_tail,
     search_raygent_transcripts,
 )
 from .sdk import (
@@ -37,5 +39,7 @@ __all__ = [
     "SessionDiscovery",
     "create_raygent_sdk_session",
     "discover_transcript_sessions",
+    "read_raygent_task_output_range",
+    "read_raygent_task_output_tail",
     "search_raygent_transcripts",
 ]

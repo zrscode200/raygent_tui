@@ -67,6 +67,7 @@ from raygent_tui.product.replay_gateway import (
     replay_session_to_events,
     replay_workspace_to_events,
     session_discovery_to_events,
+    task_output_reference_to_event,
     transcript_search_result_to_events,
 )
 from raygent_tui.product.shell_state import (
@@ -177,6 +178,7 @@ __all__ = [
     "search_shell_state",
     "select_shell_object",
     "session_discovery_to_events",
+    "task_output_reference_to_event",
     "transcript_events",
     "transcript_search_result_to_events",
 ]

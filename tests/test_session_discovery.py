@@ -10,7 +10,11 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 from raygent_tui.adapters.discovery import discover_transcript_sessions
-from raygent_tui.adapters.replay import search_raygent_transcripts
+from raygent_tui.adapters.replay import (
+    read_raygent_task_output_range,
+    read_raygent_task_output_tail,
+    search_raygent_transcripts,
+)
 from raygent_tui.render import render_session_list
 
 
@@ -274,6 +278,51 @@ class SessionDiscoveryTests(unittest.TestCase):
         self.assertEqual(request.scope.runtime_session_id, "runtime-1")
         self.assertFalse(request.scope.include_main)
         self.assertEqual(request.scope.sidechain_agent_ids, ("agent-1",))
+
+    def test_task_output_read_helpers_call_supplied_store_with_bounds(self) -> None:
+        calls: list[tuple[str, str, int, int | None]] = []
+
+        class FakeTaskOutputStore:
+            async def read_tail(self, task_id: str, *, max_bytes: int) -> object:
+                calls.append(("tail", task_id, max_bytes, None))
+                return SimpleNamespace(task_id=task_id, bytes_read=max_bytes)
+
+            async def read_range(
+                self,
+                task_id: str,
+                *,
+                offset: int,
+                max_bytes: int,
+            ) -> object:
+                calls.append(("range", task_id, max_bytes, offset))
+                return SimpleNamespace(
+                    task_id=task_id,
+                    bytes_read=max_bytes,
+                    start_offset=offset,
+                )
+
+        store = FakeTaskOutputStore()
+        tail = asyncio.run(
+            read_raygent_task_output_tail(store, "task-1", max_bytes=32)
+        )
+        ranged = asyncio.run(
+            read_raygent_task_output_range(
+                store,
+                "task-1",
+                offset=16,
+                max_bytes=64,
+            )
+        )
+
+        self.assertEqual(tail.bytes_read, 32)
+        self.assertEqual(ranged.start_offset, 16)
+        self.assertEqual(
+            tuple(calls),
+            (
+                ("tail", "task-1", 32, None),
+                ("range", "task-1", 64, 16),
+            ),
+        )
 
 
 if __name__ == "__main__":

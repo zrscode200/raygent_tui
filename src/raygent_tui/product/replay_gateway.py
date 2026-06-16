@@ -47,6 +47,17 @@ TRANSCRIPT_SEARCH_CAPABILITIES: ReplayCapabilities = (
     "session.replay",
 )
 _MAX_TRANSCRIPT_SEARCH_SNIPPET_CHARS = 320
+_MAX_TASK_OUTPUT_PREVIEW_CHARS = 240
+_TASK_OUTPUT_PREVIEW_SENSITIVE_MARKERS = (
+    "api_key",
+    "apikey",
+    "authorization",
+    "credential",
+    "password",
+    "private_key",
+    "secret",
+    "token",
+)
 
 
 def replay_session_to_events(
@@ -502,6 +513,52 @@ def artifact_summary_to_event(
     )
 
 
+def task_output_reference_to_event(
+    reference: object,
+    *,
+    session_id: str,
+    seq: int,
+    event_id: str | None = None,
+    owner_id: str | None = None,
+    read_result: object | None = None,
+    include_preview: bool = False,
+    max_preview_chars: int = _MAX_TASK_OUTPUT_PREVIEW_CHARS,
+) -> ArtifactAvailableEvent | None:
+    """Build a safe task-output artifact event from Raygent-shaped objects."""
+
+    task_id = _coerce_non_empty_str(_object_attr(reference, "task_id"))
+    if not task_id:
+        return None
+    read_metadata = _task_output_read_metadata(
+        read_result,
+        include_preview=include_preview,
+        max_preview_chars=max_preview_chars,
+    )
+    metadata = _safe_metadata(
+        {
+            "source": "task_output.reference",
+            "task_id": task_id,
+            "store_kind": _coerce_non_empty_str(
+                _object_attr(reference, "store_kind")
+            )
+            or "unknown",
+        },
+        read_metadata,
+    )
+    return ArtifactAvailableEvent(
+        event_id=event_id or f"task-output-{seq:03d}",
+        seq=seq,
+        artifact_id=_task_output_artifact_id(reference, task_id),
+        kind="task_output",
+        session_id=session_id,
+        owner_id=owner_id or task_id,
+        status=_task_output_status(read_result),
+        summary=_task_output_summary(task_id, read_result),
+        path=_coerce_non_empty_str(_object_attr(reference, "path")),
+        metadata=metadata,
+    )
+
+
 def _timeline_event_to_product_events(
     event: TimelineEvent,
     *,
@@ -866,6 +923,100 @@ def _artifact_kind_from_event_type(event_type: str) -> str | None:
     return None
 
 
+def _task_output_artifact_id(reference: object, task_id: str) -> str:
+    return (
+        _coerce_non_empty_str(_object_attr(reference, "artifact_id"))
+        or _coerce_non_empty_str(_object_attr(reference, "output_id"))
+        or _coerce_non_empty_str(_object_attr(reference, "id"))
+        or f"task-output-{task_id}"
+    )
+
+
+def _task_output_status(read_result: object | None) -> str:
+    if read_result is None:
+        return "available"
+    if _int_attr(read_result, "bytes_total") <= 0:
+        return "empty"
+    if _bool_attr(read_result, "truncated_before") or _bool_attr(
+        read_result,
+        "truncated_after",
+    ):
+        return "truncated"
+    return "available"
+
+
+def _task_output_summary(task_id: str, read_result: object | None) -> str:
+    if read_result is None:
+        return f"task output: {task_id}"
+    bytes_total = _int_attr(read_result, "bytes_total")
+    bytes_read = _int_attr(read_result, "bytes_read")
+    if bytes_total <= 0:
+        return f"task output: {task_id} (empty)"
+    return f"task output: {task_id} ({bytes_read}/{bytes_total} bytes)"
+
+
+def _task_output_read_metadata(
+    read_result: object | None,
+    *,
+    include_preview: bool,
+    max_preview_chars: int,
+) -> Mapping[str, object]:
+    if read_result is None:
+        return {}
+    metadata: dict[str, object] = {
+        "bytes_read": _int_attr(read_result, "bytes_read"),
+        "bytes_total": _int_attr(read_result, "bytes_total"),
+        "start_offset": _int_attr(read_result, "start_offset"),
+        "next_offset": _int_attr(read_result, "next_offset"),
+        "truncated_before": _bool_attr(read_result, "truncated_before"),
+        "truncated_after": _bool_attr(read_result, "truncated_after"),
+    }
+    if include_preview:
+        preview, redacted, truncated = _task_output_preview(
+            _object_attr(read_result, "content"),
+            max_chars=max_preview_chars,
+        )
+        metadata["preview_redacted"] = redacted
+        metadata["preview_truncated"] = truncated
+        metadata["preview_char_count"] = len(preview)
+        if preview:
+            metadata["preview"] = preview
+    return metadata
+
+
+def _task_output_preview(
+    content: object,
+    *,
+    max_chars: int,
+) -> tuple[str, bool, bool]:
+    text = _decode_task_output_content(content)
+    normalized = " ".join(text.split())
+    if not normalized:
+        return "", False, False
+    if _task_output_preview_has_sensitive_marker(normalized):
+        return "", True, False
+    if max_chars < 1:
+        return "", False, bool(normalized)
+    if max_chars <= 3 and len(normalized) > max_chars:
+        return normalized[:max_chars], False, True
+    if len(normalized) <= max_chars:
+        return normalized, False, False
+    return f"{normalized[: max_chars - 3]}...", False, True
+
+
+def _decode_task_output_content(content: object) -> str:
+    if isinstance(content, bytes | bytearray):
+        return bytes(content).decode("utf-8", errors="replace")
+    if isinstance(content, str):
+        return content
+    return ""
+
+
+def _task_output_preview_has_sensitive_marker(text: str) -> bool:
+    lowered = text.casefold()
+    return any(marker in lowered for marker in _TASK_OUTPUT_PREVIEW_SENSITIVE_MARKERS)
+
+
 def _transcript_search_match_to_event(
     match: object,
     *,
@@ -1139,5 +1290,6 @@ __all__ = [
     "export_summary_to_events",
     "replay_session_to_events",
     "session_discovery_to_events",
+    "task_output_reference_to_event",
     "transcript_search_result_to_events",
 ]
