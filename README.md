@@ -51,6 +51,10 @@ The repo keeps the useful Raygent-facing foundation:
   `raygent_harness.services.runtime_identity` snapshot helpers, mapping safe
   descriptor/provenance/lifecycle facts into existing product rows and
   inspector details without treating Raygent refs as TUI action capabilities;
+- descriptor-backed artifact catalog rows and catalog group summaries that make
+  runtime identity, ownership, lifecycle, bounded task-output facts, and
+  descriptor-backed versus fallback source visible through safe product search
+  and inspector details;
 - productized live workspace rows, visible live controls, clearer
   permission-decision details, and live/replay/demo workspace framing in the
   renewed shell;
@@ -175,6 +179,16 @@ truth, transcript/task-output stores, and recovery semantics. Raygent TUI owns
 product keys, grouping, display labels, search ranking, and operator
 navigation. Descriptor refs remain provenance metadata only; they are not
 permission tokens, store handles, resume handles, or action capabilities.
+RTUIR-014 deepens the descriptor-backed artifact/search/catalog surface.
+`ArtifactCatalogRow` summarizes each safe artifact row with catalog facets such
+as descriptor type, source, owner, lifecycle, path/URI presence, store kind, and
+bounded task-output byte/range facts. `CatalogGroupRow` summarizes the current
+in-memory session, task, and artifact groups from rendered product state. Search
+and object navigation use those catalog summaries, and fallback artifacts are
+explicitly labeled as product fallback rows when no runtime identity descriptor
+is available. This remains a TUI-owned read model over existing product rows; it
+does not scan Raygent stores, read artifact bodies, dereference URIs, persist a
+catalog database, or treat descriptor refs as action authority.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -239,6 +253,12 @@ runtime identity/provenance/lifecycle facts as readable detail lines, while
 raw paths, transcript bodies, task-output bodies, tool input/output, provider
 objects, store objects, credential-like values, and descriptor metadata bodies
 remain outside default rendering.
+RTUIR-014 builds a safe artifact catalog read model on top of those descriptor
+facts. Descriptor-backed artifacts and task-output rows can expose compact
+catalog facets, search excerpts, and selected-object detail lines; legacy or
+descriptor-unavailable artifacts keep fallback catalog rows with source labels
+such as `source:fallback` and `descriptor:unavailable`. Catalog grouping is
+derived from the current `ProductShellState` only and stays in memory.
 
 The remaining old interactive commands still return an explicit staged-state
 message instead of launching the removed Textual UI:
@@ -411,3 +431,9 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     runtime identity/provenance/lifecycle facts; and `ProductObjectKey` remains
     the TUI navigation identity while Raygent `RuntimeObjectReference` values
     remain provenance metadata only.
+15. Deepen descriptor-backed artifact, search, and catalog workflows. Done for
+    RTUIR-014: artifact rows expose safe `ArtifactCatalogRow` facets,
+    descriptor-backed versus fallback source labels, task-output bounds, and
+    catalog-aware search/navigation summaries; `CatalogGroupRow` summarizes
+    current sessions, tasks, and artifacts from in-memory product state without
+    adding a TUI-owned store, raw search engine, or Raygent lifecycle authority.

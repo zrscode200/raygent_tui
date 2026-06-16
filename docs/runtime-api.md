@@ -91,6 +91,12 @@ as Raygent-owned kernel facts and maps bounded, filtered descriptor records
 into existing product rows and selected-object details. Raygent
 `RuntimeObjectReference` values remain provenance metadata; `ProductObjectKey`
 remains the TUI selection/navigation identity.
+RTUIR-014 adds a descriptor-backed artifact catalog read model over existing
+product rows. `ArtifactCatalogRow` exposes safe catalog facets for artifacts
+and task-output rows, while `CatalogGroupRow` summarizes the current in-memory
+sessions, tasks, and artifacts. The catalog is product-owned presentation
+state; it is not a Raygent object catalog, persistent store, raw search index,
+artifact reader, or lifecycle authority.
 
 ## Renewed Product Contract
 
@@ -728,6 +734,39 @@ The boundary is intentionally low authority:
 - search ranking, session grouping, display labels, pins, persistence, and
   operator navigation remain product-owned TUI behavior.
 
+### Descriptor-Backed Artifact Catalog
+
+RTUIR-014 builds catalog/search depth on top of the RTUIR-013 descriptor
+mapping without adding a new runtime authority surface.
+
+`ArtifactCatalogRow` is a product read model derived from an existing
+`ArtifactRow`. It preserves the artifact product object key and safe artifact
+summary, then adds bounded catalog facts when present:
+
+- descriptor type, runtime reference label, lifecycle/status, and owner/task
+  provenance;
+- descriptor-backed versus fallback source labels;
+- path/URI presence booleans rather than raw path or URI reads;
+- task-output store kind, total bytes, bounded read offsets, read size, and
+  truncation flags when those facts already exist in safe metadata;
+- searchable facets such as `descriptor:task_output`, `source:fallback`,
+  `owner:<task-id>`, `path:present`, `range:<start>-<next>`, and
+  `truncated:after`.
+
+Descriptor-backed artifacts use `source_label="runtime_identity"`. Legacy,
+export, replay, or otherwise descriptor-unavailable artifacts keep fallback
+rows with `source_label="fallback"` and facets such as
+`descriptor:unavailable`. Search and object navigation render catalog-aware
+titles/excerpts from those rows, and selected-object details show compact
+catalog lines plus bounded task-output facts when available.
+
+`CatalogGroupRow` summarizes only the current `ProductShellState`: sessions by
+session kind, tasks by task state, and artifacts by kind plus descriptor-backed
+or fallback source. It does not scan Raygent stores, maintain a database, read
+artifact bodies, dereference URIs, replay transcripts, rank global search
+results, mutate lifecycle, or convert Raygent `RuntimeObjectReference` values
+into TUI action capabilities.
+
 ## Renewed Control Workspace Status
 
 The old `raygent-tui control` cockpit was removed on `epic/renewed`. The public
@@ -776,6 +815,9 @@ RTUIR-013 adds runtime identity descriptor integration: bounded Raygent
 descriptor snapshots can feed existing session/task/goal/artifact/event rows,
 and selected-object details now show compact runtime identity, lifecycle, and
 provenance facts without changing product row identity or runtime authority.
+RTUIR-014 adds safe artifact catalog rows, fallback-source labeling,
+catalog-aware search/navigation excerpts, and current-state catalog group
+summaries for sessions, tasks, and artifacts.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
@@ -797,6 +839,10 @@ promoted into the `ControlObjectSpine` as first-class artifact objects when
 Raygent-shaped stream events expose safe scalar fields. The Artifacts inspector
 shows owner, status, path or URI, diff counts, test/lint counts, and remaining
 safe metadata. It does not dereference artifact URIs or read raw artifact files.
+The descriptor-backed catalog layer adds searchable `ArtifactCatalogRow` facts
+and `CatalogGroupRow` summaries over those same product rows. Fallback
+artifacts remain visible when no descriptor exists, but they are labeled as
+product fallback rows rather than Raygent runtime identity facts.
 
 Replay export uses the same read-model boundary:
 
@@ -824,6 +870,9 @@ Known current limits:
   Raygent `GoalRuntime` handle;
 - task-output references are safe metadata rows by default; raw body preview is
   opt-in, bounded, and redacted;
+- artifact catalog rows and group rows are in-memory summaries over current
+  product state, not a persistent catalog, global search service, artifact
+  store, or Raygent lifecycle layer;
 - task/worker rows are read models only; Raygent has not exposed runtime-owned
   task/worker lifecycle action seams through the renewed product contract;
 - `live` and `decisions` still report the renewal state instead of launching
