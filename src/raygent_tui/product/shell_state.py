@@ -17,6 +17,7 @@ from raygent_tui.product.events import (
     GatewayReadyEvent,
     GoalRuntimeEvent,
     GoalStatusEvent,
+    KernelEventObservedEvent,
     PermissionRequestEvent,
     PermissionResultEvent,
     ProductEvent,
@@ -880,6 +881,49 @@ def build_shell_state(
                         object_key=row.object_key,
                     )
                 )
+        elif isinstance(event, KernelEventObservedEvent):
+            metadata = _safe_metadata(event.metadata)
+            object_key = _object_key(
+                "kernel_event",
+                event.kernel_event_id,
+                session_id=event.session_id,
+            )
+            activity.append(
+                ActivityRow(
+                    object_id=event.kernel_event_id,
+                    label=f"kernel: {event.event_type}",
+                    detail=event.summary,
+                    event_id=event.event_id,
+                    tone=_notice_tone(event.severity),
+                    object_key=object_key,
+                )
+            )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.kernel_event_id,
+                    kind="kernel_event",
+                    title=f"Kernel Event: {event.event_type}",
+                    lines=_clean_lines(
+                        f"session: {event.session_id}",
+                        f"source: {event.source}",
+                        f"severity: {event.severity}",
+                        _count_line("sequence", event.sequence),
+                        (
+                            "runtime session: "
+                            f"{event.runtime_session_id or 'not provided'}"
+                        ),
+                        f"agent: {event.agent_id or 'not provided'}",
+                        f"turn: {event.turn_id or 'unknown'}",
+                        f"summary: {event.summary}",
+                        *_metadata_lines(metadata),
+                    ),
+                    event_id=event.event_id,
+                    session_id=event.session_id,
+                    object_key=object_key,
+                ),
+            )
         elif isinstance(event, ArtifactAvailableEvent):
             artifact_metadata = _safe_metadata(event.metadata)
             _upsert_artifact_row(

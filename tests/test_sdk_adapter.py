@@ -89,9 +89,25 @@ class FakeLifecycleSession(FakeRaygentSession):
         self.is_closed = False
         self.aborted = False
         self.close_kwargs: dict[str, object] | None = None
+        self.kernel_event_callbacks: list[object] = []
 
     def abort(self) -> None:
         self.aborted = True
+
+    def add_kernel_event_callback(self, callback: object) -> object:
+        self.kernel_event_callbacks.append(callback)
+
+        class Handle:
+            def __init__(self, callbacks: list[object], value: object) -> None:
+                self.callbacks = callbacks
+                self.value = value
+                self.closed = False
+
+            def close(self) -> None:
+                self.closed = True
+                self.callbacks.remove(self.value)
+
+        return Handle(self.kernel_event_callbacks, callback)
 
     async def close(self, **kwargs: object) -> bool:
         self.close_kwargs = kwargs
@@ -333,6 +349,28 @@ class SDKSessionAdapterTests(unittest.TestCase):
         self.assertEqual(metadata["runtime_handles"], False)
         self.assertEqual(metadata["runtime_provider_profile"], "custom")
         self.assertEqual(metadata["runtime_model"], "demo-model")
+
+    def test_attached_session_delegates_kernel_event_callbacks(self) -> None:
+        session = FakeLifecycleSession([])
+        attached = SDKAttachedSession(session)
+        captured: list[object] = []
+
+        handle = attached.add_kernel_event_callback(captured.append)
+
+        self.assertTrue(attached.has_kernel_event_callback)
+        self.assertEqual(session.kernel_event_callbacks, [captured.append])
+        session.kernel_event_callbacks[0]("event-1")  # type: ignore[index,operator]
+        self.assertEqual(captured, ["event-1"])
+        handle.close()
+        self.assertTrue(handle.closed)
+        self.assertEqual(session.kernel_event_callbacks, [])
+
+    def test_attached_session_reports_missing_kernel_event_callback(self) -> None:
+        attached = SDKAttachedSession(FakeRaygentSession([]))
+
+        self.assertFalse(attached.has_kernel_event_callback)
+        with self.assertRaisesRegex(AttributeError, "add_kernel_event_callback"):
+            attached.add_kernel_event_callback(lambda _event: None)
 
     def test_factory_attach_can_add_permission_flow_to_config(self) -> None:
         original_config = FakeRaygentFactoryConfig(

@@ -23,6 +23,7 @@ from raygent_tui.product import (
     SubmitPromptCommand,
     build_shell_state,
     event_to_dict,
+    kernel_event_to_product_event,
     live_snapshot_to_events,
     object_detail_for_id,
     transcript_events,
@@ -391,6 +392,99 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("TaskOutputStore", rendered)
         self.assertNotIn("TranscriptStore", rendered)
         self.assertNotIn("KernelEventBus", rendered)
+
+    def test_kernel_event_maps_to_safe_activity_and_detail(self) -> None:
+        event = kernel_event_to_product_event(
+            SimpleNamespace(
+                id="evt-1",
+                type="tool.call.completed",
+                sequence=7,
+                created_at=10.5,
+                source="tool",
+                session_id="sdk-session",
+                runtime_session_id="runtime-1",
+                agent_id="agent-1",
+                parent_agent_id="parent-1",
+                turn_id="turn-1",
+                iteration=2,
+                span_id="span-1",
+                parent_span_id="root-span",
+                content_policy="metadata_only",
+                version=1,
+                data={
+                    "duration_ms": 42,
+                    "status": "ok",
+                    "message": "raw model content",
+                    "tool_input": "raw tool input",
+                    "output": "raw tool output",
+                    "access_token": "hidden-token",
+                    "details": {"nested": "not scalar"},
+                },
+            ),
+            seq=40,
+        )
+        payload = event_to_dict(event)
+        state = build_shell_state((event,))
+        rendered = repr(payload)
+
+        self.assertEqual(payload["type"], "kernel.event")
+        self.assertEqual(payload["kernel_event_id"], "evt-1")
+        self.assertEqual(payload["event_type"], "tool.call.completed")
+        self.assertEqual(payload["metadata"]["duration_ms"], 42)
+        self.assertEqual(payload["metadata"]["status"], "ok")
+        self.assertEqual(payload["metadata"]["parent_agent_id"], "parent-1")
+        self.assertNotIn("tool_input", payload["metadata"])
+        self.assertNotIn("output", payload["metadata"])
+        self.assertNotIn("access_token", payload["metadata"])
+        self.assertNotIn("message", payload["metadata"])
+        self.assertNotIn("raw tool input", rendered)
+        self.assertNotIn("raw tool output", rendered)
+        self.assertNotIn("raw model content", rendered)
+        self.assertNotIn("hidden-token", rendered)
+        self.assertIn(
+            "kernel: tool.call.completed",
+            tuple(row.label for row in state.activity),
+        )
+        detail = object_detail_for_id(state, "evt-1")
+        self.assertIsNotNone(detail)
+        assert detail is not None
+        self.assertIn("source: tool", detail.lines)
+        self.assertIn("duration_ms: 42", detail.lines)
+
+    def test_kernel_event_non_metadata_policy_drops_data_mapping(self) -> None:
+        event = kernel_event_to_product_event(
+            SimpleNamespace(
+                id="evt-raw",
+                type="model.raw",
+                sequence=1,
+                created_at=1.0,
+                source="model",
+                content_policy="raw",
+                data={"status": "ok"},
+            ),
+            seq=1,
+        )
+        payload = event_to_dict(event)
+
+        self.assertEqual(payload["metadata"]["content_policy"], "raw")
+        self.assertNotIn("status", payload["metadata"])
+
+    def test_kernel_event_error_type_maps_error_tone(self) -> None:
+        event = kernel_event_to_product_event(
+            SimpleNamespace(
+                id="evt-err",
+                type="query.turn.failed",
+                sequence=1,
+                created_at=1.0,
+                source="query",
+                data={},
+            ),
+            seq=1,
+        )
+        state = build_shell_state((event,))
+
+        self.assertEqual(event.severity, "error")
+        self.assertEqual(state.activity[0].tone, "error")
 
     async def test_submit_prompt_starts_nonblocking_turn(self) -> None:
         controller = FakeLiveController()

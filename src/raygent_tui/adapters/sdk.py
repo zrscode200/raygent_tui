@@ -229,6 +229,10 @@ class SDKAttachedSession:
         return self.goal_runtime is not None
 
     @property
+    def has_kernel_event_callback(self) -> bool:
+        return callable(getattr(self.session, "add_kernel_event_callback", None))
+
+    @property
     def cwd(self) -> str | None:
         return _display_str(
             _nested_attr(self.session, "handles", "cwd")
@@ -349,6 +353,14 @@ class SDKAttachedSession:
         if not callable(abort):
             raise AttributeError("Raygent SDK session does not expose abort()")
         abort()
+
+    def add_kernel_event_callback(self, callback: Callable[[object], None]) -> object:
+        register = getattr(self.session, "add_kernel_event_callback", None)
+        if not callable(register):
+            raise AttributeError(
+                "Raygent SDK session does not expose add_kernel_event_callback()"
+            )
+        return register(callback)
 
     async def close(self, **kwargs: object) -> object:
         close = getattr(self.session, "close", None)

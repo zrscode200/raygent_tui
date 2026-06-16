@@ -281,6 +281,26 @@ class TranscriptSearchMatchEvent:
 
 
 @dataclass(frozen=True)
+class KernelEventObservedEvent:
+    event_id: str
+    seq: int
+    kernel_event_id: str
+    session_id: str
+    event_type: str
+    source: str
+    summary: str
+    severity: EventSeverity = "info"
+    runtime_session_id: str | None = None
+    agent_id: str | None = None
+    turn_id: str | None = None
+    sequence: int | None = None
+    created_at: float | None = None
+    metadata: Metadata = ()
+    type: Literal["kernel.event"] = field(default="kernel.event", init=False)
+    channel: Literal["activity"] = field(default="activity", init=False)
+
+
+@dataclass(frozen=True)
 class StatusNoticeEvent:
     event_id: str
     seq: int
@@ -334,6 +354,7 @@ ProductEvent: TypeAlias = Union[
     ArtifactAvailableEvent,
     RuntimeObjectEvent,
     TranscriptSearchMatchEvent,
+    KernelEventObservedEvent,
     StatusNoticeEvent,
     ErrorEvent,
     GatewayLogEvent,
@@ -405,6 +426,7 @@ __all__ = [
     "GatewayReadyEvent",
     "GoalRuntimeEvent",
     "GoalStatusEvent",
+    "KernelEventObservedEvent",
     "Metadata",
     "MetadataValue",
     "PermissionRequestEvent",

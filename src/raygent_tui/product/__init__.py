@@ -32,6 +32,7 @@ from raygent_tui.product.events import (
     GatewayReadyEvent,
     GoalRuntimeEvent,
     GoalStatusEvent,
+    KernelEventObservedEvent,
     Metadata,
     MetadataValue,
     PermissionRequestEvent,
@@ -56,6 +57,7 @@ from raygent_tui.product.live_gateway import (
     LiveGatewayCapabilities,
     LiveGatewayCommandResult,
     ProductLiveGateway,
+    kernel_event_to_product_event,
     live_snapshot_to_events,
 )
 from raygent_tui.product.replay_gateway import (
@@ -121,6 +123,7 @@ __all__ = [
     "GoalRuntimeEvent",
     "GoalStatusEvent",
     "InspectorSummary",
+    "KernelEventObservedEvent",
     "LiveGatewayCapabilities",
     "LiveGatewayCommandResult",
     "Metadata",
@@ -169,6 +172,7 @@ __all__ = [
     "export_summary_to_events",
     "inspector_summary_for_detail",
     "is_transcript_event",
+    "kernel_event_to_product_event",
     "live_snapshot_to_events",
     "object_detail_for_id",
     "object_navigation_rows",

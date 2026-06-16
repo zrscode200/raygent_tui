@@ -31,6 +31,7 @@ from raygent_tui.product.events import (
     GatewayReadyEvent,
     GoalRuntimeEvent,
     GoalStatusEvent,
+    KernelEventObservedEvent,
     Metadata,
     PermissionRequestEvent,
     PermissionResultEvent,
@@ -557,6 +558,56 @@ def live_snapshot_to_events(
     return tuple(events)
 
 
+def kernel_event_to_product_event(
+    event: object,
+    *,
+    seq: int,
+    session_id: str | None = None,
+    event_id_prefix: str = "kernel",
+) -> KernelEventObservedEvent:
+    """Map one Raygent kernel event envelope into a safe product event."""
+
+    event_type = _required_str(getattr(event, "type", "")) or "kernel.event"
+    source = _required_str(getattr(event, "source", "")) or "kernel"
+    resolved_session_id = (
+        session_id
+        or _optional_str(getattr(event, "session_id", None))
+        or "live-sdk"
+    )
+    kernel_event_id = (
+        _optional_str(getattr(event, "id", None))
+        or f"{event_type}:{_optional_int(getattr(event, 'sequence', None)) or seq}"
+    )
+    content_policy = getattr(event, "content_policy", None)
+    metadata = _merge_metadata(
+        _safe_metadata(
+            ("content_policy", content_policy),
+            ("version", getattr(event, "version", None)),
+            ("parent_agent_id", getattr(event, "parent_agent_id", None)),
+            ("iteration", getattr(event, "iteration", None)),
+            ("span_id", getattr(event, "span_id", None)),
+            ("parent_span_id", getattr(event, "parent_span_id", None)),
+        ),
+        _kernel_event_data_metadata(event, content_policy=content_policy),
+    )
+    return KernelEventObservedEvent(
+        event_id=f"{event_id_prefix}-{seq:03d}",
+        seq=seq,
+        kernel_event_id=kernel_event_id,
+        session_id=resolved_session_id,
+        event_type=event_type,
+        source=source,
+        summary=f"{event_type} from {source}",
+        severity=_kernel_event_severity(event_type),
+        runtime_session_id=_optional_str(getattr(event, "runtime_session_id", None)),
+        agent_id=_optional_str(getattr(event, "agent_id", None)),
+        turn_id=_optional_str(getattr(event, "turn_id", None)),
+        sequence=_optional_int(getattr(event, "sequence", None)),
+        created_at=_optional_float(getattr(event, "created_at", None)),
+        metadata=metadata,
+    )
+
+
 def _command_error_event(
     exc: Exception,
     *,
@@ -936,6 +987,14 @@ def _optional_int(value: object) -> int | None:
     return None
 
 
+def _optional_float(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return float(value)
+    return None
+
+
 def _safe_metadata(*items: tuple[str, object]) -> Metadata:
     return tuple(
         (key, value)
@@ -954,6 +1013,59 @@ def _metadata_from_mapping(
             if isinstance(key, str) and not is_unsafe_metadata_key(key)
         )
     )
+
+
+def _kernel_event_data_metadata(
+    event: object,
+    *,
+    content_policy: object,
+) -> Metadata:
+    if content_policy not in (None, "metadata_only"):
+        return ()
+    data = getattr(event, "data", {})
+    if not isinstance(data, Mapping):
+        return ()
+    return _safe_metadata(
+        *(
+            (str(key), value)
+            for key, value in data.items()
+            if (
+                isinstance(key, str)
+                and not is_unsafe_metadata_key(key)
+                and key.lower() not in _KERNEL_EVENT_DATA_OMIT_KEYS
+            )
+        )
+    )
+
+
+def _merge_metadata(first: Metadata, second: Metadata) -> Metadata:
+    values: dict[str, object] = {}
+    for key, value in (*first, *second):
+        if is_unsafe_metadata_key(key):
+            continue
+        values[key] = value
+    return tuple(values.items())
+
+
+def _kernel_event_severity(event_type: str) -> Literal["info", "warning", "error"]:
+    lowered = event_type.casefold()
+    if any(marker in lowered for marker in ("error", "failed", "exception")):
+        return "error"
+    if any(marker in lowered for marker in ("warning", "stalled", "retry")):
+        return "warning"
+    return "info"
+
+
+_KERNEL_EVENT_DATA_OMIT_KEYS = frozenset(
+    {
+        "body",
+        "content",
+        "message",
+        "messages",
+        "raw",
+        "text",
+    }
+)
 
 
 def _timeline_event_to_product(
@@ -1138,5 +1250,6 @@ __all__ = [
     "LiveGatewayCapabilities",
     "LiveGatewayCommandResult",
     "ProductLiveGateway",
+    "kernel_event_to_product_event",
     "live_snapshot_to_events",
 ]
