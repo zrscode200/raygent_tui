@@ -7,7 +7,7 @@ from typing import Literal
 
 from textual import events
 from textual.app import App, ComposeResult
-from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+from textual.containers import Container, Vertical, VerticalScroll
 from textual.widgets import Footer, Header, Input, Static
 
 from raygent_tui.product.commands import (
@@ -24,6 +24,7 @@ from raygent_tui.product.commands import (
 from raygent_tui.product.fake_gateway import default_fake_events
 from raygent_tui.product.events import ProductEvent
 from raygent_tui.product.shell_state import (
+    ActionRow,
     ObjectDetail,
     ProductShellState,
     SearchMatch,
@@ -230,31 +231,13 @@ class RenewedProductApp(App[None]):
         border-bottom: solid #4f7cff;
     }
 
-    #body {
+    #conversation {
         height: 1fr;
-    }
-
-    #sessions {
-        width: 30;
-        padding: 1;
-        border-right: solid #2d3648;
-        background: #151a22;
-    }
-
-    #transcript {
-        width: 1fr;
         padding: 1 2;
     }
 
-    #activity {
-        width: 34;
-        padding: 1;
-        border-left: solid #2d3648;
-        background: #151a22;
-    }
-
-    #inspector {
-        height: 7;
+    #secondary-shelf {
+        max-height: 8;
         padding: 0 2;
         border-top: solid #2d3648;
         background: #10151d;
@@ -267,6 +250,16 @@ class RenewedProductApp(App[None]):
 
     .section-title {
         color: #8fb3ff;
+    }
+
+    .conversation-role {
+        color: #8fb3ff;
+        padding: 1 0 0 0;
+    }
+
+    .message-row {
+        padding: 0 1 1 1;
+        border-left: solid #2d3648;
     }
 
     .muted {
@@ -310,6 +303,10 @@ class RenewedProductApp(App[None]):
     .disabled {
         color: #6f7b8d;
     }
+
+    .hidden-secondary {
+        display: none;
+    }
     """
 
     BINDINGS = [("q", "quit", "Quit")]
@@ -351,128 +348,94 @@ class RenewedProductApp(App[None]):
         yield Header(show_clock=False)
         with Container(id="workspace"):
             yield Static(self._status_text(), id="status-rule", markup=False)
-            with Horizontal(id="body"):
-                with Vertical(id="sessions"):
-                    yield Static("Sessions", classes="section-title")
-                    if self.state.sessions:
-                        for row in self.state.sessions:
-                            yield SelectableRow(
-                                f"{row.title}\n"
-                                f"{row.kind} | {row.status or 'ready'}\n"
-                                f"{row.repo}\n"
-                                f"{row.provider_model} | {row.session_id}\n",
-                                object_id=row.object_key,
-                                classes=self._selection_class(row.object_key),
-                            )
-                    else:
-                        yield Static("No sessions discovered.", classes="muted")
-                with VerticalScroll(id="transcript"):
-                    yield Static("Transcript", classes="section-title")
+            with VerticalScroll(id="conversation"):
+                if self.state.transcript:
                     for row in self.state.transcript:
                         prefix = "You" if row.role == "user" else "Raygent"
                         suffix = " streaming" if row.streaming else ""
-                        yield SelectableRow(
-                            f"{prefix}{suffix} [{row.object_id}]\n{row.text}\n",
-                            object_id=row.object_key,
-                            classes=self._selection_class(row.object_key),
-                        )
-                with Vertical(id="activity"):
-                    if self.search_result.active:
                         yield Static(
-                            (
-                                f"Search: {self.search_result.query} "
-                                f"({self.search_result.match_count} match(es))"
-                            ),
-                            classes="section-title",
+                            f"{prefix}{suffix}",
+                            classes="conversation-role",
+                            markup=False,
                         )
-                        if self.search_result.matches:
-                            for match in self.search_result.matches[:8]:
-                                yield SelectableRow(
-                                    f"{match.kind}: {match.object_id}\n"
-                                    f"{match.title}\n"
-                                    f"{match.excerpt}\n",
-                                    object_id=match.object_key,
-                                    classes=(
-                                        "search-match "
-                                        f"{self._selection_class(match.object_key)}"
-                                    ),
-                                )
-                        else:
-                            yield Static("No safe matches.", classes="muted")
-                    yield Static("Controls", classes="section-title")
-                    if self.state.actions:
-                        for row in self.state.actions:
+                        yield SelectableRow(
+                            row.text,
+                            object_id=row.object_key,
+                            classes=(
+                                "message-row "
+                                f"{self._selection_class(row.object_key)}"
+                            ),
+                        )
+                else:
+                    yield Static(
+                        self._empty_conversation_text(),
+                        classes="muted",
+                        markup=False,
+                    )
+            with VerticalScroll(
+                id="secondary-shelf",
+                classes=self._secondary_shelf_class(),
+            ):
+                if self.state.selected_detail is not None:
+                    yield Static(self.state.inspector_title, classes="section-title")
+                    action_rows = self._secondary_action_rows()
+                    if action_rows:
+                        yield Static("Actions", classes="section-title")
+                        for row in action_rows:
                             command = row.command if row.enabled else None
                             suffix = row.command if row.enabled else "unavailable"
                             yield SelectableRow(
-                                f"{row.label}\n{row.detail}\n{suffix}\n",
+                                f"{row.label} | {row.detail} | {suffix}",
                                 object_id=row.object_key,
                                 action_command=command,
-                                classes=f"{row.tone} {self._selection_class(row.object_key)}",
+                                classes=(
+                                    f"context-action {row.tone} "
+                                    f"{self._selection_class(row.object_key)}"
+                                ),
                             )
-                    else:
+                    summary = self.state.inspector_summary
+                    if summary is not None:
+                        yield Static(summary.summary, classes="muted inspector-summary")
                         yield Static(
-                            f"No controls for {self._workspace_label().lower()}.",
-                            classes="muted",
-                        )
-                    if self.state.tasks or self.state.workers:
-                        yield Static("Runtime Objects", classes="section-title")
-                        for row in self.state.tasks:
-                            yield SelectableRow(
-                                f"task: {row.state}\n"
-                                f"{row.label or row.task_id}\n"
-                                f"{row.detail or row.source_id or row.task_id}\n",
-                                object_id=row.object_key,
-                                classes=f"{self._selection_class(row.object_key)}",
-                            )
-                        for row in self.state.workers:
-                            yield SelectableRow(
-                                f"worker: {row.state}\n"
-                                f"{row.label or row.worker_id}\n"
-                                f"{row.detail or row.source_id or row.worker_id}\n",
-                                object_id=row.object_key,
-                                classes=f"{self._selection_class(row.object_key)}",
-                            )
-                    yield Static("Live Activity", classes="section-title")
-                    for row in self.state.activity:
-                        yield SelectableRow(
-                            f"{row.label}\n{row.detail}\n",
-                            object_id=row.object_key or row.object_id,
-                            classes=(
-                                f"{row.tone} "
-                                f"{self._selection_class(row.object_key or row.object_id)}"
-                            ),
-                        )
-                    if self.state.object_navigation:
-                        yield Static("Objects", classes="section-title")
-                        for row in self.state.object_navigation[:10]:
-                            yield SelectableRow(
-                                f"{row.kind}: {row.object_id}\n"
-                                f"{row.title}\n"
-                                f"{row.summary}\n",
-                                object_id=row.object_key,
-                                classes=self._selection_class(row.object_key),
-                            )
-            with Vertical(id="inspector"):
-                yield Static(self.state.inspector_title, classes="section-title")
-                summary = self.state.inspector_summary
-                if summary is not None:
-                    yield Static(summary.summary, classes="muted inspector-summary")
-                    yield Static(
-                        " | ".join(summary.facts[:3]),
-                        classes="muted inspector-summary",
-                    )
-                    if len(summary.facts) > 3:
-                        yield Static(
-                            " | ".join(summary.facts[3:5]),
+                            " | ".join(summary.facts[:3]),
                             classes="muted inspector-summary",
                         )
-                for line in self.state.inspector_lines:
-                    yield SelectableRow(
-                        line,
-                        object_id=self.state.selected_object_id or "",
-                        classes="muted inspector-detail",
+                        if len(summary.facts) > 3:
+                            yield Static(
+                                " | ".join(summary.facts[3:5]),
+                                classes="muted inspector-summary",
+                            )
+                    for line in self.state.inspector_lines[:4]:
+                        yield SelectableRow(
+                            line,
+                            object_id=self.state.selected_object_id or "",
+                            classes=(
+                                "muted inspector-detail "
+                                f"{self._selection_class(self.state.selected_object_id or '')}"
+                            ),
+                        )
+                elif self.search_result.active:
+                    yield Static(
+                        (
+                            f"Search: {self.search_result.query} "
+                            f"({self.search_result.match_count} match(es))"
+                        ),
+                        classes="section-title",
+                        markup=False,
                     )
+                    if self.search_result.matches:
+                        for match in self.search_result.matches[:6]:
+                            yield SelectableRow(
+                                f"{match.kind}: {match.object_id} | "
+                                f"{match.title} | {match.excerpt}",
+                                object_id=match.object_key,
+                                classes=(
+                                    "search-match "
+                                    f"{self._selection_class(match.object_key)}"
+                                ),
+                            )
+                    else:
+                        yield Static("No safe matches.", classes="muted")
             yield Input(
                 placeholder=self._composer_placeholder(),
                 id="composer",
@@ -827,10 +790,18 @@ class RenewedProductApp(App[None]):
         event.stop()
 
     def _status_text(self) -> str:
+        session_count = len(self.state.sessions)
+        activity_count = len(self.state.activity)
+        object_count = len(self.state.object_navigation)
+        suffix = (
+            f"{session_count} session(s) | "
+            f"{activity_count} event(s) | "
+            f"{object_count} object(s)"
+        )
         return (
-            f"{self.state.title} [{self.mode_label} | {self._workspace_label()}]\n"
-            f"{self.state.repo} | {self.state.provider_model} | "
-            f"{self.state.status} | diagnostics {self.state.diagnostic_count}"
+            f"Raygent | {self._workspace_label()} | {self.state.status}\n"
+            f"{self.state.title} | {self.state.repo} | "
+            f"{self.state.provider_model} | {suffix}"
         )
 
     def _selection_class(self, object_id: str) -> str:
@@ -839,6 +810,31 @@ class RenewedProductApp(App[None]):
     def _apply_search(self) -> None:
         self.search_result = search_shell_state(self.base_state, self.search_query)
         self.state = self.search_result.state
+
+    def _secondary_shelf_class(self) -> str:
+        if self.search_result.active or self.state.selected_detail is not None:
+            return "secondary-surface"
+        return "secondary-surface hidden-secondary"
+
+    def _secondary_action_rows(self) -> tuple[ActionRow, ...]:
+        if self.state.selected_detail is None:
+            return ()
+        selected_rows = tuple(
+            row
+            for row in self.state.actions
+            if (
+                "selected" in row.label.casefold()
+                or "selected" in row.detail.casefold()
+                or "selected" in row.command.casefold()
+            )
+        )
+        general_rows = tuple(row for row in self.state.actions if row not in selected_rows)
+        return (*selected_rows, *general_rows[:3])
+
+    def _empty_conversation_text(self) -> str:
+        if self.search_result.active:
+            return "No conversation rows match the current safe search."
+        return "Raygent is ready."
 
     def _safe_local_command(self, raw: str) -> ReplayShellCommandResult | None:
         if raw in {"/sessions", "sessions", "/artifacts", "artifacts"}:

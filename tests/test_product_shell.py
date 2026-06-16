@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from textual.widgets import Static
+
 from raygent_tui.adapters.discovery import DiscoveredSession, SessionDiscovery
 from raygent_tui.domain import SessionSummary
 from raygent_tui.product import (
@@ -2830,10 +2832,17 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
 
         async with app.run_test():
             self.assertEqual(app.query_one("#status-rule").id, "status-rule")
-            self.assertEqual(app.query_one("#sessions").id, "sessions")
-            self.assertEqual(app.query_one("#transcript").id, "transcript")
-            self.assertEqual(app.query_one("#activity").id, "activity")
+            self.assertEqual(app.query_one("#conversation").id, "conversation")
+            self.assertEqual(app.query_one("#secondary-shelf").id, "secondary-shelf")
             self.assertEqual(app.query_one("#composer").id, "composer")
+            self.assertEqual(tuple(app.query("#sessions")), ())
+            self.assertEqual(tuple(app.query("#activity")), ())
+            self.assertEqual(tuple(app.query("#inspector")), ())
+            rendered = "\n".join(str(widget.render()) for widget in app.query(Static))
+            self.assertNotIn("Controls", rendered)
+            self.assertNotIn("Runtime Objects", rendered)
+            self.assertNotIn("Live Activity", rendered)
+            self.assertNotIn("Objects", rendered)
 
     async def test_renewed_product_app_selects_object_and_refreshes_inspector(self) -> None:
         app = RenewedProductApp()
@@ -2885,7 +2894,7 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.state.inspector_title, "Message: user")
             self.assertIn("Review this project", app.state.inspector_lines)
 
-    async def test_renewed_product_app_renders_runtime_object_rows(self) -> None:
+    async def test_renewed_product_app_selects_runtime_objects_from_search(self) -> None:
         app = RenewedProductApp(
             events=(
                 RuntimeObjectEvent(
@@ -2904,7 +2913,13 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test() as pilot:
             task_detail = object_detail_for_id(app.base_state, "task-1")
             self.assertIsNotNone(task_detail)
-            rows = tuple(app.query(SelectableRow))
+            result = app.set_search_query("Collect evidence")
+            await pilot.pause()
+
+            self.assertEqual(result.query, "Collect evidence")
+            rows = tuple(
+                row for row in app.query(SelectableRow) if row.has_class("search-match")
+            )
             target = next(
                 row
                 for row in rows
@@ -2916,6 +2931,12 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(clicked)
             self.assertEqual(app.state.selected_object_id, task_detail.object_key)
             self.assertEqual(app.state.inspector_title, "Task: task-1")
+            rendered = "\n".join(str(widget.render()) for widget in app.query(Static))
+            self.assertIn("Task: task-1", rendered)
+            self.assertEqual(
+                tuple(row for row in app.query(SelectableRow) if row.has_class("search-match")),
+                (),
+            )
 
     async def test_renewed_product_app_updates_search_filter(self) -> None:
         app = RenewedProductApp()
@@ -2963,6 +2984,43 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.status, "ok")
             self.assertIsInstance(gateway.commands[0], RefreshLiveCommand)
             self.assertEqual(app.state.status, "refreshed")
+
+    async def test_selected_secondary_actions_remain_clickable(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    capabilities=("prompt.submit", "turn.abort"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live",
+        )
+
+        async with app.run_test() as pilot:
+            self.assertTrue(app.select_object(app.base_state.sessions[0].object_key))
+            await pilot.pause()
+
+            action_rows = tuple(
+                row
+                for row in app.query(SelectableRow)
+                if row.has_class("context-action")
+            )
+            refresh = next(row for row in action_rows if row.action_command == "/refresh")
+            clicked = await pilot.click(refresh)
+            await pilot.pause()
+
+            self.assertTrue(clicked)
+            self.assertIsInstance(gateway.commands[0], RefreshLiveCommand)
 
 
 if __name__ == "__main__":
