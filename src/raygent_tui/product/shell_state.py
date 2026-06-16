@@ -72,6 +72,21 @@ _RUNTIME_IDENTITY_METADATA_KEYS = frozenset(
     }
 )
 _RUNTIME_IDENTITY_METADATA_PREFIXES = ("runtime_provenance_",)
+_ARTIFACT_CATALOG_METADATA_KEYS = frozenset(
+    {
+        "artifact_kind",
+        "metadata_only",
+        "uri_present",
+        "path_present",
+        "store_kind",
+        "bytes_total",
+        "start_offset",
+        "bytes_read",
+        "next_offset",
+        "truncated_before",
+        "truncated_after",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -126,6 +141,31 @@ class ArtifactRow:
     @property
     def object_key(self) -> str:
         return _object_key("artifact", self.artifact_id, session_id=self.session_id)
+
+
+@dataclass(frozen=True)
+class ArtifactCatalogRow:
+    artifact_id: str
+    object_key: str
+    session_id: str
+    kind: str
+    status: str
+    summary: str
+    event_id: str
+    owner_id: str = ""
+    descriptor_type: str = ""
+    runtime_ref: str = ""
+    lifecycle: str = ""
+    path_present: bool | None = None
+    uri_present: bool | None = None
+    store_kind: str = ""
+    bytes_total: int | None = None
+    start_offset: int | None = None
+    bytes_read: int | None = None
+    next_offset: int | None = None
+    truncated_before: bool | None = None
+    truncated_after: bool | None = None
+    facets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -337,6 +377,10 @@ class ProductShellState:
     @property
     def object_navigation(self) -> tuple[NavigationRow, ...]:
         return object_navigation_rows(self)
+
+    @property
+    def artifact_catalog(self) -> tuple[ArtifactCatalogRow, ...]:
+        return artifact_catalog_rows(self)
 
     @property
     def inspector_summary(self) -> InspectorSummary | None:
@@ -951,37 +995,40 @@ def build_shell_state(
             )
         elif isinstance(event, ArtifactAvailableEvent):
             artifact_metadata = _safe_metadata(event.metadata)
+            artifact_row = ArtifactRow(
+                artifact_id=event.artifact_id,
+                kind=event.kind,
+                status=event.status,
+                summary=event.summary or event.kind,
+                event_id=event.event_id,
+                session_id=event.session_id,
+                owner_id=event.owner_id or "",
+                path=event.path or "",
+                uri=event.uri or "",
+                metadata=artifact_metadata,
+            )
             _upsert_artifact_row(
                 artifacts,
                 artifact_indexes,
-                ArtifactRow(
-                    artifact_id=event.artifact_id,
-                    kind=event.kind,
-                    status=event.status,
-                    summary=event.summary or event.kind,
-                    event_id=event.event_id,
-                    session_id=event.session_id,
-                    owner_id=event.owner_id or "",
-                    path=event.path or "",
-                    uri=event.uri or "",
-                    metadata=artifact_metadata,
-                ),
+                artifact_row,
             )
-            if event.kind == "task_output":
-                task_id = _task_id_from_artifact(event, artifact_metadata)
+            artifact_row = artifacts[artifact_indexes[artifact_row.object_key]]
+            if artifact_row.kind == "task_output":
+                task_id = _task_id_from_artifact(event, artifact_row.metadata)
                 if task_id:
                     task_row = TaskRow(
                         task_id=task_id,
-                        session_id=event.session_id,
-                        state=event.status,
-                        label=event.summary or task_id,
-                        detail=f"task output: {event.summary or event.kind}",
-                        event_id=event.event_id,
-                        owner_id=event.owner_id or "",
-                        source_id=event.artifact_id,
-                        metadata=artifact_metadata,
+                        session_id=artifact_row.session_id,
+                        state=artifact_row.status,
+                        label=artifact_row.summary or task_id,
+                        detail=f"task output: {artifact_row.summary or artifact_row.kind}",
+                        event_id=artifact_row.event_id,
+                        owner_id=artifact_row.owner_id,
+                        source_id=artifact_row.artifact_id,
+                        metadata=_task_output_task_row_metadata(artifact_row.metadata),
                     )
                     _upsert_task_row(tasks, task_indexes, task_row)
+                    task_row = tasks[task_indexes[task_row.object_key]]
                     _upsert_object_detail(
                         object_details,
                         object_detail_indexes,
@@ -1003,20 +1050,7 @@ def build_shell_state(
             _upsert_object_detail(
                 object_details,
                 object_detail_indexes,
-                ObjectDetail(
-                    object_id=event.artifact_id,
-                    kind="artifact",
-                    title=f"Artifact: {event.kind}",
-                    lines=_clean_lines(
-                        f"status: {event.status}",
-                        f"summary: {event.summary or 'not provided'}",
-                        f"path: {event.path or 'not provided'}",
-                        f"uri: {event.uri or 'not provided'}",
-                        *_metadata_lines(event.metadata),
-                    ),
-                    event_id=event.event_id,
-                    session_id=event.session_id,
-                ),
+                _artifact_detail(artifact_row),
             )
         elif isinstance(event, TranscriptSearchMatchEvent):
             metadata = _safe_metadata(event.metadata)
@@ -1268,6 +1302,7 @@ def search_shell_state(
             row.owner_id,
             row.path,
             row.uri,
+            *_artifact_catalog_search_values(row),
             *_metadata_search_values(row.metadata),
         ):
             matches.append(
@@ -1504,6 +1539,10 @@ def object_navigation_rows(state: ProductShellState) -> tuple[NavigationRow, ...
     return tuple(rows)
 
 
+def artifact_catalog_rows(state: ProductShellState) -> tuple[ArtifactCatalogRow, ...]:
+    return tuple(_artifact_catalog_row(row) for row in state.artifacts)
+
+
 def inspector_summary_for_detail(detail: ObjectDetail) -> InspectorSummary:
     return InspectorSummary(
         object_id=detail.object_id,
@@ -1716,7 +1755,19 @@ def _upsert_artifact_row(
         indexes[row.object_key] = len(artifacts)
         artifacts.append(row)
         return
-    artifacts[existing] = row
+    previous = artifacts[existing]
+    artifacts[existing] = replace(
+        previous,
+        kind=row.kind or previous.kind,
+        status=row.status or previous.status,
+        summary=row.summary or previous.summary,
+        event_id=row.event_id,
+        owner_id=row.owner_id or previous.owner_id,
+        path=row.path or previous.path,
+        uri=row.uri or previous.uri,
+        session_id=row.session_id or previous.session_id,
+        metadata=_merge_metadata(previous.metadata, row.metadata),
+    )
 
 
 def _upsert_goal_row(
@@ -1760,6 +1811,12 @@ def _upsert_task_row(
         tasks.append(row)
         return
     previous = tasks[existing]
+    if _is_task_descriptor_row(previous) and _is_task_output_support_row(row):
+        tasks[existing] = replace(
+            previous,
+            metadata=_merge_metadata(previous.metadata, row.metadata),
+        )
+        return
     tasks[existing] = replace(
         previous,
         session_id=row.session_id or previous.session_id,
@@ -1771,6 +1828,14 @@ def _upsert_task_row(
         source_id=row.source_id or previous.source_id,
         metadata=_merge_metadata(previous.metadata, row.metadata),
     )
+
+
+def _is_task_descriptor_row(row: TaskRow) -> bool:
+    return _metadata_value(row.metadata, "runtime_descriptor_type") == "task"
+
+
+def _is_task_output_support_row(row: TaskRow) -> bool:
+    return row.detail.startswith("task output:")
 
 
 def _upsert_worker_row(
@@ -1835,11 +1900,227 @@ def _worker_detail(row: WorkerRow) -> ObjectDetail:
     )
 
 
+def _artifact_detail(row: ArtifactRow) -> ObjectDetail:
+    catalog = _artifact_catalog_row(row)
+    return ObjectDetail(
+        object_id=row.artifact_id,
+        kind="artifact",
+        title=f"Artifact: {row.kind}",
+        lines=_clean_lines(
+            f"status: {row.status}",
+            f"summary: {row.summary or 'not provided'}",
+            f"session: {row.session_id or 'not provided'}",
+            f"owner: {catalog.owner_id or 'not provided'}",
+            _artifact_location_line("path", row.path, catalog.path_present),
+            _artifact_location_line("uri", row.uri, catalog.uri_present),
+            *_artifact_catalog_detail_lines(catalog),
+            *_artifact_metadata_lines(row.metadata),
+        ),
+        event_id=row.event_id,
+        session_id=row.session_id,
+        object_key=row.object_key,
+    )
+
+
+def _artifact_catalog_row(row: ArtifactRow) -> ArtifactCatalogRow:
+    metadata = _safe_metadata(row.metadata)
+    values = dict(metadata)
+    descriptor_type = _metadata_str(values, "runtime_descriptor_type") or ""
+    ref_kind = _metadata_str(values, "runtime_ref_kind") or ""
+    ref_id = _metadata_str(values, "runtime_ref_id") or ""
+    runtime_ref = f"{ref_kind}:{ref_id}" if ref_kind and ref_id else ref_kind or ref_id
+    lifecycle = (
+        _metadata_str(values, "runtime_native_status")
+        or _metadata_str(values, "runtime_lifecycle_category")
+        or row.status
+    )
+    owner_id = (
+        _metadata_str(values, "runtime_provenance_task_id")
+        or _metadata_str(values, "task_id")
+        or row.owner_id
+    )
+    store_kind = _metadata_str(values, "store_kind") or ""
+    path_present = _metadata_bool(values, "path_present")
+    if path_present is None and row.path:
+        path_present = True
+    uri_present = _metadata_bool(values, "uri_present")
+    if uri_present is None and row.uri:
+        uri_present = True
+    bytes_total = _metadata_int(values, "bytes_total")
+    start_offset = _metadata_int(values, "start_offset")
+    bytes_read = _metadata_int(values, "bytes_read")
+    next_offset = _metadata_int(values, "next_offset")
+    truncated_before = _metadata_bool(values, "truncated_before")
+    truncated_after = _metadata_bool(values, "truncated_after")
+    facets = _artifact_catalog_facets(
+        row,
+        descriptor_type=descriptor_type,
+        runtime_ref_kind=ref_kind,
+        lifecycle=lifecycle,
+        owner_id=owner_id,
+        path_present=path_present,
+        uri_present=uri_present,
+        store_kind=store_kind,
+        bytes_total=bytes_total,
+        start_offset=start_offset,
+        next_offset=next_offset,
+        truncated_before=truncated_before,
+        truncated_after=truncated_after,
+    )
+    return ArtifactCatalogRow(
+        artifact_id=row.artifact_id,
+        object_key=row.object_key,
+        session_id=row.session_id,
+        kind=row.kind,
+        status=row.status,
+        summary=row.summary,
+        event_id=row.event_id,
+        owner_id=owner_id or "",
+        descriptor_type=descriptor_type,
+        runtime_ref=runtime_ref,
+        lifecycle=lifecycle,
+        path_present=path_present,
+        uri_present=uri_present,
+        store_kind=store_kind,
+        bytes_total=bytes_total,
+        start_offset=start_offset,
+        bytes_read=bytes_read,
+        next_offset=next_offset,
+        truncated_before=truncated_before,
+        truncated_after=truncated_after,
+        facets=facets,
+    )
+
+
+def _artifact_catalog_facets(
+    row: ArtifactRow,
+    *,
+    descriptor_type: str,
+    runtime_ref_kind: str,
+    lifecycle: str,
+    owner_id: str,
+    path_present: bool | None,
+    uri_present: bool | None,
+    store_kind: str,
+    bytes_total: int | None,
+    start_offset: int | None,
+    next_offset: int | None,
+    truncated_before: bool | None,
+    truncated_after: bool | None,
+) -> tuple[str, ...]:
+    facets: list[str] = [
+        f"artifact:{row.kind}",
+        f"status:{row.status}",
+    ]
+    if row.session_id:
+        facets.append(f"session:{row.session_id}")
+    if owner_id:
+        facets.append(f"owner:{owner_id}")
+    if descriptor_type:
+        facets.append(f"descriptor:{descriptor_type}")
+    if runtime_ref_kind:
+        facets.append(f"runtime:{runtime_ref_kind}")
+    if lifecycle:
+        facets.append(f"lifecycle:{lifecycle}")
+    if path_present is not None:
+        facets.append(f"path:{'present' if path_present else 'missing'}")
+    if uri_present is not None:
+        facets.append(f"uri:{'present' if uri_present else 'missing'}")
+    if store_kind:
+        facets.append(f"store:{store_kind}")
+    if bytes_total is not None:
+        facets.append(f"bytes:{bytes_total}")
+    if start_offset is not None or next_offset is not None:
+        start = "?" if start_offset is None else str(start_offset)
+        next_value = "?" if next_offset is None else str(next_offset)
+        facets.append(f"range:{start}-{next_value}")
+    if truncated_before is True:
+        facets.append("truncated:before")
+    if truncated_after is True:
+        facets.append("truncated:after")
+    return tuple(dict.fromkeys(facets))
+
+
+def _artifact_catalog_detail_lines(
+    catalog: ArtifactCatalogRow,
+) -> tuple[str, ...]:
+    parts = [f"{catalog.kind} artifact"]
+    if catalog.owner_id:
+        parts.append(f"owner={catalog.owner_id}")
+    if catalog.descriptor_type:
+        parts.append(f"descriptor={catalog.descriptor_type}")
+    if catalog.lifecycle:
+        parts.append(f"lifecycle={catalog.lifecycle}")
+    lines = [f"catalog: {', '.join(parts)}"]
+    if catalog.facets:
+        lines.append(f"catalog facets: {', '.join(catalog.facets)}")
+    bounds = _task_output_bounds_line(catalog)
+    if bounds:
+        lines.append(bounds)
+    return tuple(lines)
+
+
+def _task_output_bounds_line(catalog: ArtifactCatalogRow) -> str | None:
+    values: list[str] = []
+    if catalog.bytes_read is not None:
+        values.append(f"read={catalog.bytes_read}")
+    if catalog.bytes_total is not None:
+        values.append(f"total={catalog.bytes_total}")
+    if catalog.start_offset is not None or catalog.next_offset is not None:
+        start = "?" if catalog.start_offset is None else str(catalog.start_offset)
+        next_value = "?" if catalog.next_offset is None else str(catalog.next_offset)
+        values.append(f"range={start}..{next_value}")
+    if catalog.truncated_before is True:
+        values.append("truncated_before")
+    if catalog.truncated_after is True:
+        values.append("truncated_after")
+    if not values:
+        return None
+    return f"task output bounds: {', '.join(values)}"
+
+
+def _artifact_location_line(
+    label: str,
+    value: str,
+    present: bool | None,
+) -> str:
+    if value:
+        return f"{label}: {value}"
+    if present is True:
+        return f"{label}: present"
+    if present is False:
+        return f"{label}: not present"
+    return f"{label}: not provided"
+
+
+def _artifact_metadata_lines(metadata: tuple[tuple[str, object], ...]) -> tuple[str, ...]:
+    lines: list[str] = []
+    safe_metadata = _safe_metadata(metadata)
+    lines.extend(_runtime_identity_detail_lines(safe_metadata))
+    for key, value in safe_metadata:
+        if _is_runtime_identity_metadata_key(key):
+            continue
+        if key in _ARTIFACT_CATALOG_METADATA_KEYS:
+            continue
+        lines.append(f"{key}: {value}")
+    return tuple(lines)
+
+
+def _task_output_task_row_metadata(
+    metadata: tuple[tuple[str, object], ...],
+) -> tuple[tuple[str, object], ...]:
+    return tuple(
+        (key, value)
+        for key, value in _safe_metadata(metadata)
+        if not _is_runtime_identity_metadata_key(key)
+    )
+
+
 def _task_id_from_artifact(
     event: ArtifactAvailableEvent,
     metadata: tuple[tuple[str, object], ...],
 ) -> str:
-    for key in ("task_id", "task", "owner_task_id"):
+    for key in ("runtime_provenance_task_id", "task_id", "task", "owner_task_id"):
         value = _metadata_value(metadata, key)
         if isinstance(value, str) and value:
             return value
@@ -2367,9 +2648,30 @@ def _metadata_int(values: dict[str, object], key: str) -> int | None:
     return value if isinstance(value, int) else None
 
 
+def _metadata_bool(values: dict[str, object], key: str) -> bool | None:
+    value = values.get(key)
+    return value if isinstance(value, bool) else None
+
+
 def _is_runtime_identity_metadata_key(key: str) -> bool:
     return key in _RUNTIME_IDENTITY_METADATA_KEYS or any(
         key.startswith(prefix) for prefix in _RUNTIME_IDENTITY_METADATA_PREFIXES
+    )
+
+
+def _artifact_catalog_search_values(row: ArtifactRow) -> tuple[object, ...]:
+    catalog = _artifact_catalog_row(row)
+    return (
+        catalog.descriptor_type,
+        catalog.runtime_ref,
+        catalog.lifecycle,
+        catalog.owner_id,
+        catalog.store_kind,
+        catalog.bytes_total,
+        catalog.start_offset,
+        catalog.bytes_read,
+        catalog.next_offset,
+        *catalog.facets,
     )
 
 
@@ -2466,6 +2768,7 @@ def _task_tone(state: str) -> ActivityTone:
 __all__ = [
     "ActionRow",
     "ActivityRow",
+    "ArtifactCatalogRow",
     "ArtifactRow",
     "DiagnosticRow",
     "GoalRow",
@@ -2479,6 +2782,7 @@ __all__ = [
     "TaskRow",
     "TranscriptRow",
     "WorkerRow",
+    "artifact_catalog_rows",
     "build_shell_state",
     "inspector_summary_for_detail",
     "object_detail_for_id",

@@ -12,6 +12,7 @@ from raygent_tui.domain import SessionSummary
 from raygent_tui.product import (
     AbortTurnCommand,
     AssistantResultEvent,
+    ArtifactCatalogRow,
     ArtifactRow,
     ArtifactAvailableEvent,
     GatewayLogEvent,
@@ -39,6 +40,7 @@ from raygent_tui.product import (
     TranscriptSearchCommand,
     UserMessageEvent,
     WorkerRow,
+    artifact_catalog_rows,
     build_shell_state,
     default_fake_events,
     object_detail_for_id,
@@ -462,6 +464,91 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(task.source_id, "artifact-1")
         self.assertEqual(task.owner_id, "goal-1")
         self.assertEqual(task.metadata, (("task_id", "task-1"), ("line_count", 5)))
+
+    def test_artifact_catalog_rows_extract_descriptor_facets(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    ArtifactAvailableEvent(
+                        event_id="artifact-task-output",
+                        seq=1,
+                        artifact_id="output-1",
+                        kind="task_output",
+                        session_id="session-1",
+                        status="unknown",
+                        summary="runtime identity task output",
+                        metadata=(
+                            ("runtime_descriptor_type", "task_output"),
+                            ("runtime_ref_kind", "task_output"),
+                            ("runtime_ref_id", "output-1"),
+                            ("runtime_native_status", "unknown"),
+                            ("runtime_lifecycle_category", "unknown"),
+                            ("runtime_provenance_task_id", "task-1"),
+                            ("store_kind", "bounded_read"),
+                            ("path_present", True),
+                            ("uri_present", False),
+                            ("bytes_total", 100),
+                            ("start_offset", 10),
+                            ("bytes_read", 20),
+                            ("next_offset", 30),
+                            ("truncated_after", True),
+                            ("access_token", "hidden-access-token"),
+                        ),
+                    ),
+                )
+            ),
+            "output-1",
+        )
+
+        [catalog] = state.artifact_catalog
+        rendered = "\n".join(state.inspector_lines)
+        result = search_shell_state(state, "range:10-30")
+
+        self.assertIsInstance(catalog, ArtifactCatalogRow)
+        self.assertEqual(artifact_catalog_rows(state), state.artifact_catalog)
+        self.assertEqual(catalog.artifact_id, "output-1")
+        self.assertEqual(catalog.owner_id, "task-1")
+        self.assertEqual(catalog.descriptor_type, "task_output")
+        self.assertEqual(catalog.runtime_ref, "task_output:output-1")
+        self.assertEqual(catalog.path_present, True)
+        self.assertEqual(catalog.uri_present, False)
+        self.assertEqual(catalog.store_kind, "bounded_read")
+        self.assertEqual(catalog.bytes_total, 100)
+        self.assertEqual(catalog.start_offset, 10)
+        self.assertEqual(catalog.bytes_read, 20)
+        self.assertEqual(catalog.next_offset, 30)
+        self.assertEqual(tuple(row.task_id for row in state.tasks), ("task-1",))
+        self.assertNotIn(
+            ("runtime_descriptor_type", "task_output"),
+            state.tasks[0].metadata,
+        )
+        self.assertIn("descriptor:task_output", catalog.facets)
+        self.assertIn("owner:task-1", catalog.facets)
+        self.assertIn("path:present", catalog.facets)
+        self.assertIn("uri:missing", catalog.facets)
+        self.assertIn("range:10-30", catalog.facets)
+        self.assertIn("truncated:after", catalog.facets)
+        self.assertIn(
+            "catalog: task_output artifact, owner=task-1, "
+            "descriptor=task_output, lifecycle=unknown",
+            rendered,
+        )
+        self.assertIn(
+            "task output bounds: read=20, total=100, range=10..30, "
+            "truncated_after",
+            rendered,
+        )
+        self.assertNotIn("runtime_descriptor_type:", rendered)
+        self.assertNotIn("store_kind:", rendered)
+        self.assertNotIn("hidden-access-token", rendered)
+        self.assertEqual(
+            tuple(row.artifact_id for row in result.state.artifacts),
+            ("output-1",),
+        )
+        self.assertIn(
+            ("artifact", "output-1"),
+            tuple((match.kind, match.object_id) for match in result.matches),
+        )
 
     def test_selected_live_goal_exposes_visible_goal_actions(self) -> None:
         state = select_shell_object(

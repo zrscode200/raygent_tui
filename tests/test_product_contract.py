@@ -7,6 +7,8 @@ from raygent_tui.product import (
     ApprovalDecisionCommand,
     ApprovalRequestEvent,
     ApprovalResultEvent,
+    ArtifactAvailableEvent,
+    ArtifactCatalogRow,
     DecisionChoice,
     ExportSummaryCommand,
     FakeProductGateway,
@@ -29,6 +31,8 @@ from raygent_tui.product import (
     ToolFinishedEvent,
     TranscriptSearchCommand,
     UserMessageEvent,
+    artifact_catalog_rows,
+    build_shell_state,
     command_to_dict,
     default_fake_events,
     diagnostic_events,
@@ -238,6 +242,27 @@ class ProductContractTests(unittest.TestCase):
 
         self.assertEqual(command_to_dict(select_task)["object_kind"], "task")
         self.assertEqual(command_to_dict(export_worker)["object_kind"], "worker")
+
+    def test_artifact_catalog_row_is_exported_from_product_contract(self) -> None:
+        state = build_shell_state(
+            (
+                ArtifactAvailableEvent(
+                    event_id="artifact-1",
+                    seq=1,
+                    artifact_id="artifact-1",
+                    kind="artifact",
+                    session_id="session-1",
+                    summary="safe artifact",
+                    metadata=(("runtime_descriptor_type", "artifact"),),
+                ),
+            )
+        )
+
+        [catalog] = artifact_catalog_rows(state)
+
+        self.assertIsInstance(catalog, ArtifactCatalogRow)
+        self.assertEqual(catalog.artifact_id, "artifact-1")
+        self.assertEqual(catalog.descriptor_type, "artifact")
 
     def test_goal_events_are_activity_events_not_transcript(self) -> None:
         status = GoalStatusEvent(
