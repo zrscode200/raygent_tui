@@ -17,6 +17,7 @@ from .replay import (
 )
 from .sdk import (
     RaygentSDKUnavailableError,
+    RuntimeIdentityDescriptorRecord,
     RuntimeHandleSnapshot,
     RuntimeIdentitySnapshotSummary,
     SDKAttachedSession,
@@ -35,6 +36,7 @@ __all__ = [
     "RaygentTranscriptServiceUnavailableError",
     "RaygentRuntimeAdapter",
     "ReplayAdapter",
+    "RuntimeIdentityDescriptorRecord",
     "RuntimeHandleSnapshot",
     "RuntimeIdentitySnapshotSummary",
     "SDKAttachedSession",

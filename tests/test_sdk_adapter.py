@@ -10,6 +10,7 @@ from unittest.mock import patch
 from raygent_tui.adapters.permissions import OperatorPermissionDecisionFlow
 from raygent_tui.adapters.sdk import (
     RaygentSDKUnavailableError,
+    RuntimeIdentityDescriptorRecord,
     RuntimeHandleSnapshot,
     RuntimeIdentitySnapshotSummary,
     SDKAttachedSession,
@@ -439,6 +440,16 @@ class SDKSessionAdapterTests(unittest.TestCase):
         self.assertEqual(
             metadata["runtime_identity_reference_ids"],
             "session:sdk-session,task:task-1",
+        )
+        self.assertTrue(
+            all(
+                isinstance(record, RuntimeIdentityDescriptorRecord)
+                for record in summary.records
+            )
+        )
+        self.assertEqual(
+            tuple((record.kind, record.object_id) for record in summary.records),
+            (("session", "sdk-session"), ("task", "task-1")),
         )
         rendered = repr(metadata)
         self.assertNotIn("/tmp/raw/path", rendered)

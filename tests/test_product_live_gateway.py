@@ -14,6 +14,7 @@ from raygent_tui.domain import (
     TimelineEvent,
 )
 from raygent_tui.adapters.sdk import (
+    RuntimeIdentityDescriptorRecord,
     RuntimeHandleSnapshot,
     RuntimeIdentitySnapshotSummary,
 )
@@ -32,6 +33,7 @@ from raygent_tui.product import (
     kernel_event_to_product_event,
     live_snapshot_to_events,
     object_detail_for_id,
+    runtime_identity_snapshot_to_events,
     transcript_events,
 )
 
@@ -492,6 +494,144 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         rendered = repr(session["metadata"])
         self.assertNotIn("/tmp", rendered)
         self.assertNotIn("FakeRuntimeDescriptor", rendered)
+
+    def test_runtime_identity_descriptor_records_map_to_existing_product_rows(
+        self,
+    ) -> None:
+        identity = RuntimeIdentitySnapshotSummary(
+            available=True,
+            session_id="sdk-session",
+            descriptor_count=6,
+            descriptor_kinds=("artifact", "event", "goal", "session", "task"),
+            records=(
+                RuntimeIdentityDescriptorRecord(
+                    descriptor_type="session",
+                    kind="session",
+                    object_id="sdk-session",
+                    session_id="sdk-session",
+                    metadata=(("cwd_path_present", True),),
+                ),
+                RuntimeIdentityDescriptorRecord(
+                    descriptor_type="task",
+                    kind="task",
+                    object_id="task-1",
+                    session_id="sdk-session",
+                    lifecycle_category="running",
+                    native_status="pending",
+                    agent_id="agent-1",
+                    metadata=(("task_type", "tool"), ("tool_use_id", "tool-1")),
+                ),
+                RuntimeIdentityDescriptorRecord(
+                    descriptor_type="goal",
+                    kind="goal",
+                    object_id="goal-1",
+                    session_id="sdk-session",
+                    native_status="active",
+                    metadata=(("turn_count", 2), ("tokens_used", 40)),
+                ),
+                RuntimeIdentityDescriptorRecord(
+                    descriptor_type="task_output",
+                    kind="task_output",
+                    object_id="output-1",
+                    session_id="sdk-session",
+                    lifecycle_category="unknown",
+                    metadata=(
+                        ("runtime_provenance_task_id", "task-1"),
+                        ("task_id", "output-1"),
+                        ("store_kind", "bounded_read"),
+                    ),
+                ),
+                RuntimeIdentityDescriptorRecord(
+                    descriptor_type="event",
+                    kind="event",
+                    object_id="event-1",
+                    session_id="sdk-session",
+                    metadata=(("event_type", "tool.finished"), ("sequence", 5)),
+                ),
+                RuntimeIdentityDescriptorRecord(
+                    descriptor_type="transcript_entry",
+                    kind="transcript_entry",
+                    object_id="entry-1",
+                    session_id="sdk-session",
+                    metadata=(("entry_type", "message"), ("source_path_present", True)),
+                ),
+                RuntimeIdentityDescriptorRecord(
+                    descriptor_type="task",
+                    kind="task",
+                    object_id="/tmp/raw/path",
+                    session_id="sdk-session",
+                    metadata=(("task_type", "tool"),),
+                ),
+            ),
+        )
+        events = runtime_identity_snapshot_to_events(
+            FakeSnapshot(runtime_identity_snapshot=identity),
+            seq_start=100,
+        )
+        payloads = tuple(event_to_dict(event) for event in events)
+        state = build_shell_state(events)
+
+        self.assertEqual(
+            tuple(payload["type"] for payload in payloads),
+            (
+                "session.info",
+                "runtime.object",
+                "goal.status",
+                "artifact.available",
+                "kernel.event",
+                "gateway.log",
+            ),
+        )
+        self.assertIn("task-1", tuple(row.task_id for row in state.tasks))
+        task_row = next(row for row in state.tasks if row.task_id == "task-1")
+        self.assertIn(("runtime_descriptor_type", "task"), task_row.metadata)
+        self.assertEqual(state.goals[0].goal_id, "goal-1")
+        self.assertEqual(state.artifacts[0].kind, "task_output")
+        self.assertEqual(state.artifacts[0].owner_id, "task-1")
+        self.assertIn(
+            "kernel: tool.finished",
+            tuple(row.label for row in state.activity),
+        )
+        rendered = repr(payloads)
+        self.assertNotIn("/tmp", rendered)
+        self.assertNotIn("raw transcript", rendered)
+
+    def test_runtime_identity_task_records_keep_product_keys_session_scoped(
+        self,
+    ) -> None:
+        identity = RuntimeIdentitySnapshotSummary(
+            available=True,
+            records=(
+                RuntimeIdentityDescriptorRecord(
+                    descriptor_type="task",
+                    kind="task",
+                    object_id="task-1",
+                    session_id="first-session",
+                    lifecycle_category="running",
+                ),
+                RuntimeIdentityDescriptorRecord(
+                    descriptor_type="task",
+                    kind="task",
+                    object_id="task-1",
+                    session_id="second-session",
+                    lifecycle_category="running",
+                ),
+            ),
+        )
+
+        state = build_shell_state(
+            runtime_identity_snapshot_to_events(
+                FakeSnapshot(runtime_identity_snapshot=identity),
+                seq_start=160,
+            )
+        )
+
+        self.assertEqual(tuple(row.task_id for row in state.tasks), ("task-1", "task-1"))
+        self.assertEqual(
+            tuple(row.session_id for row in state.tasks),
+            ("first-session", "second-session"),
+        )
+        self.assertNotEqual(state.tasks[0].object_key, state.tasks[1].object_key)
 
     def test_kernel_event_maps_to_safe_activity_and_detail(self) -> None:
         event = kernel_event_to_product_event(

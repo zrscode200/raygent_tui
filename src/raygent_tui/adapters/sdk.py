@@ -102,6 +102,22 @@ class RuntimeHandleSnapshot:
 
 
 @dataclass(frozen=True)
+class RuntimeIdentityDescriptorRecord:
+    """Safe product-facing facts derived from one Raygent descriptor."""
+
+    descriptor_type: str
+    kind: str
+    object_id: str
+    session_id: str | None = None
+    runtime_session_id: str | None = None
+    agent_id: str | None = None
+    lifecycle_category: str | None = None
+    native_status: str | None = None
+    source: str | None = None
+    metadata: RuntimeMetadata = ()
+
+
+@dataclass(frozen=True)
 class RuntimeIdentitySnapshotSummary:
     """Safe scalar summary of Raygent runtime identity descriptors.
 
@@ -119,6 +135,7 @@ class RuntimeIdentitySnapshotSummary:
     warning_count: int = 0
     warning_keys: tuple[str, ...] = ()
     reference_ids: tuple[str, ...] = ()
+    records: tuple[RuntimeIdentityDescriptorRecord, ...] = ()
 
     def capability_labels(self) -> tuple[str, ...]:
         if not self.available:
@@ -607,6 +624,11 @@ def _summarize_runtime_identity_snapshot(
         )
     )
     reference_ids = _selected_safe_reference_ids(refs)
+    records = tuple(
+        record
+        for descriptor in descriptors
+        if (record := _descriptor_record(descriptor)) is not None
+    )
     warning_values = tuple(getattr(snapshot, "warnings", ()) or ())
     warning_keys = tuple(
         key for value in warning_values if (key := _safe_warning_key(value)) is not None
@@ -621,12 +643,211 @@ def _summarize_runtime_identity_snapshot(
         warning_count=len(warning_values),
         warning_keys=warning_keys[:8],
         reference_ids=reference_ids[:8],
+        records=records[:64],
     )
 
 
 def _descriptor_ref(descriptor: object) -> object | None:
     ref = getattr(descriptor, "ref", None)
     return ref if ref is not None else None
+
+
+def _descriptor_record(descriptor: object) -> RuntimeIdentityDescriptorRecord | None:
+    ref = _descriptor_ref(descriptor)
+    if ref is None:
+        return None
+    kind = _display_str(getattr(ref, "kind", None))
+    object_id = _safe_reference_id(getattr(ref, "object_id", None))
+    if kind is None or object_id is None:
+        return None
+    lifecycle = getattr(descriptor, "lifecycle", None)
+    provenance = getattr(descriptor, "provenance", None)
+    metadata = _safe_runtime_metadata(
+        ("runtime_descriptor_type", _descriptor_type_name(descriptor)),
+        ("runtime_ref_kind", kind),
+        ("runtime_ref_id", object_id),
+        ("runtime_lifecycle_category", getattr(lifecycle, "category", None)),
+        ("runtime_native_status", getattr(lifecycle, "native_status", None)),
+        ("runtime_source", getattr(provenance, "source", None)),
+        ("runtime_session_id", getattr(ref, "runtime_session_id", None)),
+        ("runtime_agent_id", getattr(ref, "agent_id", None)),
+        (
+            "runtime_provenance_task_id",
+            _safe_reference_object_id(getattr(provenance, "task_ref", None)),
+        ),
+        (
+            "runtime_provenance_goal_id",
+            _safe_reference_object_id(getattr(provenance, "goal_ref", None)),
+        ),
+        (
+            "runtime_provenance_tool_use_id",
+            _safe_reference_object_id(getattr(provenance, "tool_use_ref", None)),
+        ),
+        (
+            "runtime_provenance_transcript_entry_id",
+            _safe_reference_object_id(
+                getattr(provenance, "transcript_entry_ref", None)
+            ),
+        ),
+        (
+            "runtime_provenance_event_id",
+            _safe_reference_object_id(getattr(provenance, "event_ref", None)),
+        ),
+        *_descriptor_specific_metadata(descriptor),
+    )
+    return RuntimeIdentityDescriptorRecord(
+        descriptor_type=_descriptor_type_name(descriptor),
+        kind=kind,
+        object_id=object_id,
+        session_id=_display_str(getattr(ref, "session_id", None)),
+        runtime_session_id=_display_str(getattr(ref, "runtime_session_id", None)),
+        agent_id=_display_str(getattr(ref, "agent_id", None)),
+        lifecycle_category=_display_str(getattr(lifecycle, "category", None)),
+        native_status=_display_str(getattr(lifecycle, "native_status", None)),
+        source=_display_str(getattr(provenance, "source", None)),
+        metadata=metadata,
+    )
+
+
+def _descriptor_type_name(descriptor: object) -> str:
+    name = type(descriptor).__name__
+    if name.endswith("Descriptor"):
+        name = name[: -len("Descriptor")]
+    if not name:
+        return "runtime_object"
+    normalized = []
+    for index, char in enumerate(name):
+        if index > 0 and char.isupper():
+            normalized.append("_")
+        normalized.append(char.lower())
+    return "".join(normalized)
+
+
+def _safe_reference_object_id(ref: object | None) -> str | None:
+    if ref is None:
+        return None
+    return _safe_reference_id(getattr(ref, "object_id", None))
+
+
+def _descriptor_specific_metadata(descriptor: object) -> RuntimeMetadata:
+    descriptor_type = _descriptor_type_name(descriptor)
+    if descriptor_type == "session":
+        return _safe_runtime_metadata(
+            ("cwd_path_present", getattr(descriptor, "cwd_path_present", None)),
+            (
+                "transcript_path_present",
+                getattr(descriptor, "transcript_path_present", None),
+            ),
+            (
+                "output_dir_path_present",
+                getattr(descriptor, "output_dir_path_present", None),
+            ),
+            ("task_store_present", getattr(descriptor, "task_store_present", None)),
+            (
+                "task_output_store_present",
+                getattr(descriptor, "task_output_store_present", None),
+            ),
+            (
+                "transcript_store_present",
+                getattr(descriptor, "transcript_store_present", None),
+            ),
+            ("observability_present", getattr(descriptor, "observability_present", None)),
+            (
+                "goal_runtime_attached",
+                getattr(descriptor, "goal_runtime_attached", None),
+            ),
+        )
+    if descriptor_type == "task":
+        provenance = getattr(descriptor, "provenance", None)
+        return _safe_runtime_metadata(
+            ("task_type", getattr(descriptor, "task_type", None)),
+            (
+                "tool_use_id",
+                _safe_reference_object_id(getattr(provenance, "tool_use_ref", None))
+                or _safe_reference_id(getattr(descriptor, "tool_use_id", None)),
+            ),
+            (
+                "output_file_present",
+                getattr(descriptor, "output_file_present", None),
+            ),
+            (
+                "output_reference_present",
+                getattr(descriptor, "output_reference_present", None),
+            ),
+        )
+    if descriptor_type == "task_output":
+        provenance = getattr(descriptor, "provenance", None)
+        return _safe_runtime_metadata(
+            (
+                "task_id",
+                _safe_reference_object_id(getattr(provenance, "task_ref", None))
+                or _safe_reference_id(
+                    getattr(_descriptor_ref(descriptor), "object_id", None)
+                ),
+            ),
+            ("store_kind", getattr(descriptor, "store_kind", None)),
+            ("path_present", getattr(descriptor, "path_present", None)),
+            ("bytes_total", getattr(descriptor, "bytes_total", None)),
+            ("bytes_read", getattr(descriptor, "bytes_read", None)),
+            ("truncated_before", getattr(descriptor, "truncated_before", None)),
+            ("truncated_after", getattr(descriptor, "truncated_after", None)),
+        )
+    if descriptor_type == "goal":
+        pending_task_ids = tuple(getattr(descriptor, "pending_task_ids", ()) or ())
+        artifact_refs = tuple(getattr(descriptor, "artifact_refs", ()) or ())
+        return _safe_runtime_metadata(
+            ("native_goal_status", getattr(descriptor, "native_goal_status", None)),
+            ("turn_count", getattr(descriptor, "turn_count", None)),
+            ("tokens_used", getattr(descriptor, "tokens_used", None)),
+            ("pending_task_count", len(pending_task_ids)),
+            ("artifact_count", len(artifact_refs)),
+        )
+    if descriptor_type == "artifact":
+        return _safe_runtime_metadata(
+            ("artifact_kind", getattr(descriptor, "artifact_kind", None)),
+            ("uri_present", getattr(descriptor, "uri_present", None)),
+            ("metadata_only", getattr(descriptor, "metadata_only", None)),
+        )
+    if descriptor_type == "event":
+        return _safe_runtime_metadata(
+            ("event_type", getattr(descriptor, "event_type", None)),
+            ("sequence", getattr(descriptor, "sequence", None)),
+            ("event_source", getattr(descriptor, "event_source", None)),
+            ("content_policy", getattr(descriptor, "content_policy", None)),
+            ("data_present", getattr(descriptor, "data_present", None)),
+        )
+    if descriptor_type == "transcript_entry":
+        return _safe_runtime_metadata(
+            ("entry_type", getattr(descriptor, "entry_type", None)),
+            ("role", getattr(descriptor, "role", None)),
+            ("source_path_present", getattr(descriptor, "source_path_present", None)),
+            ("is_sidechain", getattr(descriptor, "is_sidechain", None)),
+            (
+                "message_fields_present",
+                getattr(descriptor, "message_fields_present", None),
+            ),
+        )
+    if descriptor_type == "recovery":
+        return _safe_runtime_metadata(
+            (
+                "transcript_path_present",
+                getattr(descriptor, "transcript_path_present", None),
+            ),
+            ("warning_count", getattr(descriptor, "warning_count", None)),
+            (
+                "restored_route_count",
+                getattr(descriptor, "restored_route_count", None),
+            ),
+            (
+                "task_output_status_count",
+                getattr(descriptor, "task_output_status_count", None),
+            ),
+            (
+                "improvement_chain_status",
+                getattr(descriptor, "improvement_chain_status", None),
+            ),
+        )
+    return ()
 
 
 def _schema_version_from_refs(refs: Sequence[object]) -> int | None:

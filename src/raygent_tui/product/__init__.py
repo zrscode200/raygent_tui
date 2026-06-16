@@ -61,6 +61,7 @@ from raygent_tui.product.live_gateway import (
     ProductLiveGateway,
     kernel_event_to_product_event,
     live_snapshot_to_events,
+    runtime_identity_snapshot_to_events,
 )
 from raygent_tui.product.replay_gateway import (
     DEFAULT_REPLAY_CAPABILITIES,
@@ -183,6 +184,7 @@ __all__ = [
     "product_object_key",
     "replay_session_to_events",
     "replay_workspace_to_events",
+    "runtime_identity_snapshot_to_events",
     "search_shell_state",
     "select_shell_object",
     "session_discovery_to_events",

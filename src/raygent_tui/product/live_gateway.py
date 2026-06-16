@@ -33,6 +33,7 @@ from raygent_tui.product.commands import (
 from raygent_tui.product.events import (
     ApprovalRequestEvent,
     ApprovalResultEvent,
+    ArtifactAvailableEvent,
     DecisionChoice,
     GatewayLogEvent,
     GatewayReadyEvent,
@@ -757,6 +758,13 @@ def live_snapshot_to_events(
             )
             next_seq += 1
 
+    descriptor_events = runtime_identity_snapshot_to_events(
+        snapshot,
+        seq_start=next_seq,
+    )
+    events.extend(descriptor_events)
+    next_seq += len(descriptor_events)
+
     inspector = _optional_str(_snapshot_value(snapshot, "inspector", None))
     if inspector:
         events.append(
@@ -767,6 +775,30 @@ def live_snapshot_to_events(
                 source="live.inspector",
             )
         )
+    return tuple(events)
+
+
+def runtime_identity_snapshot_to_events(
+    snapshot: object,
+    *,
+    seq_start: int = 1,
+) -> tuple[ProductEvent, ...]:
+    """Map safe runtime identity descriptor records to existing product events."""
+
+    identity_snapshot = _snapshot_value(snapshot, "runtime_identity_snapshot", None)
+    records = tuple(getattr(identity_snapshot, "records", ()) or ())
+    if not records:
+        return ()
+    default_session_id = str(_snapshot_value(snapshot, "session_id", "live-sdk"))
+    events: list[ProductEvent] = []
+    for offset, record in enumerate(records):
+        mapped = _runtime_identity_record_to_event(
+            record,
+            seq=seq_start + offset,
+            default_session_id=default_session_id,
+        )
+        if mapped is not None:
+            events.append(mapped)
     return tuple(events)
 
 
@@ -818,6 +850,214 @@ def kernel_event_to_product_event(
         created_at=_optional_float(getattr(event, "created_at", None)),
         metadata=metadata,
     )
+
+
+def _runtime_identity_record_to_event(
+    record: object,
+    *,
+    seq: int,
+    default_session_id: str,
+) -> ProductEvent | None:
+    kind = _safe_runtime_identity_kind(getattr(record, "kind", ""))
+    object_id = _safe_runtime_identity_id(getattr(record, "object_id", ""))
+    if not kind or not object_id:
+        return None
+    session_id = (
+        _safe_runtime_identity_id(getattr(record, "session_id", ""))
+        or _safe_runtime_identity_id(default_session_id)
+        or "live-sdk"
+    )
+    agent_id = _safe_runtime_identity_id(getattr(record, "agent_id", None))
+    runtime_session_id = _safe_runtime_identity_id(
+        getattr(record, "runtime_session_id", None)
+    )
+    state = (
+        _safe_runtime_identity_label(getattr(record, "native_status", None))
+        or _safe_runtime_identity_label(getattr(record, "lifecycle_category", None))
+        or "unknown"
+    )
+    metadata = _record_metadata(record)
+    event_id = f"runtime-identity-{seq:03d}"
+    if kind == "session":
+        return SessionInfoEvent(
+            event_id=event_id,
+            seq=seq,
+            session_id=session_id,
+            title=f"Runtime Identity: {object_id}",
+            metadata=metadata,
+        )
+    if kind == "task":
+        return RuntimeObjectEvent(
+            event_id=event_id,
+            seq=seq,
+            object_kind="task",
+            object_id=object_id,
+            session_id=session_id,
+            state=state,
+            label=f"Task {object_id}",
+            detail="runtime identity task descriptor",
+            owner_id=agent_id,
+            source_id=_safe_runtime_identity_id(_metadata_value(metadata, "tool_use_id")),
+            metadata=metadata,
+        )
+    if kind == "agent":
+        return RuntimeObjectEvent(
+            event_id=event_id,
+            seq=seq,
+            object_kind="worker",
+            object_id=object_id,
+            session_id=session_id,
+            state=state,
+            label=f"Agent {object_id}",
+            detail="runtime identity agent descriptor",
+            source_id=runtime_session_id,
+            metadata=metadata,
+        )
+    if kind == "goal":
+        return GoalStatusEvent(
+            event_id=event_id,
+            seq=seq,
+            goal_id=object_id,
+            session_id=session_id,
+            status=state,
+            detail="runtime identity goal descriptor",
+            turn_count=_optional_int(_metadata_value(metadata, "turn_count")),
+            tokens_used=_optional_int(_metadata_value(metadata, "tokens_used")),
+            metadata=metadata,
+        )
+    if kind in {"artifact", "task_output"}:
+        artifact_kind = _safe_runtime_identity_label(
+            _metadata_value(metadata, "artifact_kind")
+        )
+        if artifact_kind is None:
+            artifact_kind = "task_output" if kind == "task_output" else "artifact"
+        owner_id = _safe_runtime_identity_id(
+            _metadata_value(metadata, "runtime_provenance_task_id")
+        ) or _safe_runtime_identity_id(_metadata_value(metadata, "task_id"))
+        return ArtifactAvailableEvent(
+            event_id=event_id,
+            seq=seq,
+            artifact_id=object_id,
+            kind=artifact_kind,
+            session_id=session_id,
+            owner_id=owner_id,
+            status=state,
+            summary=f"runtime identity {artifact_kind}",
+            metadata=metadata,
+        )
+    if kind == "event":
+        event_type = _safe_runtime_identity_label(_metadata_value(metadata, "event_type"))
+        event_source = _safe_runtime_identity_label(
+            _metadata_value(metadata, "event_source")
+        )
+        return KernelEventObservedEvent(
+            event_id=event_id,
+            seq=seq,
+            kernel_event_id=object_id,
+            session_id=session_id,
+            event_type=event_type or "runtime.event",
+            source=event_source or "runtime_identity",
+            summary="runtime identity event descriptor",
+            severity="info",
+            runtime_session_id=runtime_session_id,
+            agent_id=agent_id,
+            sequence=_optional_int(_metadata_value(metadata, "sequence")),
+            metadata=metadata,
+        )
+    return GatewayLogEvent(
+        event_id=event_id,
+        seq=seq,
+        message=f"runtime identity {kind}: {object_id}",
+        source="runtime.identity",
+        metadata=metadata,
+    )
+
+
+def _record_metadata(record: object) -> Metadata:
+    metadata = getattr(record, "metadata", ())
+    base = _safe_metadata(
+        (
+            "runtime_descriptor_type",
+            _safe_runtime_identity_kind(getattr(record, "descriptor_type", None)),
+        ),
+        ("runtime_ref_kind", _safe_runtime_identity_kind(getattr(record, "kind", None))),
+        ("runtime_ref_id", _safe_runtime_identity_id(getattr(record, "object_id", None))),
+        (
+            "runtime_lifecycle_category",
+            _safe_runtime_identity_label(getattr(record, "lifecycle_category", None)),
+        ),
+        (
+            "runtime_native_status",
+            _safe_runtime_identity_label(getattr(record, "native_status", None)),
+        ),
+        ("runtime_source", _safe_runtime_identity_label(getattr(record, "source", None))),
+        (
+            "runtime_session_id",
+            _safe_runtime_identity_id(getattr(record, "runtime_session_id", None)),
+        ),
+        ("runtime_agent_id", _safe_runtime_identity_id(getattr(record, "agent_id", None))),
+    )
+    if not isinstance(metadata, tuple):
+        return base
+    return _merge_metadata(base, _safe_runtime_identity_metadata(*metadata))
+
+
+def _metadata_value(metadata: Metadata, key: str) -> object | None:
+    return next((value for item_key, value in metadata if item_key == key), None)
+
+
+def _safe_runtime_identity_kind(value: object) -> str | None:
+    text = _required_str(value)
+    if not text or len(text) > 40:
+        return None
+    if not all(char.isalnum() or char in {"_", "-"} for char in text):
+        return None
+    return text
+
+
+def _safe_runtime_identity_id(value: object) -> str | None:
+    text = _required_str(value)
+    if not text:
+        return None
+    lowered = text.casefold()
+    if len(text) > 80 or "://" in text or "/" in text or "\\" in text:
+        return None
+    if any(
+        marker in lowered
+        for marker in ("token", "secret", "api_key", "api-key", "apikey", "password")
+    ):
+        return None
+    if any(char.isspace() for char in text):
+        return None
+    return text
+
+
+def _safe_runtime_identity_label(value: object) -> str | None:
+    text = _required_str(value)
+    if not text:
+        return None
+    lowered = text.casefold()
+    if len(text) > 80 or "://" in text or "/" in text or "\\" in text:
+        return None
+    if any(
+        marker in lowered
+        for marker in ("token", "secret", "api_key", "api-key", "apikey", "password")
+    ):
+        return None
+    return text
+
+
+def _safe_runtime_identity_metadata(*items: tuple[str, object]) -> Metadata:
+    safe_items: list[tuple[str, object]] = []
+    for key, value in items:
+        if not isinstance(key, str):
+            continue
+        if is_unsafe_metadata_key(key):
+            continue
+        if isinstance(value, str) and _safe_runtime_identity_label(value) is None:
+            continue
+        safe_items.append((key, value))
+    return _safe_metadata(*safe_items)
 
 
 def _command_error_event(
@@ -1515,4 +1755,5 @@ __all__ = [
     "ProductLiveGateway",
     "kernel_event_to_product_event",
     "live_snapshot_to_events",
+    "runtime_identity_snapshot_to_events",
 ]
