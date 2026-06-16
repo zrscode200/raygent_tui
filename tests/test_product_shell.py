@@ -1466,6 +1466,7 @@ class ProductShellTests(unittest.TestCase):
         sessions = app.execute_replay_command("/sessions")
         objects = app.execute_replay_command("/objects")
         search = app.execute_replay_command("/search artifact")
+        matches = app.execute_replay_command("/matches")
         reset = app.execute_replay_command("/reset")
 
         self.assertEqual(sessions.status, "ok")
@@ -1478,9 +1479,25 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(tuple(row.label for row in search.state.activity), ("artifact: summary",))
         self.assertEqual(search.state.transcript, ())
         self.assertGreaterEqual(len(search.matches), 1)
+        self.assertEqual(matches.status, "ok")
+        self.assertEqual(matches.command, "matches")
+        self.assertIn("match(es) for artifact", matches.detail)
+        self.assertIn("pok:", matches.detail)
         self.assertEqual(reset.status, "ok")
         self.assertEqual(app.search_query, "")
         self.assertGreater(len(reset.state.transcript), 0)
+
+    def test_replay_matches_command_reports_no_active_and_no_matches(self) -> None:
+        app = RenewedProductApp()
+
+        inactive = app.execute_replay_command("/matches")
+        search = app.execute_replay_command("/search definitely-not-rendered")
+        empty = app.execute_replay_command("/matches")
+
+        self.assertEqual(inactive.detail, "no active search")
+        self.assertEqual(search.status, "ok")
+        self.assertEqual(search.matches, ())
+        self.assertEqual(empty.detail, "0 match(es) for definitely-not-rendered")
 
     def test_replay_select_command_accepts_stable_product_key(self) -> None:
         app = RenewedProductApp()
@@ -1527,7 +1544,7 @@ class ProductShellTests(unittest.TestCase):
         self.assertIn("ambiguous object id", result.detail)
         self.assertIsNone(app.state.selected_object_id)
 
-    def test_live_app_keeps_objects_and_select_commands_local(self) -> None:
+    def test_live_app_keeps_objects_matches_and_select_commands_local(self) -> None:
         gateway = FakeCommandGateway()
         app = RenewedProductApp(
             events=(
@@ -1550,9 +1567,12 @@ class ProductShellTests(unittest.TestCase):
         session_key = app.base_state.sessions[0].object_key
 
         objects = asyncio.run(app.execute_composer_command("/objects"))
+        matches = asyncio.run(app.execute_composer_command("/matches"))
         selected = asyncio.run(app.execute_composer_command(f"/select {session_key}"))
 
         self.assertEqual(objects.status, "ok")
+        self.assertEqual(matches.status, "ok")
+        self.assertEqual(matches.detail, "no active search")
         self.assertEqual(selected.status, "ok")
         self.assertEqual(app.state.selected_object_id, session_key)
         self.assertEqual(gateway.commands, [])
@@ -1563,6 +1583,8 @@ class ProductShellTests(unittest.TestCase):
         result = app.execute_replay_command("run this live prompt")
 
         self.assertEqual(result.status, "error")
+        self.assertIn("/matches", result.detail)
+        self.assertIn("/select", result.detail)
         self.assertIn("live prompt submit remains staged", result.detail)
 
     def test_replay_export_command_requires_selection(self) -> None:
@@ -2077,11 +2099,14 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         )
 
         search = await app.execute_composer_command("/search artifact")
+        matches = await app.execute_composer_command("/matches")
         reset = await app.execute_composer_command("/reset")
 
         self.assertEqual(search.status, "ok")
         self.assertEqual(search.command, "search")
         self.assertEqual(tuple(row.label for row in search.state.activity), ("artifact: summary",))
+        self.assertEqual(matches.command, "matches")
+        self.assertIn("match(es) for artifact", matches.detail)
         self.assertEqual(reset.status, "ok")
         self.assertEqual(reset.command, "reset")
         self.assertEqual(app.search_query, "")
@@ -2351,16 +2376,35 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         app = RenewedProductApp()
 
         async with app.run_test() as pilot:
+            artifact_detail = object_detail_for_id(app.base_state, "artifact-001")
+            self.assertIsNotNone(artifact_detail)
             result = app.set_search_query("artifact")
             await pilot.pause()
 
             self.assertEqual(result.query, "artifact")
             self.assertEqual(tuple(row.label for row in app.state.activity), ("artifact: summary",))
             self.assertEqual(app.state.transcript, ())
+            match_rows = tuple(
+                row for row in app.query(SelectableRow) if row.has_class("search-match")
+            )
+            target = next(
+                row
+                for row in match_rows
+                if row.selection_object_id == artifact_detail.object_key
+            )
+            clicked = await pilot.click(target)
+            await pilot.pause()
+
+            self.assertTrue(clicked)
+            self.assertEqual(app.state.selected_object_id, artifact_detail.object_key)
 
             app.set_search_query("")
             await pilot.pause()
 
+            self.assertEqual(
+                tuple(row for row in app.query(SelectableRow) if row.has_class("search-match")),
+                (),
+            )
             self.assertGreater(len(app.state.transcript), 0)
 
     async def test_live_product_app_refreshes_headlessly(self) -> None:

@@ -341,6 +341,28 @@ class RenewedProductApp(App[None]):
                             classes=self._selection_class(row.object_key),
                         )
                 with Vertical(id="activity"):
+                    if self.search_result.active:
+                        yield Static(
+                            (
+                                f"Search: {self.search_result.query} "
+                                f"({self.search_result.match_count} match(es))"
+                            ),
+                            classes="section-title",
+                        )
+                        if self.search_result.matches:
+                            for match in self.search_result.matches[:8]:
+                                yield SelectableRow(
+                                    f"{match.kind}: {match.object_id}\n"
+                                    f"{match.title}\n"
+                                    f"{match.excerpt}\n",
+                                    object_id=match.object_key,
+                                    classes=(
+                                        "search-match "
+                                        f"{self._selection_class(match.object_key)}"
+                                    ),
+                                )
+                        else:
+                            yield Static("No safe matches.", classes="muted")
                     yield Static("Controls", classes="section-title")
                     if self.state.actions:
                         for row in self.state.actions:
@@ -464,6 +486,14 @@ class RenewedProductApp(App[None]):
                 detail=_objects_detail(self.state),
                 state=self.state,
             )
+        if raw in {"/matches", "matches"}:
+            return ReplayShellCommandResult(
+                command="matches",
+                status="ok",
+                detail=_matches_detail(self.search_result),
+                state=self.state,
+                matches=self.search_result.matches,
+            )
         if raw.startswith("/select ") or raw.startswith("select "):
             target = raw.removeprefix("/select").removeprefix("select").strip()
             return self._select_object_command(target, detail_prefix="replay")
@@ -547,8 +577,9 @@ class RenewedProductApp(App[None]):
             command="unknown",
             status="error",
             detail=(
-                "replay commands: /sessions, /artifacts, /search <query>, "
-                "/export, /open, /reset; live prompt submit remains staged"
+                "replay commands: /sessions, /objects, /matches, /select, "
+                "/artifacts, /search <query>, /export, /open, /reset; "
+                "live prompt submit remains staged"
             ),
             state=self.state,
         )
@@ -727,6 +758,8 @@ class RenewedProductApp(App[None]):
             return self.execute_replay_command(raw)
         if raw in {"/objects", "objects"}:
             return self.execute_replay_command(raw)
+        if raw in {"/matches", "matches"}:
+            return self.execute_replay_command(raw)
         if raw.startswith("/select ") or raw.startswith("select ") or raw == "/select":
             return self.execute_replay_command(raw)
         if raw in {"/export", "/export selected", "export"}:
@@ -752,11 +785,11 @@ class RenewedProductApp(App[None]):
     def _composer_placeholder(self) -> str:
         if self.command_runner is not None:
             return (
-                "Message Raygent; /objects /select /refresh /abort /search "
+                "Message Raygent; /objects /matches /select /refresh /abort /search "
                 "/artifacts /export /reset /allow selected /deny selected /goal"
             )
         return (
-            "Replay commands: /sessions, /objects, /select, /artifacts, "
+            "Replay commands: /sessions, /objects, /matches, /select, /artifacts, "
             "/search <query>, /export, /open, /reset"
         )
 
@@ -849,6 +882,26 @@ def _objects_detail(state: ProductShellState) -> str:
     )
     suffix = "" if len(rows) <= 8 else f", +{len(rows) - 8} more"
     return f"{len(rows)} object(s): {', '.join(values)}{suffix}"
+
+
+def _matches_detail(result: ShellSearchResult) -> str:
+    if not result.active:
+        return "no active search"
+    if not result.matches:
+        return f"0 match(es) for {result.query}"
+    values = tuple(
+        f"{row.kind}:{row.object_id} -> {row.object_key}"
+        for row in result.matches[:8]
+    )
+    suffix = (
+        ""
+        if len(result.matches) <= 8
+        else f", +{len(result.matches) - 8} more"
+    )
+    return (
+        f"{result.match_count} match(es) for {result.query}: "
+        f"{', '.join(values)}{suffix}"
+    )
 
 
 def _selectable_object_detail(
