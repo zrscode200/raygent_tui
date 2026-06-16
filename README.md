@@ -49,6 +49,8 @@ The repo keeps the useful Raygent-facing foundation:
 - a product replay-gateway adapter that maps replay sessions, discovered
   transcript sessions, safe export summaries, and artifact summaries into the
   product contract without reading raw artifact files or artifact URIs;
+- stable product-object navigation, selected-object inspector summaries, and
+  safe search-result flows in the renewed shell;
 - runtime API and design notes for the renewed Raygent adapter/product boundary.
 
 When stdout is a terminal, `status`, `review`, and `sessions` use Rich-enhanced
@@ -123,6 +125,17 @@ internally so same display ids from different sessions or object kinds do not
 collapse. Display ids remain readable in the UI and public event payloads, and
 the key format is a Raygent TUI product-layer concern rather than a Raygent
 kernel object reference.
+RTUIR-010 adds operator workspace navigation over that identity contract. The
+shell now exposes a compact object list plus local `/objects` and
+`/select <object-key|unique-display-id>` commands. Stable product keys select
+exact objects; display-id selection is only a convenience when the id is
+unique, and ambiguous display ids return an error. Selected-object inspector
+summaries show compact safe facts such as kind, id, key, session, state, and
+command context while preserving the safe detail lines underneath. Safe search
+now renders selectable match rows and a local `/matches` summary command, all
+from rendered shell state rather than raw transcripts, artifact bodies,
+provider payloads, or hidden reasoning. These local commands also stay local in
+`live-sdk`; they are not sent to Raygent as prompts.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -130,7 +143,8 @@ ignored by the fake-gateway shell.
 session. It constructs `LiveSDKLaunchConfig`, creates the session through the
 existing SDK attach helper, feeds an initial `ProductLiveGateway` snapshot into
 the shell, and routes composer prompts plus `/refresh`, `/abort`, `/allow`,
-`/deny`, `/search`, `/reset`, and `/goal` through the live product layer:
+`/deny`, `/objects`, `/matches`, `/select`, `/search`, `/reset`, and `/goal`
+through the live product layer:
 
 ```sh
 .venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .
@@ -312,9 +326,9 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     TUI product-layer object keys internally while preserving readable display
     ids and public event compatibility.
 11. Prepare the next renewed product group around operator workspace polish and
-    object navigation. The likely `RTUIR-010` boundary should build on the
-    stable product object key contract from RTUIR-009: cleaner session/object
-    switching, inspector ergonomics, search/filter refinement, and visible
-    action flows. Deeper artifact/search APIs and real session discovery should
-    still begin with a fresh Raygent SDK/API check rather than a TUI-owned
-    store or daemon.
+    object navigation. Done for RTUIR-010: `/objects`, `/select`, stable
+    object navigation rows, selected-object inspector summaries, safe
+    `/matches`, and visible search-result rows now build on the RTUIR-009
+    product key contract. Deeper artifact/search APIs and real session
+    discovery should still begin with a fresh Raygent SDK/API check rather than
+    a TUI-owned store or daemon.

@@ -74,6 +74,11 @@ live workspace rows, visible controls expose existing command paths,
 permission details show pending/resolved state plus affected scope and stable
 choice ids, and status/header text distinguishes demo, live SDK, replay
 discovery, and opened replay session workspaces.
+RTUIR-010 builds on the stable product object key contract from RTUIR-009 with
+safe object navigation, selected-object inspector summaries, and visible
+search-result flows. These remain product-shell features over rendered state;
+they do not create a Raygent object registry, artifact store, search engine, or
+runtime action surface.
 
 ## Renewed Product Contract
 
@@ -117,8 +122,9 @@ workspace. The shell can render:
   count;
 - a diagnostics inspector that keeps gateway logs out of the transcript;
 - a bottom composer that routes replay commands in replay mode and routes live
-  prompts plus `/refresh`, `/abort`, `/allow`, `/deny`, `/search`, `/reset`,
-  and `/goal` through the live product layer in `live-sdk` mode.
+  prompts plus `/refresh`, `/abort`, `/allow`, `/deny`, `/objects`,
+  `/matches`, `/select`, `/search`, `/reset`, and `/goal` through the live
+  product layer in `live-sdk` mode.
 
 This shell can be constructed from explicit product events or a prebuilt shell
 state. The `control` path uses `replay_workspace_to_events(...)` over
@@ -162,6 +168,23 @@ display-id lookup remains only as a compatibility fallback when the id is
 unique. This is a Raygent TUI product-layer identity format, not a Raygent
 kernel object reference or a new runtime API requirement.
 
+RTUIR-010 adds object navigation and visible search flows over those product
+keys. `ProductShellState.object_navigation` returns compact safe navigation
+rows for sessions, actions, artifacts, goals, tasks, workers, transcript rows,
+activity rows, and diagnostics. `/objects` lists those rows, and
+`/select <object-key|unique-display-id>` selects by exact stable product key or
+by a unique display id only; ambiguous display ids return an error instead of
+selecting arbitrarily. `ProductShellState.inspector_summary` adds compact safe
+summary facts for the selected detail, including the product key and session
+scope where useful, while preserving the underlying safe detail lines.
+`/matches` summarizes the current safe search result set, and active search
+renders selectable match rows. In `live-sdk` mode, `/objects`, `/matches`, and
+`/select` are local shell commands rather than prompts submitted to Raygent.
+All of these surfaces operate on existing rendered product rows and
+`ObjectDetail` / `SearchMatch` data; they do not search raw transcript
+payloads, read raw artifact files, dereference URIs, expose hidden reasoning,
+or mutate Raygent runtime state.
+
 RTUIR-003A connects replay discovery to selected replay opening. The selected
 session keeps discovery rows visible, opens the matching transcript through the
 read-only replay adapter, and maps the resulting `OperatorSession` through
@@ -182,15 +205,17 @@ payloads, raw artifact bodies, hidden reasoning, unsafe metadata, credentials,
 tokens, or provider state.
 
 RTUIR-003D adds replay-only shell command actions for `/sessions`,
-`/search <query>`, `/export`, and `/reset`. These actions list current replay
-sessions, apply the safe search transform, export the selected object as a safe
-detail payload, or clear replay selection/search state. In replay mode,
-unknown text still returns a replay-command error. In live-sdk mode, non-command
-composer text submits a prompt through `ProductLiveGateway`, `/refresh` polls
-live state, `/abort` delegates to the attached SDK session abort seam,
-`/allow` and `/deny` answer pending permission asks, and `/goal ...` emits
-product goal commands over the attached Raygent `GoalRuntime` handle when
-enabled.
+`/search <query>`, `/export`, and `/reset`; RTUIR-010 extends that local
+surface with `/objects`, `/matches`, and `/select`. These actions list current
+replay sessions, summarize safe object/search rows, apply the safe search
+transform, export the selected object as a safe detail payload, or clear replay
+selection/search state. In replay mode, unknown text still returns a
+replay-command error. In live-sdk mode, non-command composer text submits a
+prompt through `ProductLiveGateway`, `/refresh` polls live state, `/abort`
+delegates to the attached SDK session abort seam, `/allow` and `/deny` answer
+pending permission asks, local object/search commands stay inside the shell,
+and `/goal ...` emits product goal commands over the attached Raygent
+`GoalRuntime` handle when enabled.
 
 ## Product Live Gateway
 
@@ -592,6 +617,9 @@ task/worker action affordances.
 RTUIR-009 adds the stable product object key substrate on top of those read
 models and hardens mapper, search, export, and selected-action regressions for
 same-id objects across sessions and object kinds.
+RTUIR-010 adds product object navigation rows, local `/objects` and `/select`,
+selected-object inspector summaries, local `/matches`, and visible search
+match rows over safe rendered state.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
@@ -666,11 +694,11 @@ allow-shaped decision with the original tool-use id and `accept_feedback`
 label. The adapter does not persist permission rules, mutate permission modes,
 or execute tools; Raygent decides what the returned feedback means.
 
-The next likely renewed product group is `RTUIR-010`: operator workspace polish
-and object navigation on top of the stable product object key contract from
-RTUIR-009. That work should improve session/object switching, inspector
-ergonomics, safe search/filter refinement, and visible action flows without
-changing Raygent's runtime ownership. Richer runtime-backed artifact/search
-surfaces and real session discovery remain candidate follow-up groups, but they
-should start with a fresh Raygent SDK/API check instead of adding a TUI-owned
-artifact store, raw search engine, daemon, or socket transport.
+`RTUIR-010` is implemented as product-shell polish over the stable product
+object key contract from RTUIR-009. It improves session/object switching,
+inspector ergonomics, safe search/filter refinement, and visible action flows
+without changing Raygent's runtime ownership. Richer runtime-backed
+artifact/search surfaces and real session discovery remain candidate follow-up
+groups, but they should start with a fresh Raygent SDK/API check instead of
+adding a TUI-owned artifact store, raw search engine, daemon, or socket
+transport.
