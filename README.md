@@ -116,6 +116,13 @@ and replay/live task summaries can surface task rows, and selected live goal
 rows expose visible actions through existing `/goal ...` commands. Task and
 worker rows intentionally show disabled lifecycle affordances until Raygent
 exposes runtime-owned task/worker action seams.
+RTUIR-009 hardens product object identity for the renewed shell. Rows, object
+details, search matches, selected state, Textual click targets, selected
+permission/goal actions, and artifact export use stable product object keys
+internally so same display ids from different sessions or object kinds do not
+collapse. Display ids remain readable in the UI and public event payloads, and
+the key format is a Raygent TUI product-layer concern rather than a Raygent
+kernel object reference.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -299,3 +306,8 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
    selected goal actions route through Raygent-owned goal runtime commands; and
    task/worker lifecycle controls remain disabled until Raygent exposes those
    seams.
+10. Harden product object identity before further runtime-object expansion.
+    Done for RTUIR-009: product rows, object details, search matches,
+    selection, click targets, exports, and visible action targeting use stable
+    TUI product-layer object keys internally while preserving readable display
+    ids and public event compatibility.

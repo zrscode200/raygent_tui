@@ -891,6 +891,8 @@ def _selected_permission_request_id(state: ProductShellState) -> str | None:
     detail = state.selected_detail
     if detail is None or detail.kind != "permission":
         return None
+    if detail.session_id != state.session_id:
+        return None
     if not detail.title.startswith("Permission:"):
         return None
     return detail.object_id

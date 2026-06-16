@@ -1846,9 +1846,21 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         gateway = FakeCommandGateway()
         app = RenewedProductApp(
             events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    capabilities=("prompt.submit", "permission.decide"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
                 PermissionRequestEvent(
                     event_id="permission-request",
-                    seq=1,
+                    seq=3,
                     request_id="permission:write-1",
                     tool_name="Write",
                     reason="README.md edit",
@@ -1867,6 +1879,54 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(command, PermissionDecisionCommand)
         self.assertEqual(command.request_id, "permission:write-1")
         self.assertEqual(command.reason, "scoped")
+
+    async def test_live_app_composer_rejects_inactive_selected_permission(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    capabilities=("prompt.submit", "permission.decide"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
+                PermissionRequestEvent(
+                    event_id="permission-active",
+                    seq=3,
+                    request_id="permission:write-1",
+                    tool_name="Write",
+                    reason="active edit",
+                    session_id="sdk-live",
+                ),
+                PermissionRequestEvent(
+                    event_id="permission-other",
+                    seq=4,
+                    request_id="permission:write-1",
+                    tool_name="Write",
+                    reason="other edit",
+                    session_id="other-live",
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live",
+        )
+        inactive_permission = next(
+            detail
+            for detail in app.base_state.object_details
+            if detail.kind == "permission" and detail.session_id == "other-live"
+        )
+        self.assertTrue(app.select_object(inactive_permission.object_key))
+
+        result = await app.execute_composer_command("/allow selected scoped")
+
+        self.assertEqual(result.status, "error")
+        self.assertEqual(gateway.commands, [])
 
     async def test_live_app_composer_routes_goal_commands(self) -> None:
         gateway = FakeCommandGateway()

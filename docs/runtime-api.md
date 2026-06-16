@@ -152,6 +152,16 @@ product summaries and safe scalar metadata only. Gateway logs stay out of the
 transcript, raw artifact bodies and URI/file contents are not read, and hidden
 model reasoning is not represented.
 
+RTUIR-009 hardens selected-object identity inside the product shell. Product
+rows, object details, search matches, and Textual click targets carry a stable
+product object key encoded from object kind, session scope, and display id. The
+key is used for selection, search filtering, selected-object export, replay
+artifact disambiguation, and visible permission/goal action targeting. Display
+ids remain the user-facing labels and stay in public event payloads; direct
+display-id lookup remains only as a compatibility fallback when the id is
+unique. This is a Raygent TUI product-layer identity format, not a Raygent
+kernel object reference or a new runtime API requirement.
+
 RTUIR-003A connects replay discovery to selected replay opening. The selected
 session keeps discovery rows visible, opens the matching transcript through the
 read-only replay adapter, and maps the resulting `OperatorSession` through
@@ -579,6 +589,9 @@ RTUIR-008 adds safe goal rows, runtime-object task/worker rows, live goal
 pending-task mapping, replay/live task-summary mapping, task-output artifact
 task rows, selected-goal action affordances, and explicit disabled
 task/worker action affordances.
+RTUIR-009 adds the stable product object key substrate on top of those read
+models and hardens mapper, search, export, and selected-action regressions for
+same-id objects across sessions and object kinds.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
