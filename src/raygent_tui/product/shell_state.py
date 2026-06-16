@@ -73,6 +73,15 @@ _RUNTIME_IDENTITY_METADATA_KEYS = frozenset(
     }
 )
 _RUNTIME_IDENTITY_METADATA_PREFIXES = ("runtime_provenance_",)
+_RECOVERY_DESCRIPTOR_METADATA_KEYS = frozenset(
+    {
+        "transcript_path_present",
+        "warning_count",
+        "restored_route_count",
+        "task_output_status_count",
+        "improvement_chain_status",
+    }
+)
 _ARTIFACT_CATALOG_METADATA_KEYS = frozenset(
     {
         "artifact_kind",
@@ -493,6 +502,12 @@ def build_shell_state(
                 ),
             )
         elif isinstance(event, SessionInfoEvent):
+            existing_session = _existing_session_row(
+                sessions,
+                session_indexes,
+                event.session_id,
+            )
+            recovery_update = _is_recovery_session_update(event.metadata)
             row_repo = event.repo or event.cwd or "(no repo)"
             row_provider_model = _provider_model(event.provider_profile, event.model)
             capabilities = gateway_capabilities.get(event.session_id, ())
@@ -506,15 +521,27 @@ def build_shell_state(
                 event.session_id,
                 event.metadata,
             )
+            row_title = event.title
+            row_cwd = event.cwd or row_repo
+            if recovery_update and existing_session is not None:
+                row_title = existing_session.title
+                row_repo = event.repo or event.cwd or existing_session.repo
+                row_cwd = event.cwd or existing_session.cwd
+                if event.provider_profile is None and event.model is None:
+                    row_provider_model = existing_session.provider_model
+                if not capabilities:
+                    capabilities = existing_session.capabilities
+                row_kind = existing_session.kind
+                row_status = existing_session.status
             session_row = SessionRow(
                 session_id=event.session_id,
-                title=event.title,
+                title=row_title,
                 repo=row_repo,
                 provider_model=row_provider_model,
                 event_id=event.event_id,
                 kind=row_kind,
                 status=row_status,
-                cwd=event.cwd or row_repo,
+                cwd=row_cwd,
                 capabilities=capabilities,
                 metadata=metadata,
             )
@@ -530,7 +557,7 @@ def build_shell_state(
                 ObjectDetail(
                     object_id=event.session_id,
                     kind="session",
-                    title=f"Session: {event.title}",
+                    title=f"Session: {row_title}",
                     lines=_clean_lines(
                         f"id: {event.session_id}",
                         f"workspace: {row_kind}",
@@ -548,7 +575,7 @@ def build_shell_state(
             )
             if not discovery_mode:
                 session_id = event.session_id
-                title = event.title
+                title = row_title
                 repo = row_repo
                 provider_model = row_provider_model
         elif isinstance(event, UserMessageEvent):
@@ -1853,6 +1880,25 @@ def _upsert_session_row(
     sessions[existing] = row
 
 
+def _existing_session_row(
+    sessions: list[SessionRow],
+    indexes: dict[str, int],
+    session_id: str,
+) -> SessionRow | None:
+    existing = indexes.get(session_id)
+    if existing is None:
+        return None
+    return sessions[existing]
+
+
+def _is_recovery_session_update(metadata: tuple[tuple[str, object], ...]) -> bool:
+    values = dict(_safe_metadata(metadata))
+    return (
+        _metadata_str(values, "runtime_descriptor_type") == "recovery"
+        or _metadata_str(values, "runtime_ref_kind") == "recovery"
+    )
+
+
 def _merged_session_metadata_for(
     sessions: list[SessionRow],
     indexes: dict[str, int],
@@ -2962,9 +3008,12 @@ def _status_from_notice(event: StatusNoticeEvent) -> str:
 def _metadata_lines(metadata: tuple[tuple[str, object], ...]) -> tuple[str, ...]:
     lines: list[str] = []
     safe_metadata = _safe_metadata(metadata)
+    recovery_descriptor = _is_recovery_session_update(safe_metadata)
     lines.extend(_runtime_identity_detail_lines(safe_metadata))
     for key, value in safe_metadata:
         if _is_runtime_identity_metadata_key(key):
+            continue
+        if recovery_descriptor and key in _RECOVERY_DESCRIPTOR_METADATA_KEYS:
             continue
         lines.append(f"{key}: {value}")
     return tuple(lines)
@@ -3020,7 +3069,32 @@ def _runtime_identity_detail_lines(
         provenance = _runtime_identity_provenance_parts(values)
         if provenance:
             lines.append(f"runtime provenance: {', '.join(provenance)}")
+        if descriptor_type == "recovery" or ref_kind == "recovery":
+            recovery = _runtime_identity_recovery_parts(values)
+            lines.append(
+                f"runtime recovery: {', '.join(recovery) if recovery else 'present'}"
+            )
     return tuple(lines)
+
+
+def _runtime_identity_recovery_parts(values: dict[str, object]) -> tuple[str, ...]:
+    parts: list[str] = []
+    transcript_path_present = _metadata_bool(values, "transcript_path_present")
+    if transcript_path_present is not None:
+        parts.append(f"transcript={'present' if transcript_path_present else 'missing'}")
+    warning_count = _metadata_int(values, "warning_count")
+    if warning_count:
+        parts.append(f"warnings={warning_count}")
+    restored_route_count = _metadata_int(values, "restored_route_count")
+    if restored_route_count:
+        parts.append(f"routes={restored_route_count}")
+    task_output_status_count = _metadata_int(values, "task_output_status_count")
+    if task_output_status_count:
+        parts.append(f"task_outputs={task_output_status_count}")
+    improvement_chain_status = _metadata_str(values, "improvement_chain_status")
+    if improvement_chain_status:
+        parts.append(f"improvement={improvement_chain_status}")
+    return tuple(parts)
 
 
 def _runtime_identity_provenance_parts(values: dict[str, object]) -> tuple[str, ...]:

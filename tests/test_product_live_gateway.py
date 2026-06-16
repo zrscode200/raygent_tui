@@ -607,6 +607,53 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("/tmp", rendered)
         self.assertNotIn("raw transcript", rendered)
 
+    def test_runtime_identity_recovery_records_map_to_session_info(self) -> None:
+        identity = RuntimeIdentitySnapshotSummary(
+            available=True,
+            records=(
+                RuntimeIdentityDescriptorRecord(
+                    descriptor_type="recovery",
+                    kind="recovery",
+                    object_id="sdk-session:runtime-recovery",
+                    session_id="sdk-session",
+                    lifecycle_category="recoverable",
+                    native_status="adopted",
+                    metadata=(
+                        ("transcript_path_present", True),
+                        ("warning_count", 2),
+                        ("restored_route_count", 3),
+                        ("task_output_status_count", 4),
+                        ("improvement_chain_status", "complete"),
+                        ("transcript_path", "/tmp/raw/transcript.jsonl"),
+                    ),
+                ),
+            ),
+        )
+
+        events = runtime_identity_snapshot_to_events(
+            FakeSnapshot(runtime_identity_snapshot=identity),
+            seq_start=150,
+        )
+        [payload] = tuple(event_to_dict(event) for event in events)
+        state = build_shell_state(events)
+        [continuity] = state.session_continuity
+        rendered = "\n".join(object_detail_for_id(state, "sdk-session").lines)
+
+        self.assertEqual(payload["type"], "session.info")
+        self.assertEqual(payload["session_id"], "sdk-session")
+        self.assertEqual(payload["title"], "Runtime Recovery: sdk-session")
+        self.assertIn(("runtime_descriptor_type", "recovery"), events[0].metadata)
+        self.assertIn(("runtime_ref_kind", "recovery"), events[0].metadata)
+        self.assertIn(("restored_route_count", 3), events[0].metadata)
+        self.assertNotIn("/tmp/raw", repr(payload))
+        self.assertTrue(continuity.recovery_present)
+        self.assertEqual(continuity.restored_route_count, 3)
+        self.assertIn(
+            "runtime recovery: transcript=present, warnings=2, routes=3, "
+            "task_outputs=4, improvement=complete",
+            rendered,
+        )
+
     def test_runtime_identity_task_records_keep_product_keys_session_scoped(
         self,
     ) -> None:

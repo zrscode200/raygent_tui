@@ -1137,6 +1137,81 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(tuple(row.session_id for row in result.state.sessions), ("sess-1",))
         self.assertIn("recovery=present", match.excerpt)
 
+    def test_recovery_session_update_preserves_existing_session_fields(self) -> None:
+        state = select_shell_object(
+            build_shell_state(
+                (
+                    GatewayReadyEvent(
+                        event_id="gateway",
+                        seq=1,
+                        session_id="sess-1",
+                        repo="/repo",
+                        provider_profile="deepseek",
+                        model="chat",
+                        capabilities=("prompt.submit", "turn.abort"),
+                    ),
+                    SessionInfoEvent(
+                        event_id="session",
+                        seq=2,
+                        session_id="sess-1",
+                        title="Live session",
+                        repo="/repo",
+                        cwd="/repo",
+                        provider_profile="deepseek",
+                        model="chat",
+                        metadata=(("index_source", "live"),),
+                    ),
+                    SessionInfoEvent(
+                        event_id="recovery",
+                        seq=3,
+                        session_id="sess-1",
+                        title="Runtime Recovery: sess-1",
+                        metadata=(
+                            ("runtime_descriptor_type", "recovery"),
+                            ("runtime_ref_kind", "recovery"),
+                            ("runtime_ref_id", "sess-1:runtime-recovery"),
+                            ("runtime_lifecycle_category", "recoverable"),
+                            ("runtime_native_status", "adopted"),
+                            ("transcript_path_present", True),
+                            ("warning_count", 2),
+                            ("restored_route_count", 3),
+                            ("task_output_status_count", 4),
+                            ("improvement_chain_status", "complete"),
+                        ),
+                    ),
+                )
+            ),
+            "sess-1",
+        )
+
+        [session] = state.sessions
+        [continuity] = state.session_continuity
+        rendered = "\n".join(state.inspector_lines)
+        result = search_shell_state(state, "restored_routes:3")
+
+        self.assertEqual(session.title, "Live session")
+        self.assertEqual(session.repo, "/repo")
+        self.assertEqual(session.cwd, "/repo")
+        self.assertEqual(session.provider_model, "deepseek:chat")
+        self.assertEqual(session.kind, "live")
+        self.assertEqual(session.status, "live")
+        self.assertTrue(continuity.recovery_present)
+        self.assertEqual(continuity.continuity_status, "recoverable")
+        self.assertIn(
+            "runtime descriptor: recovery (recovery:sess-1:runtime-recovery)",
+            rendered,
+        )
+        self.assertIn(
+            "runtime recovery: transcript=present, warnings=2, routes=3, "
+            "task_outputs=4, improvement=complete",
+            rendered,
+        )
+        self.assertNotIn("warning_count:", rendered)
+        self.assertEqual(
+            tuple(row.session_id for row in result.state.sessions),
+            ("sess-1",),
+        )
+
     def test_replay_open_handoff_uses_selected_session_metadata(self) -> None:
         state = select_shell_object(
             build_shell_state(

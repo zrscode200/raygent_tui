@@ -946,6 +946,14 @@ def _runtime_identity_record_to_event(
             title=f"Runtime Identity: {object_id}",
             metadata=metadata,
         )
+    if kind == "recovery":
+        return SessionInfoEvent(
+            event_id=event_id,
+            seq=seq,
+            session_id=session_id,
+            title=f"Runtime Recovery: {session_id}",
+            metadata=metadata,
+        )
     if kind == "task":
         return RuntimeObjectEvent(
             event_id=event_id,
