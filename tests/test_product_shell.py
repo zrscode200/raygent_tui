@@ -260,6 +260,97 @@ class ProductShellTests(unittest.TestCase):
         self.assertIn("owner: goal-1", rendered)
         self.assertNotIn("hidden-access-token", rendered)
 
+    def test_same_task_display_id_across_sessions_stays_distinct(self) -> None:
+        state = build_shell_state(
+            (
+                RuntimeObjectEvent(
+                    event_id="runtime-task-one",
+                    seq=1,
+                    object_kind="task",
+                    object_id="task-1",
+                    session_id="session-one",
+                    state="running",
+                    label="Collect evidence",
+                    detail="first session task",
+                ),
+                RuntimeObjectEvent(
+                    event_id="runtime-task-two",
+                    seq=2,
+                    object_kind="task",
+                    object_id="task-1",
+                    session_id="session-two",
+                    state="pending",
+                    label="Review evidence",
+                    detail="second session task",
+                ),
+            )
+        )
+
+        self.assertEqual(tuple(row.task_id for row in state.tasks), ("task-1", "task-1"))
+        self.assertEqual(
+            tuple(row.session_id for row in state.tasks),
+            ("session-one", "session-two"),
+        )
+        self.assertNotEqual(state.tasks[0].object_key, state.tasks[1].object_key)
+        self.assertIsNone(object_detail_for_id(state, "task-1"))
+
+        first = select_shell_object(state, state.tasks[0].object_key)
+        second = select_shell_object(state, state.tasks[1].object_key)
+
+        self.assertEqual(first.inspector_title, "Task: task-1")
+        self.assertIn("session: session-one", first.inspector_lines)
+        self.assertEqual(second.inspector_title, "Task: task-1")
+        self.assertIn("session: session-two", second.inspector_lines)
+
+    def test_same_display_id_across_object_kinds_stays_distinct(self) -> None:
+        state = build_shell_state(
+            (
+                UserMessageEvent(
+                    event_id="message-shared",
+                    seq=1,
+                    message_id="shared",
+                    text="shared message",
+                    session_id="session-one",
+                ),
+                ArtifactAvailableEvent(
+                    event_id="artifact-shared",
+                    seq=2,
+                    artifact_id="shared",
+                    kind="summary",
+                    session_id="session-one",
+                    summary="shared artifact",
+                ),
+                RuntimeObjectEvent(
+                    event_id="task-shared",
+                    seq=3,
+                    object_kind="task",
+                    object_id="shared",
+                    session_id="session-one",
+                    state="running",
+                    label="shared task",
+                ),
+            )
+        )
+
+        message_key = state.transcript[0].object_key
+        artifact_key = state.artifacts[0].object_key
+        task_key = state.tasks[0].object_key
+
+        self.assertEqual(len({message_key, artifact_key, task_key}), 3)
+        self.assertIsNone(object_detail_for_id(state, "shared"))
+        self.assertEqual(
+            select_shell_object(state, message_key).inspector_title,
+            "Message: user",
+        )
+        self.assertEqual(
+            select_shell_object(state, artifact_key).inspector_title,
+            "Artifact: summary",
+        )
+        self.assertEqual(
+            select_shell_object(state, task_key).inspector_title,
+            "Task: shared",
+        )
+
     def test_runtime_object_rows_participate_in_safe_search(self) -> None:
         state = build_shell_state(
             (
@@ -289,6 +380,54 @@ class ProductShellTests(unittest.TestCase):
         )
         self.assertEqual(unsafe_result.match_count, 0)
         self.assertEqual(unsafe_result.state.tasks, ())
+
+    def test_search_uses_product_keys_for_same_display_id(self) -> None:
+        state = build_shell_state(
+            (
+                UserMessageEvent(
+                    event_id="message-shared",
+                    seq=1,
+                    message_id="shared",
+                    text="gamma message",
+                    session_id="session-one",
+                ),
+                ArtifactAvailableEvent(
+                    event_id="artifact-shared",
+                    seq=2,
+                    artifact_id="shared",
+                    kind="summary",
+                    session_id="session-one",
+                    summary="beta artifact",
+                ),
+                RuntimeObjectEvent(
+                    event_id="task-shared",
+                    seq=3,
+                    object_kind="task",
+                    object_id="shared",
+                    session_id="session-one",
+                    state="running",
+                    label="alpha task",
+                ),
+            )
+        )
+
+        result = search_shell_state(state, "alpha")
+        task_key = state.tasks[0].object_key
+
+        self.assertEqual(tuple(row.task_id for row in result.state.tasks), ("shared",))
+        self.assertEqual(result.state.artifacts, ())
+        self.assertEqual(result.state.transcript, ())
+        self.assertIn(
+            ("task", "shared", task_key),
+            tuple(
+                (match.kind, match.object_id, match.object_key)
+                for match in result.matches
+            ),
+        )
+        self.assertEqual(
+            select_shell_object(result.state, task_key).inspector_title,
+            "Task: shared",
+        )
 
     def test_task_output_artifacts_create_safe_task_rows(self) -> None:
         state = build_shell_state(
@@ -713,7 +852,9 @@ class ProductShellTests(unittest.TestCase):
             "artifact-001",
         )
 
-        self.assertEqual(state.selected_object_id, "artifact-001")
+        detail = object_detail_for_id(state, "artifact-001")
+        self.assertIsNotNone(detail)
+        self.assertEqual(state.selected_object_id, detail.object_key)
         self.assertEqual(state.inspector_title, "Artifact: summary")
         rendered = "\n".join(state.inspector_lines)
         self.assertIn("summary: inspection summary", rendered)
@@ -1636,26 +1777,37 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             selected = app.select_object("artifact-001")
             await pilot.pause()
 
+            artifact_detail = object_detail_for_id(app.base_state, "artifact-001")
+            self.assertIsNotNone(artifact_detail)
             self.assertTrue(selected)
-            self.assertEqual(app.state.selected_object_id, "artifact-001")
+            self.assertEqual(app.state.selected_object_id, artifact_detail.object_key)
             self.assertEqual(app.state.inspector_title, "Artifact: summary")
             rows = tuple(app.query(SelectableRow))
             selected_rows = tuple(row for row in rows if row.has_class("selected"))
             self.assertTrue(
-                any(row.selection_object_id == "artifact-001" for row in selected_rows)
+                any(
+                    row.selection_object_id == artifact_detail.object_key
+                    for row in selected_rows
+                )
             )
 
     async def test_renewed_product_app_clicks_selectable_rows(self) -> None:
         app = RenewedProductApp()
 
         async with app.run_test() as pilot:
+            message_detail = object_detail_for_id(app.base_state, "msg-user-001")
+            self.assertIsNotNone(message_detail)
             rows = tuple(app.query(SelectableRow))
-            target = next(row for row in rows if row.selection_object_id == "msg-user-001")
+            target = next(
+                row
+                for row in rows
+                if row.selection_object_id == message_detail.object_key
+            )
             clicked = await pilot.click(target)
             await pilot.pause()
 
             self.assertTrue(clicked)
-            self.assertEqual(app.state.selected_object_id, "msg-user-001")
+            self.assertEqual(app.state.selected_object_id, message_detail.object_key)
             self.assertEqual(app.state.inspector_title, "Message: user")
             self.assertIn("Review this project", app.state.inspector_lines)
 
@@ -1676,13 +1828,19 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         )
 
         async with app.run_test() as pilot:
+            task_detail = object_detail_for_id(app.base_state, "task-1")
+            self.assertIsNotNone(task_detail)
             rows = tuple(app.query(SelectableRow))
-            target = next(row for row in rows if row.selection_object_id == "task-1")
+            target = next(
+                row
+                for row in rows
+                if row.selection_object_id == task_detail.object_key
+            )
             clicked = await pilot.click(target)
             await pilot.pause()
 
             self.assertTrue(clicked)
-            self.assertEqual(app.state.selected_object_id, "task-1")
+            self.assertEqual(app.state.selected_object_id, task_detail.object_key)
             self.assertEqual(app.state.inspector_title, "Task: task-1")
 
     async def test_renewed_product_app_updates_search_filter(self) -> None:

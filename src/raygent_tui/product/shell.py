@@ -325,8 +325,8 @@ class RenewedProductApp(App[None]):
                                 f"{row.kind} | {row.status or 'ready'}\n"
                                 f"{row.repo}\n"
                                 f"{row.provider_model} | {row.session_id}\n",
-                                object_id=row.session_id,
-                                classes=self._selection_class(row.session_id),
+                                object_id=row.object_key,
+                                classes=self._selection_class(row.object_key),
                             )
                     else:
                         yield Static("No sessions discovered.", classes="muted")
@@ -337,8 +337,8 @@ class RenewedProductApp(App[None]):
                         suffix = " streaming" if row.streaming else ""
                         yield SelectableRow(
                             f"{prefix}{suffix} [{row.object_id}]\n{row.text}\n",
-                            object_id=row.object_id,
-                            classes=self._selection_class(row.object_id),
+                            object_id=row.object_key,
+                            classes=self._selection_class(row.object_key),
                         )
                 with Vertical(id="activity"):
                     yield Static("Controls", classes="section-title")
@@ -364,23 +364,26 @@ class RenewedProductApp(App[None]):
                                 f"task: {row.state}\n"
                                 f"{row.label or row.task_id}\n"
                                 f"{row.detail or row.source_id or row.task_id}\n",
-                                object_id=row.task_id,
-                                classes=f"{self._selection_class(row.task_id)}",
+                                object_id=row.object_key,
+                                classes=f"{self._selection_class(row.object_key)}",
                             )
                         for row in self.state.workers:
                             yield SelectableRow(
                                 f"worker: {row.state}\n"
                                 f"{row.label or row.worker_id}\n"
                                 f"{row.detail or row.source_id or row.worker_id}\n",
-                                object_id=row.worker_id,
-                                classes=f"{self._selection_class(row.worker_id)}",
+                                object_id=row.object_key,
+                                classes=f"{self._selection_class(row.object_key)}",
                             )
                     yield Static("Live Activity", classes="section-title")
                     for row in self.state.activity:
                         yield SelectableRow(
                             f"{row.label}\n{row.detail}\n",
-                            object_id=row.object_id,
-                            classes=f"{row.tone} {self._selection_class(row.object_id)}",
+                            object_id=row.object_key or row.object_id,
+                            classes=(
+                                f"{row.tone} "
+                                f"{self._selection_class(row.object_key or row.object_id)}"
+                            ),
                         )
             with Vertical(id="inspector"):
                 yield Static(self.state.inspector_title, classes="section-title")
@@ -401,7 +404,13 @@ class RenewedProductApp(App[None]):
         self._apply_search()
         if self.is_mounted:
             self.refresh(recompose=True)
-        return self.state.selected_object_id == object_id
+        if object_id is None:
+            return self.state.selected_object_id is None
+        detail = object_detail_for_id(self.base_state, object_id)
+        return (
+            detail is not None
+            and self.state.selected_object_id == detail.object_key
+        )
 
     def set_search_query(self, query: str | None) -> ShellSearchResult:
         self.search_query = query or ""
@@ -788,7 +797,8 @@ def _open_replay_command_result(
 ) -> ReplayShellCommandResult:
     session_id = target or "selected"
     if session_id == "selected":
-        session_id = state.selected_object_id or ""
+        detail = state.selected_detail
+        session_id = detail.object_id if detail is not None and detail.kind == "session" else ""
     if not session_id:
         return ReplayShellCommandResult(
             command="open",

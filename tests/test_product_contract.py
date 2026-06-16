@@ -18,6 +18,7 @@ from raygent_tui.product import (
     PermissionDecisionCommand,
     PermissionRequestEvent,
     PermissionResultEvent,
+    ProductObjectKey,
     RefreshLiveCommand,
     ResumeSessionCommand,
     RuntimeObjectEvent,
@@ -31,6 +32,7 @@ from raygent_tui.product import (
     diagnostic_events,
     event_to_dict,
     is_transcript_event,
+    product_object_key,
     transcript_events,
 )
 
@@ -176,6 +178,46 @@ class ProductContractTests(unittest.TestCase):
         self.assertEqual(payloads[8]["destination"], "artifact.json")
         self.assertEqual(payloads[9]["metadata"], {"source": "operator"})
         self.assertNotIn("bypassPermissions", repr(payloads))
+
+    def test_product_object_key_includes_kind_session_and_display_id(self) -> None:
+        key = ProductObjectKey(
+            kind="task",
+            object_id="task/one",
+            session_id="session:one",
+        )
+
+        encoded = product_object_key(
+            "task",
+            "task/one",
+            session_id="session:one",
+        )
+
+        self.assertEqual(str(key), encoded)
+        self.assertEqual(key.value, encoded)
+        self.assertEqual(encoded, "pok:task:session%3Aone:task%2Fone")
+        self.assertNotEqual(
+            encoded,
+            product_object_key("worker", "task/one", session_id="session:one"),
+        )
+        self.assertNotEqual(
+            encoded,
+            product_object_key("task", "task/one", session_id="session:two"),
+        )
+
+    def test_command_object_kinds_include_runtime_objects(self) -> None:
+        select_task = SelectObjectCommand(
+            command_id="cmd-select-task",
+            object_id="task-1",
+            object_kind="task",
+        )
+        export_worker = ExportSummaryCommand(
+            command_id="cmd-export-worker",
+            object_id="worker-1",
+            object_kind="worker",
+        )
+
+        self.assertEqual(command_to_dict(select_task)["object_kind"], "task")
+        self.assertEqual(command_to_dict(export_worker)["object_kind"], "worker")
 
     def test_goal_events_are_activity_events_not_transcript(self) -> None:
         status = GoalStatusEvent(

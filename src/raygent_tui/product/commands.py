@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Literal, TypeAlias, Union
+from urllib.parse import quote
 
 from raygent_tui.product.events import Metadata
 
 
 ObjectKind: TypeAlias = Literal[
+    "action",
+    "activity",
     "session",
     "turn",
     "message",
@@ -16,6 +19,11 @@ ObjectKind: TypeAlias = Literal[
     "artifact",
     "run",
     "goal",
+    "task",
+    "worker",
+    "status",
+    "error",
+    "diagnostic",
 ]
 GoalAction: TypeAlias = Literal[
     "start",
@@ -25,6 +33,37 @@ GoalAction: TypeAlias = Literal[
     "status",
     "run_until_idle",
 ]
+
+
+@dataclass(frozen=True)
+class ProductObjectKey:
+    kind: str
+    object_id: str
+    session_id: str = ""
+
+    @property
+    def value(self) -> str:
+        return product_object_key(
+            self.kind,
+            self.object_id,
+            session_id=self.session_id,
+        )
+
+    def __str__(self) -> str:
+        return self.value
+
+
+def product_object_key(
+    kind: str,
+    object_id: str,
+    *,
+    session_id: str = "",
+) -> str:
+    """Encode the stable product-layer object identity used by the shell."""
+    return "pok:" + ":".join(
+        quote(part, safe="")
+        for part in (kind, session_id, object_id)
+    )
 
 
 @dataclass(frozen=True)
@@ -177,10 +216,12 @@ __all__ = [
     "ObjectKind",
     "PermissionDecisionCommand",
     "ProductCommand",
+    "ProductObjectKey",
     "RefreshLiveCommand",
     "ResumeSessionCommand",
     "SelectObjectCommand",
     "SetModelProfileCommand",
     "SubmitPromptCommand",
     "command_to_dict",
+    "product_object_key",
 ]

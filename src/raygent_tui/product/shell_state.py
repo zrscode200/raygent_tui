@@ -5,6 +5,7 @@ from pathlib import PurePath
 from shlex import quote as shell_quote
 from typing import Literal
 
+from raygent_tui.product.commands import product_object_key
 from raygent_tui.product.events import (
     ApprovalRequestEvent,
     ApprovalResultEvent,
@@ -53,6 +54,11 @@ class TranscriptRow:
     text: str
     event_id: str
     streaming: bool = False
+    session_id: str = ""
+
+    @property
+    def object_key(self) -> str:
+        return _object_key("message", self.object_id, session_id=self.session_id)
 
 
 @dataclass(frozen=True)
@@ -62,6 +68,7 @@ class ActivityRow:
     detail: str
     event_id: str
     tone: ActivityTone = "info"
+    object_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -70,6 +77,10 @@ class DiagnosticRow:
     source: str
     message: str
     event_id: str
+
+    @property
+    def object_key(self) -> str:
+        return _object_key("diagnostic", self.object_id)
 
 
 @dataclass(frozen=True)
@@ -83,6 +94,11 @@ class ArtifactRow:
     path: str = ""
     uri: str = ""
     metadata: tuple[tuple[str, object], ...] = ()
+    session_id: str = ""
+
+    @property
+    def object_key(self) -> str:
+        return _object_key("artifact", self.artifact_id, session_id=self.session_id)
 
 
 @dataclass(frozen=True)
@@ -99,6 +115,10 @@ class GoalRow:
     blocked_turn_count: int | None = None
     metadata: tuple[tuple[str, object], ...] = ()
 
+    @property
+    def object_key(self) -> str:
+        return _object_key("goal", self.goal_id, session_id=self.session_id)
+
 
 @dataclass(frozen=True)
 class TaskRow:
@@ -111,6 +131,10 @@ class TaskRow:
     owner_id: str = ""
     source_id: str = ""
     metadata: tuple[tuple[str, object], ...] = ()
+
+    @property
+    def object_key(self) -> str:
+        return _object_key("task", self.task_id, session_id=self.session_id)
 
 
 @dataclass(frozen=True)
@@ -125,6 +149,10 @@ class WorkerRow:
     source_id: str = ""
     metadata: tuple[tuple[str, object], ...] = ()
 
+    @property
+    def object_key(self) -> str:
+        return _object_key("worker", self.worker_id, session_id=self.session_id)
+
 
 @dataclass(frozen=True)
 class SessionRow:
@@ -138,6 +166,10 @@ class SessionRow:
     cwd: str = ""
     capabilities: tuple[str, ...] = ()
     metadata: tuple[tuple[str, object], ...] = ()
+
+    @property
+    def object_key(self) -> str:
+        return _object_key("session", self.session_id)
 
 
 @dataclass(frozen=True)
@@ -157,6 +189,8 @@ class ObjectDetail:
     title: str
     lines: tuple[str, ...]
     event_id: str
+    session_id: str = ""
+    object_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -166,6 +200,7 @@ class SearchMatch:
     title: str
     excerpt: str
     event_id: str
+    object_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -372,6 +407,7 @@ def build_shell_state(
                     role="user",
                     text=event.text,
                     event_id=event.event_id,
+                    session_id=event.session_id,
                 )
             )
             _upsert_object_detail(
@@ -383,6 +419,7 @@ def build_shell_state(
                     text=event.text,
                     event_id=event.event_id,
                     turn_id=event.turn_id,
+                    session_id=event.session_id,
                 ),
             )
         elif isinstance(event, AssistantDeltaEvent):
@@ -393,6 +430,7 @@ def build_shell_state(
                     text=event.text,
                     event_id=event.event_id,
                     streaming=True,
+                    session_id=event.session_id,
                 )
             )
             _upsert_object_detail(
@@ -404,6 +442,7 @@ def build_shell_state(
                     text=event.text,
                     event_id=event.event_id,
                     turn_id=event.turn_id,
+                    session_id=event.session_id,
                 ),
             )
         elif isinstance(event, AssistantResultEvent):
@@ -414,6 +453,7 @@ def build_shell_state(
                     text=event.text,
                     event_id=event.event_id,
                     streaming=False,
+                    session_id=event.session_id,
                 )
             )
             status = event.status
@@ -426,6 +466,7 @@ def build_shell_state(
                     text=event.text,
                     event_id=event.event_id,
                     turn_id=event.turn_id,
+                    session_id=event.session_id,
                 ),
             )
         elif isinstance(event, ToolStartedEvent):
@@ -435,6 +476,11 @@ def build_shell_state(
                     label=f"tool: {event.name}",
                     detail=event.input_summary or "started",
                     event_id=event.event_id,
+                    object_key=_object_key(
+                        "tool",
+                        event.tool_call_id,
+                        session_id=event.session_id,
+                    ),
                 )
             )
             status = f"{event.name} running"
@@ -451,6 +497,7 @@ def build_shell_state(
                         f"turn: {event.turn_id or 'unknown'}",
                     ),
                     event_id=event.event_id,
+                    session_id=event.session_id,
                 ),
             )
         elif isinstance(event, ToolUpdatedEvent):
@@ -461,6 +508,11 @@ def build_shell_state(
                     detail=event.output_summary or event.status,
                     event_id=event.event_id,
                     tone=_tool_tone(event.status),
+                    object_key=_object_key(
+                        "tool",
+                        event.tool_call_id,
+                        session_id=event.session_id,
+                    ),
                 )
             )
             _upsert_object_detail(
@@ -476,6 +528,7 @@ def build_shell_state(
                         f"turn: {event.turn_id or 'unknown'}",
                     ),
                     event_id=event.event_id,
+                    session_id=event.session_id,
                 ),
             )
         elif isinstance(event, ToolFinishedEvent):
@@ -489,6 +542,11 @@ def build_shell_state(
                     detail=detail,
                     event_id=event.event_id,
                     tone=_tool_tone(event.status),
+                    object_key=_object_key(
+                        "tool",
+                        event.tool_call_id,
+                        session_id=event.session_id,
+                    ),
                 )
             )
             _upsert_object_detail(
@@ -505,6 +563,7 @@ def build_shell_state(
                         f"turn: {event.turn_id or 'unknown'}",
                     ),
                     event_id=event.event_id,
+                    session_id=event.session_id,
                 ),
             )
         elif isinstance(event, PermissionRequestEvent):
@@ -515,6 +574,11 @@ def build_shell_state(
                     detail=event.reason or "operator decision required",
                     event_id=event.event_id,
                     tone="waiting",
+                    object_key=_object_key(
+                        "permission",
+                        event.request_id,
+                        session_id=event.session_id,
+                    ),
                 )
             )
             status = "waiting for permission"
@@ -537,6 +601,7 @@ def build_shell_state(
                         "visible controls: select this request, then Allow Selected or Deny Selected",
                     ),
                     event_id=event.event_id,
+                    session_id=event.session_id,
                 ),
             )
         elif isinstance(event, PermissionResultEvent):
@@ -547,6 +612,11 @@ def build_shell_state(
                     detail=event.decision,
                     event_id=event.event_id,
                     tone="success" if event.decision == "allow" else "error",
+                    object_key=_object_key(
+                        "permission",
+                        event.request_id,
+                        session_id=event.session_id,
+                    ),
                 )
             )
             status = f"permission {event.decision}"
@@ -565,6 +635,7 @@ def build_shell_state(
                         f"choice: {event.choice_id or 'not provided'}",
                     ),
                     event_id=event.event_id,
+                    session_id=event.session_id,
                 ),
             )
         elif isinstance(event, ApprovalRequestEvent):
@@ -575,6 +646,11 @@ def build_shell_state(
                     detail=event.reason,
                     event_id=event.event_id,
                     tone="waiting",
+                    object_key=_object_key(
+                        "approval",
+                        event.request_id,
+                        session_id=event.session_id,
+                    ),
                 )
             )
             status = "waiting for approval"
@@ -592,6 +668,7 @@ def build_shell_state(
                         "action: approval decisions are gateway-dependent",
                     ),
                     event_id=event.event_id,
+                    session_id=event.session_id,
                 ),
             )
         elif isinstance(event, ApprovalResultEvent):
@@ -602,6 +679,11 @@ def build_shell_state(
                     detail=event.decision,
                     event_id=event.event_id,
                     tone="success" if event.decision == "approve" else "error",
+                    object_key=_object_key(
+                        "approval",
+                        event.request_id,
+                        session_id=event.session_id,
+                    ),
                 )
             )
             status = f"approval {event.decision}"
@@ -619,27 +701,25 @@ def build_shell_state(
                         f"choice: {event.choice_id or 'not provided'}",
                     ),
                     event_id=event.event_id,
+                    session_id=event.session_id,
                 ),
             )
         elif isinstance(event, GoalStatusEvent):
-            _upsert_goal_row(
-                goals,
-                goal_indexes,
-                GoalRow(
-                    goal_id=event.goal_id,
-                    session_id=event.session_id,
-                    status=event.status,
-                    objective=event.objective,
-                    detail=event.detail,
-                    event_id=event.event_id,
-                    turn_count=event.turn_count,
-                    tokens_used=event.tokens_used,
-                    token_budget=event.token_budget,
-                    blocked_turn_count=event.blocked_turn_count,
-                    metadata=_safe_metadata(event.metadata),
-                ),
+            row = GoalRow(
+                goal_id=event.goal_id,
+                session_id=event.session_id,
+                status=event.status,
+                objective=event.objective,
+                detail=event.detail,
+                event_id=event.event_id,
+                turn_count=event.turn_count,
+                tokens_used=event.tokens_used,
+                token_budget=event.token_budget,
+                blocked_turn_count=event.blocked_turn_count,
+                metadata=_safe_metadata(event.metadata),
             )
-            goal_row = goals[goal_indexes[event.goal_id]]
+            _upsert_goal_row(goals, goal_indexes, row)
+            goal_row = goals[goal_indexes[row.object_key]]
             activity.append(
                 ActivityRow(
                     object_id=event.goal_id,
@@ -647,6 +727,7 @@ def build_shell_state(
                     detail=event.detail or event.objective or event.goal_id,
                     event_id=event.event_id,
                     tone=_goal_tone(event.status),
+                    object_key=row.object_key,
                 )
             )
             status = f"goal {event.status}"
@@ -668,6 +749,7 @@ def build_shell_state(
                         *_metadata_lines(goal_row.metadata),
                     ),
                     event_id=event.event_id,
+                    session_id=event.session_id,
                 ),
             )
         elif isinstance(event, GoalRuntimeEvent):
@@ -679,6 +761,11 @@ def build_shell_state(
                     detail=event.detail or event.status,
                     event_id=event.event_id,
                     tone=_goal_tone(event.status),
+                    object_key=_object_key(
+                        "goal",
+                        object_id,
+                        session_id=event.session_id,
+                    ),
                 )
             )
             _upsert_object_detail(
@@ -695,6 +782,7 @@ def build_shell_state(
                         *_metadata_lines(event.metadata),
                     ),
                     event_id=event.event_id,
+                    session_id=event.session_id,
                 ),
             )
         elif isinstance(event, RuntimeObjectEvent):
@@ -724,6 +812,7 @@ def build_shell_state(
                         detail=row.detail or row.label or row.task_id,
                         event_id=event.event_id,
                         tone=_task_tone(row.state),
+                        object_key=row.object_key,
                     )
                 )
             elif event.object_kind == "worker":
@@ -751,6 +840,7 @@ def build_shell_state(
                         detail=row.detail or row.label or row.worker_id,
                         event_id=event.event_id,
                         tone=_task_tone(row.state),
+                        object_key=row.object_key,
                     )
                 )
         elif isinstance(event, ArtifactAvailableEvent):
@@ -764,6 +854,7 @@ def build_shell_state(
                     status=event.status,
                     summary=event.summary or event.kind,
                     event_id=event.event_id,
+                    session_id=event.session_id,
                     owner_id=event.owner_id or "",
                     path=event.path or "",
                     uri=event.uri or "",
@@ -796,6 +887,11 @@ def build_shell_state(
                     label=f"artifact: {event.kind}",
                     detail=event.summary or event.status,
                     event_id=event.event_id,
+                    object_key=_object_key(
+                        "artifact",
+                        event.artifact_id,
+                        session_id=event.session_id,
+                    ),
                 )
             )
             _upsert_object_detail(
@@ -813,6 +909,7 @@ def build_shell_state(
                         *_metadata_lines(event.metadata),
                     ),
                     event_id=event.event_id,
+                    session_id=event.session_id,
                 ),
             )
         elif isinstance(event, StatusNoticeEvent):
@@ -830,6 +927,7 @@ def build_shell_state(
                     detail=event.detail or event.title,
                     event_id=event.event_id,
                     tone=_notice_tone(event.severity),
+                    object_key=_object_key("status", event.event_id),
                 )
             )
             _upsert_object_detail(
@@ -856,6 +954,7 @@ def build_shell_state(
                     detail=event.detail or event.title,
                     event_id=event.event_id,
                     tone="error",
+                    object_key=_object_key("error", event.event_id),
                 )
             )
             _upsert_object_detail(
@@ -900,11 +999,15 @@ def build_shell_state(
 
     rendered_sessions = tuple(sessions)
     rendered_object_details = tuple(object_details)
+    resolved_selected_object_id = _resolve_object_key(
+        rendered_object_details,
+        selected_object_id,
+    )
     actions = _action_rows(
         session_id=session_id,
         status=status,
         sessions=rendered_sessions,
-        selected_object_id=selected_object_id,
+        selected_object_id=resolved_selected_object_id,
         object_details=rendered_object_details,
     )
 
@@ -924,7 +1027,7 @@ def build_shell_state(
         activity=tuple(activity),
         diagnostics=tuple(diagnostics),
         object_details=rendered_object_details,
-        selected_object_id=selected_object_id,
+        selected_object_id=resolved_selected_object_id,
     )
 
 
@@ -934,9 +1037,10 @@ def select_shell_object(
 ) -> ProductShellState:
     if object_id is None:
         return _replace_selection(state, None)
-    if object_detail_for_id(state, object_id) is None:
+    detail = object_detail_for_id(state, object_id)
+    if detail is None:
         return _replace_selection(state, None)
-    return _replace_selection(state, object_id)
+    return _replace_selection(state, detail.object_key)
 
 
 def search_shell_state(
@@ -948,10 +1052,11 @@ def search_shell_state(
         return ShellSearchResult(query="", state=state, matches=())
 
     matches: list[SearchMatch] = []
-    matched_object_ids: set[str] = set()
+    matched_object_keys: set[str] = set()
     matched_action_ids: set[str] = set()
 
     for row in state.sessions:
+        object_key = row.object_key
         if _search_match(
             normalized_query,
             row.title,
@@ -967,9 +1072,10 @@ def search_shell_state(
                     title=row.title,
                     excerpt=row.repo,
                     event_id=row.event_id,
+                    object_key=object_key,
                 )
             )
-            matched_object_ids.add(row.session_id)
+            matched_object_keys.add(object_key)
 
     for row in state.actions:
         if _search_match(
@@ -991,6 +1097,7 @@ def search_shell_state(
             matched_action_ids.add(row.action_id)
 
     for row in state.artifacts:
+        object_key = row.object_key
         if _search_match(
             normalized_query,
             row.artifact_id,
@@ -1009,11 +1116,13 @@ def search_shell_state(
                     title=f"Artifact: {row.kind}",
                     excerpt=row.summary or row.status,
                     event_id=row.event_id,
+                    object_key=object_key,
                 )
             )
-            matched_object_ids.add(row.artifact_id)
+            matched_object_keys.add(object_key)
 
     for row in state.goals:
+        object_key = row.object_key
         if _search_match(
             normalized_query,
             row.goal_id,
@@ -1034,11 +1143,13 @@ def search_shell_state(
                     title=f"Goal: {row.goal_id}",
                     excerpt=row.detail or row.objective or row.status,
                     event_id=row.event_id,
+                    object_key=object_key,
                 )
             )
-            matched_object_ids.add(row.goal_id)
+            matched_object_keys.add(object_key)
 
     for row in state.tasks:
+        object_key = row.object_key
         if _search_match(
             normalized_query,
             row.task_id,
@@ -1057,11 +1168,13 @@ def search_shell_state(
                     title=f"Task: {row.task_id}",
                     excerpt=row.detail or row.label or row.state,
                     event_id=row.event_id,
+                    object_key=object_key,
                 )
             )
-            matched_object_ids.add(row.task_id)
+            matched_object_keys.add(object_key)
 
     for row in state.workers:
+        object_key = row.object_key
         if _search_match(
             normalized_query,
             row.worker_id,
@@ -1080,11 +1193,13 @@ def search_shell_state(
                     title=f"Worker: {row.worker_id}",
                     excerpt=row.detail or row.label or row.state,
                     event_id=row.event_id,
+                    object_key=object_key,
                 )
             )
-            matched_object_ids.add(row.worker_id)
+            matched_object_keys.add(object_key)
 
     for row in state.transcript:
+        object_key = row.object_key
         if _search_match(normalized_query, row.role, row.text, row.object_id):
             matches.append(
                 SearchMatch(
@@ -1093,11 +1208,13 @@ def search_shell_state(
                     title=f"Transcript: {row.role}",
                     excerpt=row.text,
                     event_id=row.event_id,
+                    object_key=object_key,
                 )
             )
-            matched_object_ids.add(row.object_id)
+            matched_object_keys.add(object_key)
 
     for row in state.activity:
+        object_key = _activity_object_key(row)
         if _search_match(normalized_query, row.label, row.detail, row.object_id):
             matches.append(
                 SearchMatch(
@@ -1106,11 +1223,13 @@ def search_shell_state(
                     title=row.label,
                     excerpt=row.detail,
                     event_id=row.event_id,
+                    object_key=object_key,
                 )
             )
-            matched_object_ids.add(row.object_id)
+            matched_object_keys.add(object_key)
 
     for row in state.diagnostics:
+        object_key = row.object_key
         if _search_match(normalized_query, row.source, row.message, row.object_id):
             matches.append(
                 SearchMatch(
@@ -1119,11 +1238,13 @@ def search_shell_state(
                     title=f"Diagnostic: {row.source}",
                     excerpt=row.message,
                     event_id=row.event_id,
+                    object_key=object_key,
                 )
             )
-            matched_object_ids.add(row.object_id)
+            matched_object_keys.add(object_key)
 
     for detail in state.object_details:
+        object_key = detail.object_key
         if _search_match(normalized_query, detail.title, detail.object_id, *detail.lines):
             matches.append(
                 SearchMatch(
@@ -1133,39 +1254,40 @@ def search_shell_state(
                     excerpt=_first_matching_line(normalized_query, detail.lines)
                     or detail.title,
                     event_id=detail.event_id,
+                    object_key=object_key,
                 )
             )
-            matched_object_ids.add(detail.object_id)
+            matched_object_keys.add(object_key)
 
     filtered_state = replace(
         state,
         sessions=tuple(
-            row for row in state.sessions if row.session_id in matched_object_ids
+            row for row in state.sessions if row.object_key in matched_object_keys
         ),
         actions=tuple(
             row for row in state.actions if row.action_id in matched_action_ids
         ),
-        goals=tuple(row for row in state.goals if row.goal_id in matched_object_ids),
-        tasks=tuple(row for row in state.tasks if row.task_id in matched_object_ids),
+        goals=tuple(row for row in state.goals if row.object_key in matched_object_keys),
+        tasks=tuple(row for row in state.tasks if row.object_key in matched_object_keys),
         workers=tuple(
-            row for row in state.workers if row.worker_id in matched_object_ids
+            row for row in state.workers if row.object_key in matched_object_keys
         ),
         artifacts=tuple(
-            row for row in state.artifacts if row.artifact_id in matched_object_ids
+            row for row in state.artifacts if row.object_key in matched_object_keys
         ),
         transcript=tuple(
-            row for row in state.transcript if row.object_id in matched_object_ids
+            row for row in state.transcript if row.object_key in matched_object_keys
         ),
         activity=tuple(
-            row for row in state.activity if row.object_id in matched_object_ids
+            row for row in state.activity if _activity_object_key(row) in matched_object_keys
         ),
         diagnostics=tuple(
-            row for row in state.diagnostics if row.object_id in matched_object_ids
+            row for row in state.diagnostics if row.object_key in matched_object_keys
         ),
         object_details=tuple(
             detail
             for detail in state.object_details
-            if detail.object_id in matched_object_ids
+            if detail.object_key in matched_object_keys
         ),
     )
     if (
@@ -1186,10 +1308,45 @@ def object_detail_for_id(
     state: ProductShellState,
     object_id: str,
 ) -> ObjectDetail | None:
-    return next(
-        (detail for detail in state.object_details if detail.object_id == object_id),
+    detail = next(
+        (item for item in state.object_details if item.object_key == object_id),
         None,
     )
+    if detail is not None:
+        return detail
+    matches = tuple(
+        item for item in state.object_details if item.object_id == object_id
+    )
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def _object_key(
+    kind: str,
+    object_id: str,
+    *,
+    session_id: str = "",
+) -> str:
+    return product_object_key(kind, object_id, session_id=session_id)
+
+
+def _activity_object_key(row: ActivityRow) -> str:
+    return row.object_key or _object_key("activity", row.object_id)
+
+
+def _resolve_object_key(
+    details: tuple[ObjectDetail, ...],
+    object_id: str | None,
+) -> str | None:
+    if object_id is None:
+        return None
+    if any(detail.object_key == object_id for detail in details):
+        return object_id
+    matches = tuple(detail for detail in details if detail.object_id == object_id)
+    if len(matches) == 1:
+        return matches[0].object_key
+    return None
 
 
 def _replace_selection(
@@ -1264,9 +1421,9 @@ def _upsert_artifact_row(
     indexes: dict[str, int],
     row: ArtifactRow,
 ) -> None:
-    existing = indexes.get(row.artifact_id)
+    existing = indexes.get(row.object_key)
     if existing is None:
-        indexes[row.artifact_id] = len(artifacts)
+        indexes[row.object_key] = len(artifacts)
         artifacts.append(row)
         return
     artifacts[existing] = row
@@ -1277,9 +1434,9 @@ def _upsert_goal_row(
     indexes: dict[str, int],
     row: GoalRow,
 ) -> None:
-    existing = indexes.get(row.goal_id)
+    existing = indexes.get(row.object_key)
     if existing is None:
-        indexes[row.goal_id] = len(goals)
+        indexes[row.object_key] = len(goals)
         goals.append(row)
         return
     previous = goals[existing]
@@ -1307,9 +1464,9 @@ def _upsert_task_row(
     indexes: dict[str, int],
     row: TaskRow,
 ) -> None:
-    existing = indexes.get(row.task_id)
+    existing = indexes.get(row.object_key)
     if existing is None:
-        indexes[row.task_id] = len(tasks)
+        indexes[row.object_key] = len(tasks)
         tasks.append(row)
         return
     previous = tasks[existing]
@@ -1331,9 +1488,9 @@ def _upsert_worker_row(
     indexes: dict[str, int],
     row: WorkerRow,
 ) -> None:
-    existing = indexes.get(row.worker_id)
+    existing = indexes.get(row.object_key)
     if existing is None:
-        indexes[row.worker_id] = len(workers)
+        indexes[row.object_key] = len(workers)
         workers.append(row)
         return
     previous = workers[existing]
@@ -1365,6 +1522,7 @@ def _task_detail(row: TaskRow) -> ObjectDetail:
             *_metadata_lines(row.metadata),
         ),
         event_id=row.event_id,
+        session_id=row.session_id,
     )
 
 
@@ -1383,6 +1541,7 @@ def _worker_detail(row: WorkerRow) -> ObjectDetail:
             *_metadata_lines(row.metadata),
         ),
         event_id=row.event_id,
+        session_id=row.session_id,
     )
 
 
@@ -1623,7 +1782,7 @@ def _selected_replay_handoff_command(
     if selected_object_id is None:
         return None
     row = next(
-        (session for session in sessions if session.session_id == selected_object_id),
+        (session for session in sessions if session.object_key == selected_object_id),
         None,
     )
     if row is None:
@@ -1653,7 +1812,7 @@ def _selected_detail_id(
     if selected_object_id is None:
         return None
     detail = next(
-        (item for item in object_details if item.object_id == selected_object_id),
+        (item for item in object_details if item.object_key == selected_object_id),
         None,
     )
     if detail is None or detail.kind != kind:
@@ -1668,12 +1827,26 @@ def _upsert_object_detail(
     indexes: dict[str, int],
     detail: ObjectDetail,
 ) -> None:
-    existing = indexes.get(detail.object_id)
+    resolved_detail = _detail_with_key(detail)
+    existing = indexes.get(resolved_detail.object_key)
     if existing is None:
-        indexes[detail.object_id] = len(details)
-        details.append(detail)
+        indexes[resolved_detail.object_key] = len(details)
+        details.append(resolved_detail)
         return
-    details[existing] = detail
+    details[existing] = resolved_detail
+
+
+def _detail_with_key(detail: ObjectDetail) -> ObjectDetail:
+    if detail.object_key:
+        return detail
+    return replace(
+        detail,
+        object_key=_object_key(
+            detail.kind,
+            detail.object_id,
+            session_id=detail.session_id,
+        ),
+    )
 
 
 def _message_detail(
@@ -1683,6 +1856,7 @@ def _message_detail(
     text: str,
     event_id: str,
     turn_id: str | None,
+    session_id: str,
 ) -> ObjectDetail:
     return ObjectDetail(
         object_id=object_id,
@@ -1693,6 +1867,7 @@ def _message_detail(
             text,
         ),
         event_id=event_id,
+        session_id=session_id,
     )
 
 
