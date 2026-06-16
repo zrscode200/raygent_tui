@@ -503,6 +503,12 @@ class ProductShellTests(unittest.TestCase):
         [catalog] = state.artifact_catalog
         rendered = "\n".join(state.inspector_lines)
         result = search_shell_state(state, "range:10-30")
+        artifact_match = next(
+            match for match in result.matches if match.kind == "artifact"
+        )
+        artifact_navigation = next(
+            row for row in state.object_navigation if row.kind == "artifact"
+        )
 
         self.assertIsInstance(catalog, ArtifactCatalogRow)
         self.assertEqual(artifact_catalog_rows(state), state.artifact_catalog)
@@ -545,6 +551,11 @@ class ProductShellTests(unittest.TestCase):
             tuple(row.artifact_id for row in result.state.artifacts),
             ("output-1",),
         )
+        self.assertEqual(artifact_match.title, "Artifact: task_output descriptor")
+        self.assertIn("owner=task-1", artifact_match.excerpt)
+        self.assertIn("range=10..30", artifact_match.excerpt)
+        self.assertIn("task_output artifact", artifact_navigation.summary)
+        self.assertIn("range=10..30", artifact_navigation.summary)
         self.assertIn(
             ("artifact", "output-1"),
             tuple((match.kind, match.object_id) for match in result.matches),

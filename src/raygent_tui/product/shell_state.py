@@ -1293,6 +1293,7 @@ def search_shell_state(
 
     for row in state.artifacts:
         object_key = row.object_key
+        catalog = _artifact_catalog_row(row)
         if _search_match(
             normalized_query,
             row.artifact_id,
@@ -1309,8 +1310,8 @@ def search_shell_state(
                 SearchMatch(
                     object_id=row.artifact_id,
                     kind="artifact",
-                    title=f"Artifact: {row.kind}",
-                    excerpt=row.summary or row.status,
+                    title=_artifact_search_title(catalog),
+                    excerpt=_artifact_search_excerpt(catalog),
                     event_id=row.event_id,
                     object_key=object_key,
                 )
@@ -1624,12 +1625,27 @@ def _replace_selection(
 
 
 def _navigation_summary(detail: ObjectDetail) -> str:
+    if detail.kind == "artifact":
+        return _artifact_navigation_summary(detail)
     if not detail.lines:
         return detail.object_id
     first = detail.lines[0]
     if len(detail.lines) == 1:
         return first
     return f"{first} | {detail.lines[1]}"
+
+
+def _artifact_navigation_summary(detail: ObjectDetail) -> str:
+    catalog = _line_value(detail.lines, "catalog:")
+    bounds = _line_value(detail.lines, "task output bounds:")
+    status = _line_value(detail.lines, "status:")
+    summary = _line_value(detail.lines, "summary:")
+    parts = tuple(value for value in (catalog, bounds, status or summary) if value)
+    if parts:
+        return " | ".join(parts[:2])
+    if detail.lines:
+        return detail.lines[0]
+    return detail.object_id
 
 
 def _inspector_summary_line(detail: ObjectDetail) -> str:
@@ -2058,6 +2074,32 @@ def _artifact_catalog_detail_lines(
     if bounds:
         lines.append(bounds)
     return tuple(lines)
+
+
+def _artifact_search_title(catalog: ArtifactCatalogRow) -> str:
+    if catalog.descriptor_type:
+        return f"Artifact: {catalog.kind} descriptor"
+    return f"Artifact: {catalog.kind}"
+
+
+def _artifact_search_excerpt(catalog: ArtifactCatalogRow) -> str:
+    parts: list[str] = []
+    if catalog.summary:
+        parts.append(catalog.summary)
+    if catalog.owner_id:
+        parts.append(f"owner={catalog.owner_id}")
+    if catalog.lifecycle:
+        parts.append(f"lifecycle={catalog.lifecycle}")
+    bounds = _task_output_bounds_line(catalog)
+    if bounds:
+        parts.append(bounds.removeprefix("task output bounds: "))
+    if catalog.path_present is True:
+        parts.append("path=present")
+    if catalog.uri_present is True:
+        parts.append("uri=present")
+    if parts:
+        return " | ".join(parts)
+    return catalog.status or catalog.kind
 
 
 def _task_output_bounds_line(catalog: ArtifactCatalogRow) -> str | None:
