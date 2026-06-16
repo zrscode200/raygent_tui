@@ -257,6 +257,30 @@ class RuntimeObjectEvent:
 
 
 @dataclass(frozen=True)
+class TranscriptSearchMatchEvent:
+    event_id: str
+    seq: int
+    match_id: str
+    session_id: str
+    role: str
+    snippet: str
+    score: int | None = None
+    order: int | None = None
+    created_at: float | None = None
+    runtime_session_id: str | None = None
+    agent_id: str | None = None
+    is_sidechain: bool = False
+    source_path: str | None = None
+    snippet_truncated: bool = False
+    metadata: Metadata = ()
+    type: Literal["transcript.search.match"] = field(
+        default="transcript.search.match",
+        init=False,
+    )
+    channel: Literal["activity"] = field(default="activity", init=False)
+
+
+@dataclass(frozen=True)
 class StatusNoticeEvent:
     event_id: str
     seq: int
@@ -309,6 +333,7 @@ ProductEvent: TypeAlias = Union[
     GoalRuntimeEvent,
     ArtifactAvailableEvent,
     RuntimeObjectEvent,
+    TranscriptSearchMatchEvent,
     StatusNoticeEvent,
     ErrorEvent,
     GatewayLogEvent,
@@ -392,6 +417,7 @@ __all__ = [
     "ToolStartedEvent",
     "ToolStatus",
     "ToolUpdatedEvent",
+    "TranscriptSearchMatchEvent",
     "UserMessageEvent",
     "diagnostic_events",
     "event_to_dict",

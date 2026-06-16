@@ -133,6 +133,78 @@ class ReplayAdapter:
         return (*self._warnings, *entry_warnings)
 
 
+class RaygentTranscriptServiceUnavailableError(RuntimeError):
+    """Raised when optional Raygent transcript service imports are unavailable."""
+
+
+async def search_raygent_transcripts(
+    store: object,
+    *,
+    query: str,
+    session_id: str | None = None,
+    transcript_scope: object | None = None,
+    runtime_session_id: str | None = None,
+    include_main: bool | None = None,
+    sidechain_agent_ids: Sequence[str] = (),
+    include_all_sidechains: bool = False,
+    max_results: int = 5,
+    max_snippet_chars: int = 240,
+    max_total_snippet_chars: int = 2_000,
+    case_sensitive: bool = False,
+    compact_mode: str = "active",
+    order: str = "newest_first",
+    roles: Sequence[str] = ("user", "assistant"),
+) -> object:
+    """Run Raygent's bounded transcript search service through a lazy import."""
+
+    try:
+        from raygent_harness.services.transcript import (  # type: ignore[import-not-found]
+            TranscriptSearchRequest,
+            TranscriptSearchScope,
+            TranscriptSearchService,
+        )
+    except ImportError as exc:
+        raise RaygentTranscriptServiceUnavailableError(
+            "raygent_harness.services.transcript is unavailable"
+        ) from exc
+
+    resolved_session_id = session_id or _scope_str(transcript_scope, "session_id")
+    if not resolved_session_id:
+        raise ValueError("session_id or transcript_scope.session_id is required")
+    resolved_runtime_session_id = runtime_session_id or _scope_str(
+        transcript_scope,
+        "runtime_session_id",
+    )
+    scope_sidechain_agent_ids = tuple(sidechain_agent_ids)
+    scope_include_main = True if include_main is None else include_main
+    if _scope_bool(transcript_scope, "is_sidechain"):
+        agent_id = _scope_str(transcript_scope, "agent_id")
+        if agent_id and not scope_sidechain_agent_ids:
+            scope_sidechain_agent_ids = (agent_id,)
+        if include_main is None:
+            scope_include_main = False
+
+    scope = TranscriptSearchScope(
+        session_id=resolved_session_id,
+        runtime_session_id=resolved_runtime_session_id,
+        include_main=scope_include_main,
+        sidechain_agent_ids=tuple(scope_sidechain_agent_ids),
+        include_all_sidechains=include_all_sidechains,
+    )
+    request = TranscriptSearchRequest(
+        query=query,
+        scope=scope,
+        max_results=max_results,
+        max_snippet_chars=max_snippet_chars,
+        max_total_snippet_chars=max_total_snippet_chars,
+        case_sensitive=case_sensitive,
+        compact_mode=compact_mode,
+        order=order,
+        roles=tuple(roles),
+    )
+    return await TranscriptSearchService(store).search(request)
+
+
 _SUPPORTED_ENTRY_TYPES = frozenset(
     {
         "message",
@@ -143,6 +215,16 @@ _SUPPORTED_ENTRY_TYPES = frozenset(
         "stream_event",
     }
 )
+
+
+def _scope_str(scope: object | None, name: str) -> str | None:
+    value = getattr(scope, name, None)
+    return value if isinstance(value, str) and value else None
+
+
+def _scope_bool(scope: object | None, name: str) -> bool:
+    value = getattr(scope, name, None)
+    return value if isinstance(value, bool) else False
 
 
 def _timeline_events_from_entry(entry: Mapping[str, object]) -> tuple[TimelineEvent, ...]:

@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 from raygent_tui.adapters.discovery import discover_transcript_sessions
+from raygent_tui.adapters.replay import search_raygent_transcripts
 from raygent_tui.render import render_session_list
 
 
@@ -210,6 +214,66 @@ class SessionDiscoveryTests(unittest.TestCase):
         self.assertIn("Times: started=1, updated=2", output)
         self.assertIn("Counts: 1 messages, 0 compactions, 0 stream events, 0 warnings", output)
         self.assertIn("Path:", output)
+
+    def test_lazy_raygent_transcript_search_adapter_builds_bounded_request(self) -> None:
+        transcript_module = ModuleType("raygent_harness.services.transcript")
+        requests: list[object] = []
+
+        class FakeTranscriptSearchScope:
+            def __init__(self, **kwargs: object) -> None:
+                self.__dict__.update(kwargs)
+
+        class FakeTranscriptSearchRequest:
+            def __init__(self, **kwargs: object) -> None:
+                self.__dict__.update(kwargs)
+
+        class FakeTranscriptSearchService:
+            def __init__(self, store: object) -> None:
+                self.store = store
+
+            async def search(self, request: object) -> object:
+                requests.append(request)
+                return SimpleNamespace(matches=())
+
+        transcript_module.TranscriptSearchScope = FakeTranscriptSearchScope
+        transcript_module.TranscriptSearchRequest = FakeTranscriptSearchRequest
+        transcript_module.TranscriptSearchService = FakeTranscriptSearchService
+
+        with patch.dict(
+            sys.modules,
+            {
+                "raygent_harness": ModuleType("raygent_harness"),
+                "raygent_harness.services": ModuleType("raygent_harness.services"),
+                "raygent_harness.services.transcript": transcript_module,
+            },
+        ):
+            result = asyncio.run(
+                search_raygent_transcripts(
+                    object(),
+                    query="needle",
+                    transcript_scope=SimpleNamespace(
+                        session_id="sess-search",
+                        runtime_session_id="runtime-1",
+                        agent_id="agent-1",
+                        is_sidechain=True,
+                    ),
+                    max_results=2,
+                    max_snippet_chars=80,
+                    max_total_snippet_chars=400,
+                )
+            )
+
+        self.assertEqual(result.matches, ())
+        self.assertEqual(len(requests), 1)
+        request = requests[0]
+        self.assertEqual(request.query, "needle")
+        self.assertEqual(request.max_results, 2)
+        self.assertEqual(request.max_snippet_chars, 80)
+        self.assertEqual(request.max_total_snippet_chars, 400)
+        self.assertEqual(request.scope.session_id, "sess-search")
+        self.assertEqual(request.scope.runtime_session_id, "runtime-1")
+        self.assertFalse(request.scope.include_main)
+        self.assertEqual(request.scope.sidechain_agent_ids, ("agent-1",))
 
 
 if __name__ == "__main__":

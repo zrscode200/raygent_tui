@@ -29,6 +29,7 @@ from raygent_tui.product.events import (
     SessionInfoEvent,
     StatusNoticeEvent,
     ToolFinishedEvent,
+    TranscriptSearchMatchEvent,
     UserMessageEvent,
 )
 from raygent_tui.product.metadata_safety import is_unsafe_metadata_key
@@ -41,6 +42,11 @@ DEFAULT_REPLAY_CAPABILITIES: ReplayCapabilities = (
     "summary.export",
     "artifact.export",
 )
+TRANSCRIPT_SEARCH_CAPABILITIES: ReplayCapabilities = (
+    "transcript.search",
+    "session.replay",
+)
+_MAX_TRANSCRIPT_SEARCH_SNIPPET_CHARS = 320
 
 
 def replay_session_to_events(
@@ -289,6 +295,105 @@ def replay_workspace_to_events(
     )
     replay_events = replay_session_to_events(session, seq_start=next_seq + 1)
     return (*events, opened, *replay_events)
+
+
+def transcript_search_result_to_events(
+    result: object,
+    *,
+    session_id: str | None = None,
+    seq_start: int = 1,
+    capabilities: ReplayCapabilities = TRANSCRIPT_SEARCH_CAPABILITIES,
+) -> tuple[ProductEvent, ...]:
+    """Map a bounded Raygent transcript search result into product events.
+
+    The mapper intentionally accepts Raygent-shaped objects by attribute rather
+    than importing the Raygent package in core TUI paths.
+    """
+
+    matches = _sequence_items(_object_attr(result, "matches"))
+    warnings = _text_sequence(_object_attr(result, "warnings"))
+    scopes = _sequence_items(_object_attr(result, "scopes_searched"))
+    read_stats = _sequence_items(_object_attr(result, "read_stats"))
+    resolved_session_id = (
+        session_id
+        or _session_id_from_matches(matches)
+        or _session_id_from_scopes(scopes)
+        or "transcript-search"
+    )
+    matched_entry_count = _int_attr(result, "matched_entry_count")
+    scanned_entry_count = _int_attr(result, "scanned_entry_count")
+    dropped_match_count = _int_attr(result, "dropped_match_count")
+    truncated = _bool_attr(result, "truncated")
+    result_count = len(matches)
+    severity: EventSeverity = (
+        "warning" if warnings or dropped_match_count or truncated else "info"
+    )
+    summary = _transcript_search_summary(
+        result_count=result_count,
+        scanned_entry_count=scanned_entry_count,
+        matched_entry_count=matched_entry_count,
+        dropped_match_count=dropped_match_count,
+        truncated=truncated,
+    )
+    events: list[ProductEvent] = [
+        GatewayReadyEvent(
+            event_id=f"transcript-search-{seq_start:03d}",
+            seq=seq_start,
+            session_id=resolved_session_id,
+            capabilities=capabilities,
+        ),
+        StatusNoticeEvent(
+            event_id=f"transcript-search-{seq_start + 1:03d}",
+            seq=seq_start + 1,
+            title="Transcript search complete",
+            detail=summary,
+            severity=severity,
+        ),
+        GatewayLogEvent(
+            event_id=f"transcript-search-{seq_start + 2:03d}",
+            seq=seq_start + 2,
+            message=summary,
+            source="transcript.search.stats",
+            severity=severity,
+            metadata=_safe_metadata(
+                {
+                    "source": "transcript.search",
+                    "result_count": result_count,
+                    "scanned_entry_count": scanned_entry_count,
+                    "matched_entry_count": matched_entry_count,
+                    "dropped_match_count": dropped_match_count,
+                    "scope_count": len(scopes),
+                    "warning_count": len(warnings),
+                    "truncated": truncated,
+                    **_read_stats_metadata(read_stats),
+                }
+            ),
+        ),
+    ]
+    next_seq = seq_start + 3
+
+    for index, match in enumerate(matches, start=1):
+        event, next_seq = _transcript_search_match_to_event(
+            match,
+            seq=next_seq,
+            fallback_session_id=resolved_session_id,
+            fallback_match_id=f"match-{index}",
+        )
+        events.append(event)
+
+    for index, warning in enumerate(warnings, start=1):
+        events.append(
+            GatewayLogEvent(
+                event_id=f"transcript-search-{next_seq:03d}",
+                seq=next_seq,
+                message=warning,
+                source=f"transcript.search.warning.{index}",
+                severity="warning",
+            )
+        )
+        next_seq += 1
+
+    return tuple(events)
 
 
 def export_summary_to_events(
@@ -761,6 +866,199 @@ def _artifact_kind_from_event_type(event_type: str) -> str | None:
     return None
 
 
+def _transcript_search_match_to_event(
+    match: object,
+    *,
+    seq: int,
+    fallback_session_id: str,
+    fallback_match_id: str,
+) -> tuple[TranscriptSearchMatchEvent, int]:
+    match_id = (
+        _coerce_non_empty_str(_object_attr(match, "entry_id"))
+        or _coerce_non_empty_str(_object_attr(match, "match_id"))
+        or fallback_match_id
+    )
+    session_id = (
+        _coerce_non_empty_str(_object_attr(match, "session_id"))
+        or fallback_session_id
+    )
+    raw_snippet = _coerce_str(_object_attr(match, "snippet"))
+    snippet, clipped = _bounded_snippet(raw_snippet)
+    source_path = _coerce_non_empty_str(_object_attr(match, "source_path"))
+    runtime_session_id = _coerce_non_empty_str(
+        _object_attr(match, "runtime_session_id")
+    )
+    agent_id = _coerce_non_empty_str(_object_attr(match, "agent_id"))
+    role = _coerce_non_empty_str(_object_attr(match, "role")) or "unknown"
+    event = TranscriptSearchMatchEvent(
+        event_id=f"transcript-search-{seq:03d}",
+        seq=seq,
+        match_id=match_id,
+        session_id=session_id,
+        role=role,
+        snippet=snippet,
+        score=_int_or_none(_object_attr(match, "score")),
+        order=_int_or_none(_object_attr(match, "order")),
+        created_at=_float_or_none(_object_attr(match, "created_at")),
+        runtime_session_id=runtime_session_id,
+        agent_id=agent_id,
+        is_sidechain=_bool_value(_object_attr(match, "is_sidechain")),
+        source_path=source_path,
+        snippet_truncated=_bool_value(_object_attr(match, "snippet_truncated"))
+        or clipped,
+        metadata=_safe_metadata(
+            {
+                "source": "transcript.search",
+                "entry_id": match_id,
+                "source_path": source_path,
+                "runtime_session_id": runtime_session_id,
+                "agent_id": agent_id,
+                "is_sidechain": _bool_value(_object_attr(match, "is_sidechain")),
+                "snippet_truncated": _bool_value(
+                    _object_attr(match, "snippet_truncated")
+                )
+                or clipped,
+            }
+        ),
+    )
+    return event, seq + 1
+
+
+def _transcript_search_summary(
+    *,
+    result_count: int,
+    scanned_entry_count: int,
+    matched_entry_count: int,
+    dropped_match_count: int,
+    truncated: bool,
+) -> str:
+    parts = [
+        f"{result_count} result(s)",
+        f"{matched_entry_count} matched",
+        f"{scanned_entry_count} scanned",
+    ]
+    if dropped_match_count:
+        parts.append(f"{dropped_match_count} dropped by bounds")
+    if truncated:
+        parts.append("truncated")
+    return ", ".join(parts)
+
+
+def _session_id_from_matches(matches: Sequence[object]) -> str | None:
+    for match in matches:
+        session_id = _coerce_non_empty_str(_object_attr(match, "session_id"))
+        if session_id:
+            return session_id
+    return None
+
+
+def _session_id_from_scopes(scopes: Sequence[object]) -> str | None:
+    for scope in scopes:
+        session_id = _coerce_non_empty_str(_object_attr(scope, "session_id"))
+        if session_id:
+            return session_id
+    return None
+
+
+def _read_stats_metadata(read_stats: Sequence[object]) -> dict[str, object]:
+    if not read_stats:
+        return {}
+    return {
+        "read_total_lines_scanned": _sum_int_attr(
+            read_stats,
+            "total_lines_scanned",
+        ),
+        "read_entries_decoded": _sum_int_attr(read_stats, "decoded_entries"),
+        "read_entries_retained": _sum_int_attr(read_stats, "entries_retained"),
+        "read_entries_skipped_precompact": _sum_int_attr(
+            read_stats,
+            "entries_skipped_before_active_compact_boundary",
+        ),
+        "read_used_precompact_skip": any(
+            _bool_value(_object_attr(item, "used_precompact_skip"))
+            for item in read_stats
+        ),
+        "read_used_full_read_fallback": any(
+            _bool_value(_object_attr(item, "used_full_read_fallback"))
+            for item in read_stats
+        ),
+    }
+
+
+def _sequence_items(value: object) -> tuple[object, ...]:
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return tuple(value)
+    return ()
+
+
+def _text_sequence(value: object) -> tuple[str, ...]:
+    return tuple(
+        item
+        for item in (
+            _coerce_non_empty_str(raw_item)
+            for raw_item in _sequence_items(value)
+        )
+        if item
+    )
+
+
+def _object_attr(value: object, name: str) -> object:
+    return getattr(value, name, None)
+
+
+def _int_attr(value: object, name: str) -> int:
+    return _int_or_none(_object_attr(value, name)) or 0
+
+
+def _bool_attr(value: object, name: str) -> bool:
+    return _bool_value(_object_attr(value, name))
+
+
+def _sum_int_attr(items: Sequence[object], name: str) -> int:
+    return sum(_int_attr(item, name) for item in items)
+
+
+def _bounded_snippet(
+    value: str,
+    *,
+    max_chars: int = _MAX_TRANSCRIPT_SEARCH_SNIPPET_CHARS,
+) -> tuple[str, bool]:
+    normalized = " ".join(value.split())
+    if len(normalized) <= max_chars:
+        return normalized, False
+    return f"{normalized[: max_chars - 3]}...", True
+
+
+def _coerce_str(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _coerce_non_empty_str(value: object) -> str | None:
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+def _int_or_none(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    return None
+
+
+def _float_or_none(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return float(value)
+    return None
+
+
+def _bool_value(value: object) -> bool:
+    return value if isinstance(value, bool) else False
+
+
 _ARTIFACT_METADATA_OMIT_KEYS = frozenset(
     {
         "artifact",
@@ -841,4 +1139,5 @@ __all__ = [
     "export_summary_to_events",
     "replay_session_to_events",
     "session_discovery_to_events",
+    "transcript_search_result_to_events",
 ]

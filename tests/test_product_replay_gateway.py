@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from raygent_tui.adapters.discovery import DiscoveredSession, SessionDiscovery
 from raygent_tui.domain import (
@@ -22,6 +23,8 @@ from raygent_tui.product import (
     replay_workspace_to_events,
     replay_session_to_events,
     session_discovery_to_events,
+    search_shell_state,
+    transcript_search_result_to_events,
     transcript_events,
 )
 
@@ -312,6 +315,106 @@ class ProductReplayGatewayTests(unittest.TestCase):
         self.assertNotEqual(state.artifacts[0].object_key, state.tasks[0].object_key)
         self.assertIsNone(object_detail_for_id(state, "shared-output"))
         self.assertIsNone(object_detail_for_id(state, "task-1"))
+
+    def test_transcript_search_result_maps_to_safe_activity_rows(self) -> None:
+        result = SimpleNamespace(
+            matches=(
+                SimpleNamespace(
+                    session_id="sess-search",
+                    entry_id="entry-1",
+                    role="assistant",
+                    snippet="needle " + ("bounded text " * 80),
+                    score=12,
+                    order=1,
+                    created_at=42.5,
+                    runtime_session_id="runtime-1",
+                    agent_id="agent-1",
+                    is_sidechain=True,
+                    source_path="/repo/.raygent/transcripts/sess-search.jsonl",
+                    snippet_truncated=False,
+                    raw_payload={"secret": "do not expose"},
+                    message={"content": "full raw message"},
+                ),
+            ),
+            warnings=("line 7: malformed transcript entry",),
+            scopes_searched=(
+                SimpleNamespace(
+                    session_id="sess-search",
+                    runtime_session_id="runtime-1",
+                    agent_id="agent-1",
+                    is_sidechain=True,
+                ),
+            ),
+            scanned_entry_count=8,
+            matched_entry_count=3,
+            dropped_match_count=2,
+            truncated=True,
+            read_stats=(
+                SimpleNamespace(
+                    total_lines_scanned=12,
+                    decoded_entries=10,
+                    entries_retained=9,
+                    entries_skipped_before_active_compact_boundary=1,
+                    used_precompact_skip=True,
+                    used_full_read_fallback=False,
+                ),
+            ),
+        )
+
+        events = transcript_search_result_to_events(result, seq_start=70)
+        payloads = tuple(event_to_dict(event) for event in events)
+        match = next(
+            payload
+            for payload in payloads
+            if payload["type"] == "transcript.search.match"
+        )
+        state = build_shell_state(events)
+        search = search_shell_state(state, "needle")
+
+        self.assertEqual(payloads[0]["type"], "gateway.ready")
+        self.assertIn("transcript.search", payloads[0]["capabilities"])
+        self.assertEqual(match["session_id"], "sess-search")
+        self.assertEqual(match["match_id"], "entry-1")
+        self.assertEqual(match["runtime_session_id"], "runtime-1")
+        self.assertEqual(match["agent_id"], "agent-1")
+        self.assertTrue(match["is_sidechain"])
+        self.assertTrue(match["snippet_truncated"])
+        self.assertLessEqual(len(match["snippet"]), 320)
+        self.assertEqual(tuple(row.text for row in state.transcript), ())
+        self.assertIn("search: assistant", tuple(row.label for row in state.activity))
+        self.assertIn(
+            "transcript.search.warning.1",
+            tuple(row.source for row in state.diagnostics),
+        )
+        self.assertGreaterEqual(search.match_count, 1)
+
+        detail = object_detail_for_id(state, "entry-1")
+        self.assertIsNotNone(detail)
+        assert detail is not None
+        self.assertIn("snippet: needle", "\n".join(detail.lines))
+        rendered = json.dumps(payloads, sort_keys=True)
+        self.assertNotIn("raw_payload", rendered)
+        self.assertNotIn("full raw message", rendered)
+        self.assertNotIn("do not expose", rendered)
+
+    def test_transcript_search_result_without_matches_uses_scope_session(self) -> None:
+        events = transcript_search_result_to_events(
+            SimpleNamespace(
+                matches=(),
+                warnings=(),
+                scopes_searched=(SimpleNamespace(session_id="sess-empty"),),
+                scanned_entry_count=2,
+                matched_entry_count=0,
+                dropped_match_count=0,
+                truncated=False,
+                read_stats=(),
+            )
+        )
+        state = build_shell_state(events)
+
+        self.assertEqual(events[0].session_id, "sess-empty")
+        self.assertEqual(state.transcript, ())
+        self.assertIn("Transcript search complete", state.status)
 
     def test_session_discovery_maps_rows_without_reading_transcripts(self) -> None:
         events = session_discovery_to_events(

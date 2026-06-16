@@ -44,6 +44,7 @@ from raygent_tui.product.events import (
     ToolStartedEvent,
     ToolStatus,
     ToolUpdatedEvent,
+    TranscriptSearchMatchEvent,
     UserMessageEvent,
     diagnostic_events,
     event_to_dict,
@@ -66,6 +67,7 @@ from raygent_tui.product.replay_gateway import (
     replay_session_to_events,
     replay_workspace_to_events,
     session_discovery_to_events,
+    transcript_search_result_to_events,
 )
 from raygent_tui.product.shell_state import (
     ActionRow,
@@ -150,6 +152,7 @@ __all__ = [
     "ToolStartedEvent",
     "ToolStatus",
     "ToolUpdatedEvent",
+    "TranscriptSearchMatchEvent",
     "TranscriptRow",
     "TaskRow",
     "UserMessageEvent",
@@ -175,4 +178,5 @@ __all__ = [
     "select_shell_object",
     "session_discovery_to_events",
     "transcript_events",
+    "transcript_search_result_to_events",
 ]

@@ -8,7 +8,11 @@ from .permissions import (
     OperatorDenyDecision,
     OperatorPermissionDecisionFlow,
 )
-from .replay import ReplayAdapter
+from .replay import (
+    RaygentTranscriptServiceUnavailableError,
+    ReplayAdapter,
+    search_raygent_transcripts,
+)
 from .sdk import (
     RaygentSDKUnavailableError,
     RuntimeHandleSnapshot,
@@ -24,6 +28,7 @@ __all__ = [
     "OperatorDenyDecision",
     "OperatorPermissionDecisionFlow",
     "RaygentSDKUnavailableError",
+    "RaygentTranscriptServiceUnavailableError",
     "RaygentRuntimeAdapter",
     "ReplayAdapter",
     "RuntimeHandleSnapshot",
@@ -32,4 +37,5 @@ __all__ = [
     "SessionDiscovery",
     "create_raygent_sdk_session",
     "discover_transcript_sessions",
+    "search_raygent_transcripts",
 ]

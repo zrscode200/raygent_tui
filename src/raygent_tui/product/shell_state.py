@@ -26,6 +26,7 @@ from raygent_tui.product.events import (
     ToolFinishedEvent,
     ToolStartedEvent,
     ToolUpdatedEvent,
+    TranscriptSearchMatchEvent,
     UserMessageEvent,
 )
 from raygent_tui.product.metadata_safety import is_unsafe_metadata_key
@@ -946,6 +947,50 @@ def build_shell_state(
                     ),
                     event_id=event.event_id,
                     session_id=event.session_id,
+                ),
+            )
+        elif isinstance(event, TranscriptSearchMatchEvent):
+            metadata = _safe_metadata(event.metadata)
+            object_key = _object_key(
+                "transcript_search",
+                event.match_id,
+                session_id=event.session_id,
+            )
+            activity.append(
+                ActivityRow(
+                    object_id=event.match_id,
+                    label=f"search: {event.role}",
+                    detail=event.snippet,
+                    event_id=event.event_id,
+                    object_key=object_key,
+                )
+            )
+            _upsert_object_detail(
+                object_details,
+                object_detail_indexes,
+                ObjectDetail(
+                    object_id=event.match_id,
+                    kind="transcript_search",
+                    title=f"Transcript Search: {event.role}",
+                    lines=_clean_lines(
+                        f"session: {event.session_id}",
+                        f"role: {event.role}",
+                        _count_line("score", event.score),
+                        _count_line("order", event.order),
+                        f"source: {event.source_path or 'not provided'}",
+                        (
+                            "runtime session: "
+                            f"{event.runtime_session_id or 'not provided'}"
+                        ),
+                        f"agent: {event.agent_id or 'not provided'}",
+                        f"sidechain: {event.is_sidechain}",
+                        f"snippet truncated: {event.snippet_truncated}",
+                        f"snippet: {event.snippet or 'not provided'}",
+                        *_metadata_lines(metadata),
+                    ),
+                    event_id=event.event_id,
+                    session_id=event.session_id,
+                    object_key=object_key,
                 ),
             )
         elif isinstance(event, StatusNoticeEvent):
