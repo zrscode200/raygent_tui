@@ -37,6 +37,10 @@ The repo keeps the useful Raygent-facing foundation:
   deterministic fake gateway fixtures for the next UI wave;
 - a renewed live SDK attach path that maps a local Raygent SDK session through
   `LiveSDKController` and `ProductLiveGateway` into the product shell;
+- a safe runtime-handle snapshot over attached Raygent SDK sessions, exposing
+  scalar capability facts such as transcript/task-output stores,
+  observability, abort event, goal runtime, cwd, output path, and task count
+  without leaking raw Raygent handles;
 - a hardened live operator loop with nonblocking prompt submit, `/refresh`,
   `/abort`, safe rendered-state search/reset, and explicit allow/deny
   permission decisions through Raygent's permission handler seam;
@@ -136,6 +140,15 @@ now renders selectable match rows and a local `/matches` summary command, all
 from rendered shell state rather than raw transcripts, artifact bodies,
 provider payloads, or hidden reasoning. These local commands also stay local in
 `live-sdk`; they are not sent to Raygent as prompts.
+RTUIR-011 aligns the product layer with Raygent's public runtime service
+surfaces. Attached SDK sessions now publish safe runtime capability metadata
+from `session.handles`; bounded Raygent transcript search results can become
+status, diagnostic, and selectable activity rows; Raygent task-output
+references can become metadata-only artifact rows with optional bounded,
+redacted previews; and Raygent kernel-event callbacks can become safe
+observability activity rows. These are product facts over Raygent-owned
+runtime services, not a TUI-owned session registry, transcript store,
+task-output store, artifact store, daemon, or runtime event schema.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -171,6 +184,12 @@ bounded-run affordances. Resume/cancel target the selected goal id, while
 pause/run stay scoped to the active Raygent goal runtime; selecting a task or
 worker only explains that Raygent has not exposed a runtime-owned action seam
 yet.
+When the attached Raygent SDK session exposes runtime handles, `live-sdk`
+surfaces their presence as safe metadata and capability labels such as
+`runtime.handle.transcript`, `runtime.handle.task_output`,
+`runtime.handle.observability`, `runtime.handle.abort_event`, and
+`runtime.handle.goal_runtime`. These labels report what Raygent exposed; they
+do not grant new TUI-owned actions or expose raw store/handle objects.
 
 The RTUIR-001E replay-gateway adapter is also available for the renewed product
 layer: it translates `OperatorSession`, transcript discovery rows, safe session
@@ -178,6 +197,11 @@ export payloads, and artifact summaries into the same product event stream.
 Artifact summaries carry only safe scalar metadata, path/URI references, and
 counts/status fields; raw bodies, prompts, inputs, outputs, payloads,
 credentials, tokens, and API keys are excluded.
+RTUIR-011 extends that replay-side contract for public Raygent services:
+`TranscriptSearchService` results map to safe search activity and diagnostics,
+and `TaskOutputReference` plus bounded read-result data can map to
+`task_output` artifact metadata. The default product surface still does not
+render raw task-output bodies or search raw transcript payloads.
 
 The remaining old interactive commands still return an explicit staged-state
 message instead of launching the removed Textual UI:
@@ -332,3 +356,9 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     product key contract. Deeper artifact/search APIs and real session
     discovery should still begin with a fresh Raygent SDK/API check rather than
     a TUI-owned store or daemon.
+12. Align the renewed product layer with Raygent's public runtime service
+    handles. Done for RTUIR-011: live sessions expose safe runtime-handle
+    capability metadata, transcript search and task-output references map
+    through bounded Raygent-shaped service results, and kernel events map to
+    safe observability activity rows while Raygent keeps ownership of sessions,
+    stores, callbacks, tools, tasks, goals, permissions, and continuation.

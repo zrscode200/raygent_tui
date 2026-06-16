@@ -79,6 +79,12 @@ safe object navigation, selected-object inspector summaries, and visible
 search-result flows. These remain product-shell features over rendered state;
 they do not create a Raygent object registry, artifact store, search engine, or
 runtime action surface.
+RTUIR-011 aligns the renewed product layer with current public Raygent runtime
+services: attached SDK runtime handles, bounded transcript search/store
+results, task-output references and bounded read results, and kernel-event
+callback payloads. The TUI turns those into safe product facts only; Raygent
+continues to own sessions, stores, callbacks, tools, permissions, goal/task
+lifecycle, memory, provider execution, and continuation.
 
 ## Renewed Product Contract
 
@@ -224,6 +230,9 @@ controller objects and the renewed product contract. It can:
 
 - convert live controller snapshots into gateway ready, session info, status,
   transcript, permission/approval, tool, and diagnostic product events;
+- merge attached-session runtime handle snapshots into gateway capability
+  labels and scalar metadata without exposing raw Raygent store, observability,
+  abort event, or goal runtime handles;
 - translate product prompt-submit commands into one active nonblocking live
   turn, and return completion or failure snapshots through refresh;
 - translate product refresh commands into running, completed, failed, idle, or
@@ -237,14 +246,19 @@ controller objects and the renewed product contract. It can:
   `GoalRuntime` handle when `session.handles.goal_runtime` exists;
 - convert Raygent goal state and redacted goal events into `goal.status` and
   `goal.event` activity records for the shell inspector;
+- map Raygent-shaped kernel-event callback payloads into safe activity rows
+  with event type, source, ids, severity, sequence, timestamps, and scalar
+  metadata;
 - keep provider/model/profile values as metadata-only session/status facts;
 - keep runtime and inspector diagnostics out of transcript events.
 
 The adapter does not create providers, read credentials, execute tools, mutate
 permission rules, persist transcripts, or introduce daemon/socket transport.
 It delegates only to the live controller/attached Raygent session seams it was
-given. Goal actions remain product-layer commands over Raygent-owned lifecycle
-methods; Raygent core does not parse product `/goal` text.
+given. Kernel-event mapping is observability-only and is not a product event
+schema, mutation hook, or late-attachment backlog. Goal actions remain
+product-layer commands over Raygent-owned lifecycle methods; Raygent core does
+not parse product `/goal` text.
 
 Permission request events now carry both a safe `input_summary` and explicit
 `affected_scope` when Raygent exposes one. The shell inspector renders pending
@@ -265,8 +279,13 @@ to the renewed product contract. It can:
 - convert a replay workspace into discovery events plus an optional selected
   replay session, preserving the session rail while replacing the active
   transcript with the opened session;
+- convert bounded Raygent transcript search results into status, diagnostic,
+  and selectable activity rows without exposing raw JSONL entries or hidden
+  reasoning;
 - convert safe `raygent-tui export` session or artifact JSON summaries into
   product `ArtifactAvailableEvent` rows;
+- convert Raygent task-output references plus optional bounded read-result
+  metadata into `task_output` artifact rows, with raw bodies omitted by default;
 - keep gateway logs, unsupported transcript facts, warnings, and protocol noise
   out of transcript events;
 - carry only safe scalar artifact metadata plus path/URI references, without
@@ -274,10 +293,13 @@ to the renewed product contract. It can:
 
 The mapper excludes raw artifact bodies, prompts, inputs, outputs, payloads,
 credentials, secrets, tokens, API keys, and other non-scalar metadata from
-product metadata. It does not create an artifact store, read artifact content,
-read artifact URIs, persist transcripts, call Raygent, or execute tools.
-Missing or unreadable selected replay sessions are represented as status and
-diagnostic product events.
+product metadata. Transcript search matches use bounded snippets from
+Raygent-shaped search results; task-output previews are opt-in, bounded, and
+redacted when they look credential-like. It does not create an artifact store,
+transcript store, task-output store, read artifact content, read artifact URIs,
+persist transcripts, call Raygent by default, or execute tools. Missing or
+unreadable selected replay sessions are represented as status and diagnostic
+product events.
 
 ## First Adapter Mode: Replay
 
@@ -428,11 +450,15 @@ still expose only `create_raygent(...)`. It returns an `SDKAttachedSession`
 wrapper with operator-facing access to:
 
 - `session_id`;
-- runtime handles such as `output_dir` and `transcript_path` when Raygent
-  exposes them;
+- `runtime_snapshot`, a scalar-only `RuntimeHandleSnapshot` over public
+  `session.handles` facts such as cwd, output dir, transcript path/store,
+  transcript scope, task store, task-output store, observability, abort event,
+  goal runtime, task count, closed state, and TUI-side profile labels;
 - `goal_runtime` / `has_goal_runtime`, which read
   `session.handles.goal_runtime` when Raygent attaches an opt-in
   `GoalRuntime`;
+- `has_kernel_event_callback` and `add_kernel_event_callback(...)` delegation
+  when Raygent exposes `RaygentSession.add_kernel_event_callback(...)`;
 - `abort()` and `close(...)` delegation;
 - `run_prompt(...)`, which returns an `SDKSessionAdapter`.
 - factory/runtime metadata that is safe to render in the operator inspector.
@@ -554,7 +580,7 @@ The renewed attach path keeps the runtime boundary conservative:
   factory mode, config style, provider profile/import, model, cwd when
   available, output dir, transcript path, closed state, tool/context profile,
   permissions, persistence, memory/coordinator presence, observability, task
-  count, and decision count.
+  count, decision count, and observed runtime handle capabilities.
 - `--enable-goal-runtime` passes Raygent `RaygentGoalRuntimeOptions` through
   the SDK factory path and exposes `session.handles.goal_runtime` as a product
   capability.
@@ -582,6 +608,36 @@ The renewed attach path keeps the runtime boundary conservative:
 - the TUI still does not create provider clients, read credentials, bypass
   permission policy, execute tools directly, or expose raw payloads in the
   default inspector.
+
+## Raygent Runtime Service Alignment
+
+RTUIR-011 consumes public Raygent runtime-service seams through bounded adapter
+functions and product-event mappers:
+
+- `RuntimeHandleSnapshot` summarizes `RaygentRuntimeHandles` into capability
+  labels and scalar metadata. Product views can show that transcript,
+  task-output, task-store, observability, abort-event, or goal-runtime handles
+  exist, but they never receive raw handle objects.
+- `search_raygent_transcripts(...)` is an optional lazy adapter over Raygent's
+  transcript search service for callers that already have an explicit
+  transcript store and scope. `transcript_search_result_to_events(...)` maps
+  Raygent-shaped bounded search results into status, diagnostic, and selectable
+  activity events.
+- `read_raygent_task_output_tail(...)` and
+  `read_raygent_task_output_range(...)` delegate bounded reads to a
+  caller-supplied Raygent task-output store. `task_output_reference_to_event(...)`
+  maps references and bounded read metadata into `task_output` artifact rows.
+  Raw output bodies are not included by default; explicit previews are capped
+  and redacted when they look sensitive.
+- `SDKAttachedSession.add_kernel_event_callback(...)` delegates callback
+  registration when the Raygent session supports it, and
+  `kernel_event_to_product_event(...)` maps one callback payload into a safe
+  observability activity event.
+
+These surfaces keep ownership with Raygent. They do not add a global session
+registry, daemon/socket transport, TUI-owned transcript store, TUI-owned
+task-output store, artifact store, runtime event schema, task runner, worker
+scheduler, permission policy, provider client, or goal lifecycle.
 
 ## Renewed Control Workspace Status
 
@@ -620,6 +676,9 @@ same-id objects across sessions and object kinds.
 RTUIR-010 adds product object navigation rows, local `/objects` and `/select`,
 selected-object inspector summaries, local `/matches`, and visible search
 match rows over safe rendered state.
+RTUIR-011 adds runtime-service alignment over current public Raygent handles:
+safe runtime capability metadata, bounded transcript search mapping,
+metadata-only task-output visibility, and kernel-event observability.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
@@ -661,8 +720,13 @@ Known current limits:
   `live-sdk`;
 - search is a safe rendered-state transform, not a raw transcript or provider
   payload search engine;
+- Raygent transcript search service results can be mapped when an explicit
+  store/scope is supplied, but the TUI still does not own a global transcript
+  index or session registry;
 - goal action commands require explicit `--enable-goal-runtime` and an attached
   Raygent `GoalRuntime` handle;
+- task-output references are safe metadata rows by default; raw body preview is
+  opt-in, bounded, and redacted;
 - task/worker rows are read models only; Raygent has not exposed runtime-owned
   task/worker lifecycle action seams through the renewed product contract;
 - `live` and `decisions` still report the renewal state instead of launching
