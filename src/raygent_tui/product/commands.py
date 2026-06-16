@@ -103,6 +103,20 @@ class TranscriptSearchCommand:
 
 
 @dataclass(frozen=True)
+class TaskOutputInspectCommand:
+    command_id: str
+    task_id: str
+    session_id: str | None = None
+    max_bytes: int = 4096
+    include_preview: bool = True
+    max_preview_chars: int = 240
+    type: Literal["task_output.inspect"] = field(
+        default="task_output.inspect",
+        init=False,
+    )
+
+
+@dataclass(frozen=True)
 class GoalActionCommand:
     command_id: str
     action: GoalAction
@@ -173,6 +187,7 @@ ProductCommand: TypeAlias = Union[
     AbortTurnCommand,
     RefreshLiveCommand,
     TranscriptSearchCommand,
+    TaskOutputInspectCommand,
     GoalActionCommand,
     PermissionDecisionCommand,
     ApprovalDecisionCommand,
@@ -233,6 +248,7 @@ __all__ = [
     "SelectObjectCommand",
     "SetModelProfileCommand",
     "SubmitPromptCommand",
+    "TaskOutputInspectCommand",
     "TranscriptSearchCommand",
     "command_to_dict",
     "product_object_key",

@@ -18,6 +18,7 @@ from raygent_tui.product.commands import (
     ProductCommand,
     RefreshLiveCommand,
     SubmitPromptCommand,
+    TaskOutputInspectCommand,
     TranscriptSearchCommand,
 )
 from raygent_tui.product.fake_gateway import default_fake_events
@@ -98,6 +99,23 @@ class ProductShellCommandRunner:
             session_id=self.state.session_id,
             max_results=max_results,
             include_all_sidechains=include_all_sidechains,
+        )
+        return await self.handle_command(command, seq_start=seq)
+
+    async def inspect_task_output(
+        self,
+        task_id: str,
+        *,
+        max_bytes: int = 4096,
+        include_preview: bool = True,
+    ) -> tuple[ProductEvent, ...]:
+        seq = _next_event_seq(self.events)
+        command = TaskOutputInspectCommand(
+            command_id=f"task-output-{seq:03d}",
+            task_id=task_id,
+            session_id=self.state.session_id,
+            max_bytes=max_bytes,
+            include_preview=include_preview,
         )
         return await self.handle_command(command, seq_start=seq)
 
@@ -659,6 +677,26 @@ class RenewedProductApp(App[None]):
                 "usage: /transcript search <query>",
                 self.state,
             )
+        elif raw.startswith("/task-output inspect "):
+            target = raw.removeprefix("/task-output inspect ").strip()
+            task_id, error = _task_output_inspect_target(self.state, target)
+            if error is not None:
+                return _live_command_error("task-output.inspect", error, self.state)
+            if task_id is None:
+                return _live_command_error(
+                    "task-output.inspect",
+                    "task output target could not be resolved",
+                    self.state,
+                )
+            await self.command_runner.inspect_task_output(task_id)
+            detail = f"task output inspected: {task_id}"
+            command = "task-output.inspect"
+        elif raw == "/task-output inspect":
+            return _live_command_error(
+                "task-output.inspect",
+                "usage: /task-output inspect <task-id|selected>",
+                self.state,
+            )
         elif raw in {"/reset", "reset"}:
             self.base_state = select_shell_object(self.base_state, None)
             self.search_query = ""
@@ -821,8 +859,8 @@ class RenewedProductApp(App[None]):
         if self.command_runner is not None:
             return (
                 "Message Raygent; /objects /matches /select /refresh /abort /search "
-                "/transcript search /artifacts /export /reset /allow selected "
-                "/deny selected /goal"
+                "/transcript search /task-output inspect /artifacts /export /reset "
+                "/allow selected /deny selected /goal"
             )
         return (
             "Replay commands: /sessions, /objects, /matches, /select, /artifacts, "
@@ -1173,6 +1211,43 @@ def _live_command_error(
         detail=detail,
         state=state,
     )
+
+
+def _task_output_inspect_target(
+    state: ProductShellState,
+    target: str,
+) -> tuple[str | None, str | None]:
+    if target and target != "selected":
+        return target, None
+    detail = state.selected_detail
+    if detail is None:
+        return None, "select a task or task-output artifact before inspecting output"
+    if detail.kind == "task":
+        return detail.object_id, None
+    if detail.kind != "artifact":
+        return None, "selected object is not a task or task-output artifact"
+    row = next(
+        (
+            artifact
+            for artifact in state.artifacts
+            if artifact.object_key == detail.object_key
+            or artifact.artifact_id == detail.object_id
+        ),
+        None,
+    )
+    if row is None or row.kind != "task_output":
+        return None, "selected artifact is not task output"
+    task_id = _metadata_item(row.metadata, "task_id")
+    if isinstance(task_id, str) and task_id:
+        return task_id, None
+    return row.owner_id or row.artifact_id, None
+
+
+def _metadata_item(
+    metadata: tuple[tuple[str, object], ...],
+    key: str,
+) -> object | None:
+    return next((value for item_key, value in metadata if item_key == key), None)
 
 
 def _selected_object_export_payload(detail: ObjectDetail) -> dict[str, object]:

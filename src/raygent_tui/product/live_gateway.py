@@ -10,6 +10,7 @@ from typing import Literal, TypeAlias
 from raygent_tui.adapters.permissions import OperatorAllowDecision, OperatorDenyDecision
 from raygent_tui.adapters.replay import (
     RaygentTranscriptServiceUnavailableError,
+    read_raygent_task_output_tail,
     search_raygent_transcripts,
 )
 from raygent_tui.domain import (
@@ -26,6 +27,7 @@ from raygent_tui.product.commands import (
     ProductCommand,
     RefreshLiveCommand,
     SubmitPromptCommand,
+    TaskOutputInspectCommand,
     TranscriptSearchCommand,
 )
 from raygent_tui.product.events import (
@@ -49,11 +51,16 @@ from raygent_tui.product.events import (
     AssistantResultEvent,
 )
 from raygent_tui.product.metadata_safety import is_unsafe_metadata_key
-from raygent_tui.product.replay_gateway import transcript_search_result_to_events
+from raygent_tui.product.replay_gateway import (
+    task_output_reference_to_event,
+    transcript_search_result_to_events,
+)
 
 
 LiveGatewayCommandResult: TypeAlias = tuple[ProductEvent, ...]
 GoalInvokeResult: TypeAlias = tuple[str, object | None]
+_MAX_TASK_OUTPUT_INSPECT_BYTES = 64 * 1024
+_MAX_TASK_OUTPUT_PREVIEW_CHARS = 1_000
 
 
 @dataclass(frozen=True)
@@ -141,6 +148,8 @@ class ProductLiveGateway:
                 return _command_error_event(exc, command_type=command.type, seq=seq_start)
         if isinstance(command, TranscriptSearchCommand):
             return await self._handle_transcript_search(command, seq_start=seq_start)
+        if isinstance(command, TaskOutputInspectCommand):
+            return await self._handle_task_output_inspect(command, seq_start=seq_start)
         if isinstance(command, PermissionDecisionCommand):
             try:
                 return self._handle_permission_decision(command, seq_start=seq_start)
@@ -460,6 +469,82 @@ class ProductLiveGateway:
             session_id=session_id,
             seq_start=seq_start,
         )
+
+    async def _handle_task_output_inspect(
+        self,
+        command: TaskOutputInspectCommand,
+        *,
+        seq_start: int,
+    ) -> LiveGatewayCommandResult:
+        task_id = command.task_id.strip()
+        if not task_id:
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-task-output-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Task output id required",
+                    detail="Use /task-output inspect <task-id|selected>.",
+                    severity="error",
+                ),
+            )
+        store = _controller_task_output_store(self.controller)
+        if store is None:
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-task-output-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Task output store unavailable",
+                    detail=(
+                        "The attached Raygent session does not expose a "
+                        "task-output store."
+                    ),
+                    severity="warning",
+                ),
+            )
+        session_id = command.session_id or str(
+            getattr(self.controller, "session_id", "live-sdk")
+        )
+        try:
+            read_result = await read_raygent_task_output_tail(
+                store,
+                task_id,
+                max_bytes=min(
+                    _MAX_TASK_OUTPUT_INSPECT_BYTES,
+                    max(1, command.max_bytes),
+                ),
+            )
+        except Exception as exc:
+            return _command_error_event(
+                exc,
+                command_type=command.type,
+                seq=seq_start,
+            )
+        event = task_output_reference_to_event(
+            SimpleNamespace(
+                task_id=task_id,
+                store_kind=_task_output_store_kind(store),
+            ),
+            session_id=session_id,
+            seq=seq_start,
+            owner_id=task_id,
+            read_result=read_result,
+            include_preview=command.include_preview,
+            max_preview_chars=min(
+                _MAX_TASK_OUTPUT_PREVIEW_CHARS,
+                max(16, command.max_preview_chars),
+            ),
+        )
+        if event is None:
+            return (
+                StatusNoticeEvent(
+                    event_id=f"live-task-output-{seq_start:03d}",
+                    seq=seq_start,
+                    title="Task output unavailable",
+                    detail=task_id,
+                    severity="warning",
+                ),
+            )
+        return (event,)
 
     def _snapshot(self, *, state: str) -> object:
         snapshot = getattr(self.controller, "snapshot", None)
@@ -1043,6 +1128,20 @@ def _controller_transcript_search_handles(
         getattr(handles, "transcript_store", None),
         getattr(handles, "transcript_scope", None),
     )
+
+
+def _controller_task_output_store(controller: object) -> object | None:
+    attached = getattr(controller, "attached", None)
+    handles = getattr(attached, "handles", None)
+    if handles is None:
+        session = getattr(controller, "session", None)
+        handles = getattr(session, "handles", None)
+    return getattr(handles, "task_output_store", None)
+
+
+def _task_output_store_kind(store: object) -> str:
+    name = type(store).__name__
+    return name if name and name != "object" else "unknown"
 
 
 def _live_session_metadata(snapshot: object, *, status: str) -> Metadata:

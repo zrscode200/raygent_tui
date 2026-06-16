@@ -22,6 +22,7 @@ from raygent_tui.product import (
     ProductLiveGateway,
     RefreshLiveCommand,
     SubmitPromptCommand,
+    TaskOutputInspectCommand,
     TranscriptSearchCommand,
     build_shell_state,
     event_to_dict,
@@ -305,6 +306,35 @@ class TranscriptSearchController(FakeLiveController):
                 transcript_store=self.transcript_store,
                 transcript_scope=self.transcript_scope,
             )
+        )
+
+
+class FakeTaskOutputStore:
+    def __init__(self) -> None:
+        self.reads: list[tuple[str, int]] = []
+
+    async def read_tail(self, task_id: str, *, max_bytes: int) -> object:
+        self.reads.append((task_id, max_bytes))
+        return SimpleNamespace(
+            task_id=task_id,
+            content=b"bounded task output",
+            start_offset=0,
+            bytes_read=19,
+            bytes_total=19,
+            next_offset=19,
+            truncated_before=False,
+            truncated_after=False,
+        )
+
+
+class TaskOutputController(FakeLiveController):
+    session_id = "sdk-session"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.task_output_store = FakeTaskOutputStore()
+        self.attached = SimpleNamespace(
+            handles=SimpleNamespace(task_output_store=self.task_output_store)
         )
 
 
@@ -1078,6 +1108,43 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         events = await gateway.handle_command(
             TranscriptSearchCommand(command_id="search-missing", query="hello"),
             seq_start=140,
+        )
+
+        self.assertEqual(events[0].type, "status.notice")
+        self.assertEqual(events[0].severity, "warning")
+        self.assertIn("unavailable", events[0].title.lower())
+
+    async def test_task_output_inspect_reads_attached_store_and_maps_event(self) -> None:
+        controller = TaskOutputController()
+        gateway = ProductLiveGateway(controller)
+
+        events = await gateway.handle_command(
+            TaskOutputInspectCommand(
+                command_id="task-output-1",
+                task_id="task-1",
+                session_id="sdk-session",
+                max_bytes=32,
+            ),
+            seq_start=150,
+        )
+        payload = event_to_dict(events[0])
+        shell_state = build_shell_state(events)
+
+        self.assertEqual(controller.task_output_store.reads, [("task-1", 32)])
+        self.assertEqual(payload["type"], "artifact.available")
+        self.assertEqual(payload["kind"], "task_output")
+        self.assertEqual(payload["metadata"]["task_id"], "task-1")
+        self.assertEqual(payload["metadata"]["bytes_total"], 19)
+        self.assertEqual(payload["metadata"]["preview"], "bounded task output")
+        self.assertEqual(tuple(row.task_id for row in shell_state.tasks), ("task-1",))
+        self.assertEqual(shell_state.transcript, ())
+
+    async def test_task_output_inspect_without_store_warns(self) -> None:
+        gateway = ProductLiveGateway(FakeLiveController())
+
+        events = await gateway.handle_command(
+            TaskOutputInspectCommand(command_id="task-output-missing", task_id="task-1"),
+            seq_start=160,
         )
 
         self.assertEqual(events[0].type, "status.notice")

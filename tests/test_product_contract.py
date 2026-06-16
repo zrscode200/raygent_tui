@@ -25,7 +25,9 @@ from raygent_tui.product import (
     SelectObjectCommand,
     SetModelProfileCommand,
     SubmitPromptCommand,
+    TaskOutputInspectCommand,
     ToolFinishedEvent,
+    TranscriptSearchCommand,
     UserMessageEvent,
     command_to_dict,
     default_fake_events,
@@ -119,6 +121,18 @@ class ProductContractTests(unittest.TestCase):
                 command_id="cmd-refresh",
                 session_id="session-1",
             ),
+            TranscriptSearchCommand(
+                command_id="cmd-transcript-search",
+                query="needle",
+                session_id="session-1",
+                max_results=3,
+            ),
+            TaskOutputInspectCommand(
+                command_id="cmd-task-output",
+                task_id="task-1",
+                session_id="session-1",
+                max_bytes=512,
+            ),
             GoalActionCommand(
                 command_id="cmd-goal",
                 action="start",
@@ -159,6 +173,8 @@ class ProductContractTests(unittest.TestCase):
                 "approval.decide",
                 "turn.abort",
                 "live.refresh",
+                "transcript.search",
+                "task_output.inspect",
                 "goal.action",
                 "session.resume",
                 "object.select",
@@ -171,12 +187,16 @@ class ProductContractTests(unittest.TestCase):
         self.assertEqual(payloads[2]["decision"], "reject")
         self.assertEqual(payloads[3]["reason"], "operator requested abort")
         self.assertEqual(payloads[4]["session_id"], "session-1")
-        self.assertEqual(payloads[5]["action"], "start")
-        self.assertEqual(payloads[5]["max_continuations"], 2)
-        self.assertEqual(payloads[6]["session_id"], "session-1")
-        self.assertEqual(payloads[7]["object_kind"], "artifact")
-        self.assertEqual(payloads[8]["destination"], "artifact.json")
-        self.assertEqual(payloads[9]["metadata"], {"source": "operator"})
+        self.assertEqual(payloads[5]["query"], "needle")
+        self.assertEqual(payloads[5]["max_results"], 3)
+        self.assertEqual(payloads[6]["task_id"], "task-1")
+        self.assertEqual(payloads[6]["max_bytes"], 512)
+        self.assertEqual(payloads[7]["action"], "start")
+        self.assertEqual(payloads[7]["max_continuations"], 2)
+        self.assertEqual(payloads[8]["session_id"], "session-1")
+        self.assertEqual(payloads[9]["object_kind"], "artifact")
+        self.assertEqual(payloads[10]["destination"], "artifact.json")
+        self.assertEqual(payloads[11]["metadata"], {"source": "operator"})
         self.assertNotIn("bypassPermissions", repr(payloads))
 
     def test_product_object_key_includes_kind_session_and_display_id(self) -> None:

@@ -33,6 +33,7 @@ from raygent_tui.product import (
     SessionInfoEvent,
     StatusNoticeEvent,
     SubmitPromptCommand,
+    TaskOutputInspectCommand,
     TaskRow,
     ToolStartedEvent,
     TranscriptSearchCommand,
@@ -1871,6 +1872,20 @@ class FakeCommandGateway:
                     detail=command.query,
                 ),
             )
+        if isinstance(command, TaskOutputInspectCommand):
+            return (
+                ArtifactAvailableEvent(
+                    event_id=f"fake-{seq_start:03d}",
+                    seq=seq_start,
+                    artifact_id=f"task-output-{command.task_id}",
+                    kind="task_output",
+                    session_id=command.session_id or "session",
+                    owner_id=command.task_id,
+                    status="available",
+                    summary=f"task output: {command.task_id}",
+                    metadata=(("task_id", command.task_id), ("bytes_total", 12)),
+                ),
+            )
         if isinstance(command, PermissionDecisionCommand):
             return (
                 PermissionResultEvent(
@@ -1958,6 +1973,30 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0].type, "status.notice")
         self.assertEqual(runner.state.status, "transcript search complete")
 
+    async def test_task_output_inspect_appends_safe_artifact_to_state(self) -> None:
+        gateway = FakeCommandGateway()
+        runner = ProductShellCommandRunner(
+            gateway=gateway,
+            events=(
+                GatewayReadyEvent(
+                    event_id="ready",
+                    seq=1,
+                    session_id="session-1",
+                    capabilities=("prompt.submit",),
+                ),
+            ),
+        )
+
+        events = await runner.inspect_task_output("task-1", max_bytes=128)
+
+        command = gateway.commands[0]
+        self.assertIsInstance(command, TaskOutputInspectCommand)
+        self.assertEqual(command.task_id, "task-1")
+        self.assertEqual(command.session_id, "session-1")
+        self.assertEqual(command.max_bytes, 128)
+        self.assertEqual(events[0].type, "artifact.available")
+        self.assertEqual(tuple(row.task_id for row in runner.state.tasks), ("task-1",))
+
     async def test_runner_requires_gateway_command_handler(self) -> None:
         runner = ProductShellCommandRunner(gateway=object())
 
@@ -2012,6 +2051,41 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(command, TranscriptSearchCommand)
         self.assertEqual(command.query, "needle")
         self.assertEqual(app.state.status, "transcript search complete")
+
+    async def test_live_app_composer_inspects_selected_task_output(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="ready",
+                    seq=1,
+                    session_id="session-1",
+                    capabilities=("prompt.submit",),
+                ),
+                ArtifactAvailableEvent(
+                    event_id="task-output",
+                    seq=2,
+                    artifact_id="artifact-1",
+                    kind="task_output",
+                    session_id="session-1",
+                    owner_id="task-1",
+                    status="available",
+                    summary="task output: task-1",
+                    metadata=(("task_id", "task-1"),),
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live",
+        )
+        self.assertTrue(app.select_object(app.state.artifacts[0].object_key))
+
+        result = await app.execute_composer_command("/task-output inspect selected")
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.command, "task-output.inspect")
+        command = gateway.commands[0]
+        self.assertIsInstance(command, TaskOutputInspectCommand)
+        self.assertEqual(command.task_id, "task-1")
 
     async def test_live_app_reset_preserves_workspace_identity(self) -> None:
         gateway = FakeCommandGateway()
