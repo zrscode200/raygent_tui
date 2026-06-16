@@ -1617,6 +1617,7 @@ def _action_rows(
     selected_permission = _selected_pending_permission_id(
         selected_object_id,
         object_details,
+        session_id=session_id,
     )
     if "permission.decide" in capabilities:
         detail = (
@@ -1658,6 +1659,7 @@ def _action_rows(
             object_details,
             kind="goal",
             title_prefix="Goal:",
+            session_id=session_id,
         )
         if selected_goal is not None:
             rows.extend(
@@ -1793,12 +1795,15 @@ def _selected_replay_handoff_command(
 def _selected_pending_permission_id(
     selected_object_id: str | None,
     object_details: tuple[ObjectDetail, ...],
+    *,
+    session_id: str,
 ) -> str | None:
     return _selected_detail_id(
         selected_object_id,
         object_details,
         kind="permission",
         title_prefix="Permission:",
+        session_id=session_id,
     )
 
 
@@ -1808,6 +1813,7 @@ def _selected_detail_id(
     *,
     kind: str,
     title_prefix: str,
+    session_id: str | None = None,
 ) -> str | None:
     if selected_object_id is None:
         return None
@@ -1816,6 +1822,8 @@ def _selected_detail_id(
         None,
     )
     if detail is None or detail.kind != kind:
+        return None
+    if session_id is not None and detail.session_id != session_id:
         return None
     if not detail.title.startswith(title_prefix):
         return None

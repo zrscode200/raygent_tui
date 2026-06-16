@@ -772,8 +772,22 @@ def _export_artifact_command_result(
             detail="usage: /export artifact <artifact-id>",
             state=state,
         )
-    detail = object_detail_for_id(base_state, artifact_id)
-    if detail is None or detail.kind != "artifact":
+    detail, ambiguous = _object_detail_for_kind(
+        base_state,
+        artifact_id,
+        kind="artifact",
+    )
+    if ambiguous:
+        return ReplayShellCommandResult(
+            command="export",
+            status="error",
+            detail=(
+                f"ambiguous artifact id: {artifact_id}; "
+                "select a specific artifact and run /export selected"
+            ),
+            state=state,
+        )
+    if detail is None:
         return ReplayShellCommandResult(
             command="export",
             status="error",
@@ -787,6 +801,27 @@ def _export_artifact_command_result(
         state=state,
         export_payload=_selected_object_export_payload(detail),
     )
+
+
+def _object_detail_for_kind(
+    state: ProductShellState,
+    object_id: str,
+    *,
+    kind: str,
+) -> tuple[ObjectDetail | None, bool]:
+    detail = object_detail_for_id(state, object_id)
+    if detail is not None and detail.kind == kind:
+        return detail, False
+    matches = tuple(
+        item
+        for item in state.object_details
+        if item.kind == kind and item.object_id == object_id
+    )
+    if len(matches) == 1:
+        return matches[0], False
+    if len(matches) > 1:
+        return None, True
+    return None, False
 
 
 def _open_replay_command_result(

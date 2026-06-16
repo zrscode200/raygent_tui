@@ -496,6 +496,54 @@ class ProductShellTests(unittest.TestCase):
         self.assertEqual(actions["action.goal.cancel"].command, "/goal cancel goal-1")
         self.assertEqual(actions["action.goal.run_once"].command, "/goal run --max 1")
 
+    def test_selected_goal_actions_require_active_live_session(self) -> None:
+        base = build_shell_state(
+            (
+                GatewayReadyEvent(
+                    event_id="ready",
+                    seq=1,
+                    session_id="session-1",
+                    capabilities=("prompt.submit", "goal.action"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-info",
+                    seq=2,
+                    session_id="session-1",
+                    title="Live session",
+                ),
+                GoalStatusEvent(
+                    event_id="goal-active",
+                    seq=3,
+                    goal_id="goal-1",
+                    session_id="session-1",
+                    status="active",
+                    objective="ship active",
+                ),
+                GoalStatusEvent(
+                    event_id="goal-other",
+                    seq=4,
+                    goal_id="goal-1",
+                    session_id="session-2",
+                    status="active",
+                    objective="ship other",
+                ),
+            )
+        )
+        inactive_goal = next(row for row in base.goals if row.session_id == "session-2")
+        active_goal = next(row for row in base.goals if row.session_id == "session-1")
+
+        inactive_state = select_shell_object(base, inactive_goal.object_key)
+        active_state = select_shell_object(base, active_goal.object_key)
+
+        self.assertNotIn(
+            "action.goal.resume",
+            tuple(row.action_id for row in inactive_state.actions),
+        )
+        self.assertIn(
+            "action.goal.resume",
+            tuple(row.action_id for row in active_state.actions),
+        )
+
     def test_selected_task_exposes_disabled_action_affordance(self) -> None:
         state = select_shell_object(
             build_shell_state(
@@ -845,6 +893,67 @@ class ProductShellTests(unittest.TestCase):
         self.assertTrue(deny.enabled)
         self.assertEqual(deny.command, "/deny selected")
         self.assertIn("permission:write-1", allow.detail)
+
+    def test_selected_permission_actions_require_active_live_session(self) -> None:
+        base = build_shell_state(
+            (
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    capabilities=("prompt.submit", "permission.decide"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
+                PermissionRequestEvent(
+                    event_id="permission-active",
+                    seq=3,
+                    request_id="permission:write-1",
+                    tool_name="Write",
+                    reason="active edit",
+                    session_id="sdk-live",
+                ),
+                PermissionRequestEvent(
+                    event_id="permission-other",
+                    seq=4,
+                    request_id="permission:write-1",
+                    tool_name="Write",
+                    reason="other edit",
+                    session_id="other-live",
+                ),
+            )
+        )
+        inactive_permission = next(
+            detail
+            for detail in base.object_details
+            if detail.kind == "permission" and detail.session_id == "other-live"
+        )
+        active_permission = next(
+            detail
+            for detail in base.object_details
+            if detail.kind == "permission" and detail.session_id == "sdk-live"
+        )
+
+        inactive_state = select_shell_object(base, inactive_permission.object_key)
+        active_state = select_shell_object(base, active_permission.object_key)
+        inactive_allow = next(
+            action
+            for action in inactive_state.actions
+            if action.action_id == "action.permission.allow"
+        )
+        active_allow = next(
+            action
+            for action in active_state.actions
+            if action.action_id == "action.permission.allow"
+        )
+
+        self.assertFalse(inactive_allow.enabled)
+        self.assertTrue(active_allow.enabled)
+        self.assertIn("permission:write-1", active_allow.detail)
 
     def test_select_shell_object_shows_safe_artifact_details(self) -> None:
         state = select_shell_object(
@@ -1273,6 +1382,69 @@ class ProductShellTests(unittest.TestCase):
         self.assertNotIn("hidden-access-token", rendered)
         self.assertNotIn("raw output", rendered)
         self.assertNotIn("api_key", rendered)
+
+    def test_replay_export_artifact_id_resolves_artifact_kind(self) -> None:
+        app = RenewedProductApp(
+            events=(
+                UserMessageEvent(
+                    event_id="message-shared",
+                    seq=1,
+                    message_id="shared",
+                    text="message with shared id",
+                    session_id="session",
+                ),
+                ArtifactAvailableEvent(
+                    event_id="artifact-shared",
+                    seq=2,
+                    artifact_id="shared",
+                    kind="summary",
+                    session_id="session",
+                    summary="artifact with shared id",
+                ),
+            )
+        )
+
+        result = app.execute_replay_command("/export artifact shared")
+
+        self.assertEqual(result.status, "ok")
+        self.assertIsNotNone(result.export_payload)
+        rendered = json.dumps(result.export_payload, sort_keys=True)
+        self.assertIn("artifact with shared id", rendered)
+        self.assertNotIn("message with shared id", rendered)
+
+    def test_replay_export_artifact_id_reports_ambiguous_display_id(self) -> None:
+        app = RenewedProductApp(
+            events=(
+                ArtifactAvailableEvent(
+                    event_id="artifact-one",
+                    seq=1,
+                    artifact_id="shared",
+                    kind="summary",
+                    session_id="session-one",
+                    summary="first artifact",
+                ),
+                ArtifactAvailableEvent(
+                    event_id="artifact-two",
+                    seq=2,
+                    artifact_id="shared",
+                    kind="summary",
+                    session_id="session-two",
+                    summary="second artifact",
+                ),
+            )
+        )
+        second_key = app.base_state.artifacts[1].object_key
+
+        ambiguous = app.execute_replay_command("/export artifact shared")
+        self.assertTrue(app.select_object(second_key))
+        selected = app.execute_replay_command("/export selected")
+
+        self.assertEqual(ambiguous.status, "error")
+        self.assertIn("ambiguous artifact id", ambiguous.detail)
+        self.assertEqual(selected.status, "ok")
+        rendered = json.dumps(selected.export_payload, sort_keys=True)
+        self.assertIn("second artifact", rendered)
+        self.assertNotIn("first artifact", rendered)
 
     def test_renewed_app_rejects_state_and_events_together(self) -> None:
         state = build_shell_state(())
