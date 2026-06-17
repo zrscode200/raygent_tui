@@ -221,6 +221,58 @@ class ProductShellTests(unittest.TestCase):
         self.assertIn("tool: read_file", trail.summary)
         self.assertNotIn("artifact-2", tuple(item.object_id for item in trail.items))
 
+        detail = object_detail_for_id(state, trail.object_key)
+        self.assertIsNotNone(detail)
+        assert detail is not None
+        self.assertEqual(detail.kind, "turn")
+        self.assertEqual(detail.object_key, trail.object_key)
+        rendered_detail = "\n".join(detail.lines)
+        self.assertIn("session: session-1", rendered_detail)
+        self.assertIn("turn: turn-1", rendered_detail)
+        self.assertIn("items: 5", rendered_detail)
+        self.assertIn("messages: 2", rendered_detail)
+        self.assertIn("tool: tool: read_file | README.md", rendered_detail)
+        self.assertIn("permission: permission: write_file", rendered_detail)
+        self.assertNotIn("artifact-2", rendered_detail)
+
+    def test_select_shell_object_can_select_turn_trail_details(self) -> None:
+        state = build_shell_state(
+            (
+                UserMessageEvent(
+                    event_id="user",
+                    seq=1,
+                    message_id="user-message",
+                    text="ship the shell",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                ),
+                AssistantResultEvent(
+                    event_id="assistant",
+                    seq=2,
+                    message_id="assistant-message",
+                    text="done",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                ),
+                ToolStartedEvent(
+                    event_id="tool-start",
+                    seq=3,
+                    tool_call_id="tool-1",
+                    name="read_file",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                    input_summary="README.md",
+                ),
+            )
+        )
+        [trail] = state.turn_trails
+
+        selected = select_shell_object(state, trail.object_key)
+
+        self.assertEqual(selected.selected_object_id, trail.object_key)
+        self.assertEqual(selected.inspector_title, "Turn Trail: turn-1")
+        self.assertIn("tool: tool: read_file | README.md", selected.inspector_lines)
+
     def test_diagnostic_logs_do_not_enter_transcript(self) -> None:
         events = (
             UserMessageEvent(
@@ -3114,15 +3166,40 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-        async with app.run_test():
+        async with app.run_test() as pilot:
             trails = tuple(app.query(".turn-trail"))
+            selectable_trails = tuple(
+                row for row in app.query(SelectableRow) if row.has_class("turn-trail")
+            )
             rendered = "\n".join(str(row.render()) for row in trails)
 
             self.assertEqual(len(trails), 1)
+            self.assertEqual(len(selectable_trails), 1)
+            self.assertEqual(
+                selectable_trails[0].selection_object_id,
+                app.state.turn_trails[0].object_key,
+            )
             self.assertIn("2 steps", rendered)
             self.assertIn("tool: read_file", rendered)
             self.assertNotIn("unscoped artifact", rendered)
             self.assertEqual(tuple(app.query("#activity")), ())
+
+            selected = app.select_object(selectable_trails[0].selection_object_id)
+            await pilot.pause()
+
+            self.assertTrue(selected)
+            self.assertEqual(
+                app.state.selected_object_id,
+                app.state.turn_trails[0].object_key,
+            )
+            self.assertEqual(app.state.inspector_title, "Turn Trail: turn-1")
+            self.assertTrue(
+                next(
+                    row
+                    for row in app.query(SelectableRow)
+                    if row.has_class("turn-trail")
+                ).has_class("selected")
+            )
 
     async def test_empty_conversation_states_use_specific_copy_and_classes(self) -> None:
         app = RenewedProductApp(events=(), mode_label="empty")

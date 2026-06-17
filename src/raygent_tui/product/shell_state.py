@@ -1693,6 +1693,17 @@ def object_detail_for_id(
     )
     if len(matches) == 1:
         return matches[0]
+    trail = next(
+        (item for item in state.turn_trails if item.object_key == object_id),
+        None,
+    )
+    if trail is not None:
+        return _turn_trail_detail(trail)
+    trail_matches = tuple(
+        item for item in state.turn_trails if item.object_id == object_id
+    )
+    if len(trail_matches) == 1:
+        return _turn_trail_detail(trail_matches[0])
     return None
 
 
@@ -1774,6 +1785,40 @@ def turn_trail_rows(state: ProductShellState) -> tuple[TurnTrailRow, ...]:
         )
         for session_id, turn_id in trail_order
     )
+
+
+def _turn_trail_detail(trail: TurnTrailRow) -> ObjectDetail:
+    item_lines = tuple(_turn_trail_item_line(item) for item in trail.items[:8])
+    omitted = trail.item_count - len(item_lines)
+    return ObjectDetail(
+        object_id=trail.object_id,
+        kind="turn",
+        title=f"Turn Trail: {trail.turn_id}",
+        lines=_clean_lines(
+            f"session: {trail.session_id or 'not provided'}",
+            f"turn: {trail.turn_id}",
+            f"items: {trail.item_count}",
+            f"messages: {len(trail.message_object_keys)}",
+            *item_lines,
+            (
+                f"more: {omitted} item(s) omitted"
+                if omitted > 0
+                else None
+            ),
+        ),
+        event_id=trail.event_id,
+        session_id=trail.session_id,
+        object_key=trail.object_key,
+    )
+
+
+def _turn_trail_item_line(item: TurnTrailItem) -> str:
+    source = item.source or "activity"
+    label = item.label or item.object_id or "activity"
+    detail = item.detail.strip()
+    if detail:
+        return f"{source}: {label} | {detail}"
+    return f"{source}: {label}"
 
 
 def catalog_group_rows(state: ProductShellState) -> tuple[CatalogGroupRow, ...]:

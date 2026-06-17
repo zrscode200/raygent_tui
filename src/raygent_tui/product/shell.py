@@ -428,10 +428,13 @@ class RenewedProductApp(App[None]):
                         )
                         trail = trails_by_message.get(row.object_key)
                         if trail is not None:
-                            yield Static(
+                            yield SelectableRow(
                                 self._turn_trail_text(trail),
-                                classes="turn-trail",
-                                markup=False,
+                                object_id=trail.object_key,
+                                classes=(
+                                    "turn-trail "
+                                    f"{self._selection_class(trail.object_key)}"
+                                ),
                             )
                 else:
                     yield Static(
