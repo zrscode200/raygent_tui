@@ -324,6 +324,28 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         overflow-y: hidden;
     }}
 
+    .conversation-surface {{
+        scrollbar-gutter: stable;
+    }}
+
+    .conversation-paused {{
+        border-top: solid {c.composer_permission};
+    }}
+
+    .conversation-jump-live {{
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        margin: 0 0 1 0;
+        padding: 0 1;
+        background: {c.surface_detail};
+        color: {c.composer_permission};
+        border-left: solid {c.composer_permission};
+        text-style: bold;
+        text-wrap: nowrap;
+        text-overflow: ellipsis;
+    }}
+
     .message-row {{
         padding: 0 1 1 1;
         border-left: solid {c.border_subtle};

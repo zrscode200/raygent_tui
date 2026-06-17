@@ -8,6 +8,7 @@ from typing import Literal
 from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.widgets import Footer, Header, Input, Static
 
 from raygent_tui.product.commands import (
@@ -222,6 +223,15 @@ class SelectableRow(Static):
         self.overlay_group = overlay_group
 
 
+class ConversationScroll(VerticalScroll):
+    """Conversation scroller that reports operator scroll-away intent."""
+
+    def on_mouse_scroll_up(self, event: events.MouseScrollUp) -> None:
+        pause_live_follow = getattr(self.app, "pause_live_follow", None)
+        if callable(pause_live_follow):
+            pause_live_follow()
+
+
 class RenewedProductApp(App[None]):
     CSS = raygent_product_css()
     FALLBACKS = RAYGENT_DARK_THEME.fallbacks
@@ -263,12 +273,16 @@ class RenewedProductApp(App[None]):
         self.mode_label = mode_label
         self.active_overlay_group: str | None = None
         self.preferred_provider_profile = preferred_provider_profile
+        self.follow_live = True
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
         with Container(id="workspace", classes=self._workspace_classes()):
             yield Static(self._status_text(), id="status-rule", markup=False)
-            with VerticalScroll(id="conversation"):
+            with ConversationScroll(
+                id="conversation",
+                classes=self._conversation_class(),
+            ):
                 if self.state.transcript:
                     trails_by_message = self._conversation_trails_by_message()
                     for row in self.state.transcript:
@@ -400,6 +414,13 @@ class RenewedProductApp(App[None]):
                     else:
                         yield Static("No safe matches.", classes="muted")
             with Vertical(id="composer-dock"):
+                if not self.follow_live:
+                    yield SelectableRow(
+                        "Jump to live | resume latest conversation",
+                        object_id="",
+                        action_command="/jump-live",
+                        classes="conversation-jump-live",
+                    )
                 yield Static(
                     self._composer_context_text(),
                     id="composer-context",
@@ -420,13 +441,15 @@ class RenewedProductApp(App[None]):
                 )
         yield Footer()
 
+    def on_mount(self) -> None:
+        self._schedule_scroll_to_live(force=False)
+
     def select_object(self, object_id: str | None) -> bool:
         self.base_state = select_shell_object(self.base_state, object_id)
         if object_id is not None:
             self.active_overlay_group = None
         self._apply_search()
-        if self.is_mounted:
-            self.refresh(recompose=True)
+        self._refresh_shell(scroll_to_live=False)
         if object_id is None:
             return self.state.selected_object_id is None
         detail = object_detail_for_id(self.base_state, object_id)
@@ -438,8 +461,7 @@ class RenewedProductApp(App[None]):
     def set_search_query(self, query: str | None) -> ShellSearchResult:
         self.search_query = query or ""
         self._apply_search()
-        if self.is_mounted:
-            self.refresh(recompose=True)
+        self._refresh_shell(scroll_to_live=False)
         return self.search_result
 
     def select_overlay_group(self, group_id: str | None) -> bool:
@@ -454,12 +476,27 @@ class RenewedProductApp(App[None]):
         else:
             self.active_overlay_group = group_id
             changed = True
-        if changed and self.is_mounted:
-            self.refresh(recompose=True)
+        if changed:
+            self._refresh_shell(scroll_to_live=False)
+        return changed
+
+    def pause_live_follow(self) -> bool:
+        if not self.follow_live:
+            return False
+        self.follow_live = False
+        self._refresh_shell(scroll_to_live=False)
+        return True
+
+    def resume_live_follow(self) -> bool:
+        changed = not self.follow_live
+        self.follow_live = True
+        self._refresh_shell(scroll_to_live=True)
         return changed
 
     def execute_replay_command(self, text: str) -> ReplayShellCommandResult:
         raw = text.strip()
+        if raw in {"/jump-live", "jump-live", "jump live"}:
+            return self._jump_to_live_command_result()
         if raw in {"/sessions", "sessions"}:
             return ReplayShellCommandResult(
                 command="sessions",
@@ -525,8 +562,7 @@ class RenewedProductApp(App[None]):
             self.base_state = select_shell_object(self.base_state, None)
             self.search_query = ""
             self._apply_search()
-            if self.is_mounted:
-                self.refresh(recompose=True)
+            self._refresh_shell(scroll_to_live=True)
             return ReplayShellCommandResult(
                 command="reset",
                 status="ok",
@@ -585,8 +621,8 @@ class RenewedProductApp(App[None]):
             status="error",
             detail=(
                 "replay commands: /sessions, /objects, /matches, /select, "
-                "/artifacts, /search <query>, /export, /open, /resume, /reset; "
-                "live prompt submit remains staged"
+                "/artifacts, /search <query>, /export, /open, /resume, "
+                "/jump-live, /reset; live prompt submit remains staged"
             ),
             state=self.state,
         )
@@ -679,8 +715,7 @@ class RenewedProductApp(App[None]):
             self.base_state = select_shell_object(self.base_state, None)
             self.search_query = ""
             self._apply_search()
-            if self.is_mounted:
-                self.refresh(recompose=True)
+            self._refresh_shell(scroll_to_live=True)
             return ReplayShellCommandResult(
                 command="reset",
                 status="ok",
@@ -754,8 +789,7 @@ class RenewedProductApp(App[None]):
             command = "prompt"
         self.base_state = self.command_runner.state
         self._apply_search()
-        if self.is_mounted:
-            self.refresh(recompose=True)
+        self._refresh_shell(scroll_to_live=True)
         return ReplayShellCommandResult(
             command=command,
             status="ok",
@@ -836,6 +870,39 @@ class RenewedProductApp(App[None]):
 
     def _workspace_classes(self) -> str:
         return "terminal-shell terminal-roomy"
+
+    def _conversation_class(self) -> str:
+        follow_class = (
+            "conversation-following" if self.follow_live else "conversation-paused"
+        )
+        return f"conversation-surface {follow_class}"
+
+    def _refresh_shell(self, *, scroll_to_live: bool) -> None:
+        if not self.is_mounted:
+            return
+        self.refresh(recompose=True)
+        if scroll_to_live:
+            self._schedule_scroll_to_live(force=True)
+
+    def _schedule_scroll_to_live(self, *, force: bool) -> None:
+        if (
+            self.follow_live
+            and self.is_mounted
+            and (force or self._auto_follow_live_on_mount())
+        ):
+            self.call_after_refresh(self._scroll_conversation_to_live)
+
+    def _auto_follow_live_on_mount(self) -> bool:
+        return self.command_runner is not None or "live" in self.mode_label.casefold()
+
+    def _scroll_conversation_to_live(self) -> None:
+        if not self.is_mounted or not self.follow_live:
+            return
+        try:
+            conversation = self.query_one("#conversation", VerticalScroll)
+        except NoMatches:
+            return
+        conversation.scroll_end(animate=False, immediate=True)
 
     def _command_palette_rows(self) -> tuple[CommandPaletteRow, ...]:
         return command_palette_rows(
@@ -1113,6 +1180,8 @@ class RenewedProductApp(App[None]):
         if raw.startswith("/model ") or raw.startswith("model "):
             target = raw.removeprefix("/model").removeprefix("model").strip()
             return self._model_command_result(target)
+        if raw in {"/jump-live", "jump-live", "jump live"}:
+            return self._jump_to_live_command_result()
         if raw in {"/sessions", "sessions", "/artifacts", "artifacts"}:
             return self.execute_replay_command(raw)
         if raw in {"/objects", "objects"}:
@@ -1177,8 +1246,7 @@ class RenewedProductApp(App[None]):
                 state=self.state,
             )
         self.preferred_provider_profile = resolved.profile_id
-        if self.is_mounted:
-            self.refresh(recompose=True)
+        self._refresh_shell(scroll_to_live=False)
         return ReplayShellCommandResult(
             command="model",
             status="ok",
@@ -1233,6 +1301,15 @@ class RenewedProductApp(App[None]):
             command="select",
             status=status,
             detail=f"{detail_prefix} selected {detail.kind}: {detail.object_id}",
+            state=self.state,
+        )
+
+    def _jump_to_live_command_result(self) -> ReplayShellCommandResult:
+        self.resume_live_follow()
+        return ReplayShellCommandResult(
+            command="jump-live",
+            status="ok",
+            detail="conversation follow-live resumed",
             state=self.state,
         )
 

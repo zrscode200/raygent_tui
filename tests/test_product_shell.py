@@ -3222,6 +3222,82 @@ def _live_visual_events() -> tuple[object, ...]:
     )
 
 
+def _long_streaming_visual_events() -> tuple[object, ...]:
+    events: list[object] = [
+        GatewayReadyEvent(
+            event_id="long-gateway",
+            seq=1,
+            session_id="long-live",
+            repo="/workspace/long-raygent",
+            provider_profile="deepseek",
+            model="deepseek-v4-flash",
+        ),
+        SessionInfoEvent(
+            event_id="long-session",
+            seq=2,
+            session_id="long-live",
+            title="Long streaming Raygent session",
+            repo="/workspace/long-raygent",
+        ),
+    ]
+    seq = 3
+    for index in range(18):
+        turn_id = f"turn-long-{index:02d}"
+        events.append(
+            UserMessageEvent(
+                event_id=f"long-user-{index:02d}",
+                seq=seq,
+                message_id=f"long-user-{index:02d}",
+                text=(
+                    f"Long user request {index:02d}: "
+                    + ("safe visible question content " * 4)
+                ),
+                session_id="long-live",
+                turn_id=turn_id,
+            )
+        )
+        seq += 1
+        assistant_event = (
+            AssistantDeltaEvent(
+                event_id=f"long-assistant-stream-{index:02d}",
+                seq=seq,
+                message_id=f"long-assistant-stream-{index:02d}",
+                text=(
+                    f"Streaming answer {index:02d}: "
+                    + ("safe streamed reasoning summary " * 4)
+                ),
+                session_id="long-live",
+                turn_id=turn_id,
+            )
+            if index == 17
+            else AssistantResultEvent(
+                event_id=f"long-assistant-{index:02d}",
+                seq=seq,
+                message_id=f"long-assistant-{index:02d}",
+                text=(
+                    f"Completed answer {index:02d}: "
+                    + ("safe visible answer content " * 4)
+                ),
+                session_id="long-live",
+                turn_id=turn_id,
+            )
+        )
+        events.append(assistant_event)
+        seq += 1
+    events.append(
+        ToolStartedEvent(
+            event_id="long-tool-streaming",
+            seq=seq,
+            tool_call_id="long-tool-streaming",
+            name="inspect_context",
+            input_summary="bounded long transcript context",
+            session_id="long-live",
+            turn_id="turn-long-17",
+        )
+    )
+    return tuple(events)
+
+
 def _replay_search_visual_app() -> RenewedProductApp:
     return RenewedProductApp(
         events=_replay_visual_events(),
@@ -3308,6 +3384,91 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
                             self.assertNotIn(forbidden, rendered)
                         for text in expected_text:
                             self.assertIn(text, rendered)
+
+    async def test_long_streaming_conversation_follows_latest_across_viewports(self) -> None:
+        for size in ((120, 36), (64, 18)):
+            with self.subTest(size=size):
+                app = RenewedProductApp(
+                    events=_long_streaming_visual_events(),
+                    mode_label="live",
+                )
+
+                async with app.run_test(size=size) as pilot:
+                    await pilot.pause()
+                    conversation = app.query_one("#conversation")
+                    rows = tuple(
+                        row
+                        for row in app.query(SelectableRow)
+                        if row.has_class("conversation-message")
+                    )
+                    streaming_rows = tuple(
+                        row for row in rows if row.has_class("message-streaming")
+                    )
+                    rendered = _rendered_static_text(app)
+
+                    self.assertTrue(app.follow_live)
+                    self.assertTrue(conversation.has_class("conversation-following"))
+                    self.assertFalse(conversation.has_class("conversation-paused"))
+                    self.assertEqual(tuple(app.query(".conversation-jump-live")), ())
+                    self.assertGreaterEqual(len(rows), 36)
+                    self.assertEqual(len(streaming_rows), 1)
+                    self.assertIn("Streaming answer 17", str(streaming_rows[0].render()))
+                    self.assertIn("Completed answer 00", str(rows[1].render()))
+                    self.assertIn("Streaming answer 17", rendered)
+                    self.assertIn("1 step: tool: inspect_context", rendered)
+                    self.assertEqual(tuple(app.query("#activity")), ())
+                    self.assertEqual(tuple(app.query("#sessions")), ())
+                    self.assertEqual(tuple(app.query("#inspector")), ())
+                    max_scroll_y = getattr(conversation, "max_scroll_y", 0)
+                    if max_scroll_y:
+                        self.assertEqual(conversation.scroll_y, max_scroll_y)
+
+    async def test_paused_follow_live_shows_jump_affordance_and_resumes(self) -> None:
+        app = RenewedProductApp(
+            events=_long_streaming_visual_events(),
+            mode_label="live",
+        )
+
+        async with app.run_test(size=(64, 18)) as pilot:
+            self.assertTrue(app.pause_live_follow())
+            await pilot.pause()
+
+            conversation = app.query_one("#conversation")
+            jump = app.query_one(".conversation-jump-live", SelectableRow)
+
+            self.assertFalse(app.follow_live)
+            self.assertTrue(conversation.has_class("conversation-paused"))
+            self.assertFalse(conversation.has_class("conversation-following"))
+            self.assertEqual(jump.action_command, "/jump-live")
+            self.assertIn("Jump to live", str(jump.render()))
+
+            clicked = await pilot.click(jump)
+            await pilot.pause()
+
+            self.assertTrue(clicked)
+            self.assertTrue(app.follow_live)
+            self.assertEqual(tuple(app.query(".conversation-jump-live")), ())
+            self.assertTrue(
+                app.query_one("#conversation").has_class("conversation-following")
+            )
+
+    async def test_live_jump_to_live_command_is_local_ui_state(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=_long_streaming_visual_events(),
+            gateway=gateway,
+            mode_label="live",
+            search_query="Streaming",
+        )
+        app.pause_live_follow()
+
+        result = await app.execute_composer_command("/jump-live")
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.command, "jump-live")
+        self.assertTrue(app.follow_live)
+        self.assertEqual(app.search_query, "Streaming")
+        self.assertEqual(gateway.commands, [])
 
     async def test_renewed_product_app_mounts_headlessly(self) -> None:
         app = RenewedProductApp()
