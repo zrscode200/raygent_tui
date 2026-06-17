@@ -146,8 +146,8 @@ workspace. The shell can render:
 - a composer dock around the existing `#composer` input with short live/replay
   placeholders and context for live mode, replay mode, active search, selected
   objects, and pending permissions;
-- inert overlay hook chips for later model, session, search, artifact,
-  permission, and selected-object overlays;
+- selectable overlay hook chips for model, session, search, artifact,
+  permission, and selected-object command-palette groups;
 - product-owned rendered-state search and selection over safe rows.
 
 This shell can be constructed from explicit product events or a prebuilt shell
@@ -172,8 +172,8 @@ RTUIR-016 removes the old peer-dashboard silhouette from the renewed Textual
 default view. It does not add provider clients, credential reads, network
 calls, runtime lifecycle ownership, raw transcript/artifact/task-output/tool
 body rendering, modal overlay behavior, daemon transport, Raygent source edits,
-or a stack change. Overlay hook chips are stable presentation affordances only;
-future overlay groups must still add behavior explicitly.
+or a stack change. RTUIR-016 introduced the overlay hook positions as stable
+presentation affordances; RTUIR-018 turns them into local shell behavior.
 
 RTUIR-017 adds progressive turn trails to that conversation-first shell.
 `TranscriptRow` and `ActivityRow` preserve supplied session/turn attachment
@@ -186,6 +186,33 @@ source/label/detail lines. Trails group only by supplied session id and turn id;
 unscoped activity remains ordinary activity and is not guessed into assistant
 lineage. Turn trails do not expose hidden reasoning, raw tool payloads, raw
 artifact/task-output bodies, new Raygent store reads, or runtime authority.
+
+RTUIR-018 makes the composer overlay hooks operational without turning them
+into a second runtime controller. `CommandPaletteRow` and
+`command_palette_rows(...)` expose grouped rows for model, session, search,
+artifact, permission, and selected-object overlays. Rows carry safe labels,
+detail text, command text when available, enabled/disabled state, and
+selected/current markers. Enabled rows execute only through existing local
+composer commands or selected-object `ActionRow` command strings; disabled or
+commandless rows are explanatory and inert. `ModelProviderProfileRow` and
+`model_provider_profile_rows(...)` expose metadata-only provider profile rows
+for custom, DeepSeek, OpenAI, and Anthropic. Local `/model` and
+`/model <profile>` update TUI preference state only; they do not read
+credentials, instantiate provider SDK clients, mutate the attached Raygent
+session, or send prompts to Raygent.
+
+Session, search, artifact, permission, and selected-object overlays add bounded
+direct rows over existing command paths. Session rows select current sessions
+through `/select <product-object-key>`. Search rows select current safe matches
+from the rendered-state search result. Artifact rows select safe artifact rows
+and keep list/export affordances on `/artifacts` and `/export`. Permission rows
+select pending permission details, and direct live `/allow <request-id>` /
+`/deny <request-id>` rows are emitted only when the mounted shell has both an
+attached live command runner and permission-decision capability. Selected
+object rows reuse the selected `ActionRow` commands. The overlay surface does
+not add new gateway commands, provider/client construction, credential reads,
+network/model calls, runtime lifecycle ownership, daemon/socket transport, raw
+body rendering, or Raygent source behavior.
 
 Session handoff controls are also product-shell affordances. `Open Replay`
 calls `/open selected`, which returns a copyable replay command only when the
@@ -272,16 +299,18 @@ tokens, or provider state.
 
 RTUIR-003D adds replay-only shell command actions for `/sessions`,
 `/search <query>`, `/export`, and `/reset`; RTUIR-010 extends that local
-surface with `/objects`, `/matches`, and `/select`. These actions list current
-replay sessions, summarize safe object/search rows, apply the safe search
-transform, export the selected object as a safe detail payload, or clear replay
+surface with `/objects`, `/matches`, and `/select`; RTUIR-018 adds local
+`/model` preference commands plus overlay rows over the same local command
+paths. These actions list current replay sessions, summarize safe object/search
+rows, apply the safe search transform, export the selected object as a safe
+detail payload, update local provider-profile preference state, or clear replay
 selection/search state. In replay mode, unknown text still returns a
 replay-command error. In live-sdk mode, non-command composer text submits a
 prompt through `ProductLiveGateway`, `/refresh` polls live state, `/abort`
 delegates to the attached SDK session abort seam, `/allow` and `/deny` answer
-pending permission asks, local object/search commands stay inside the shell,
-and `/goal ...` emits product goal commands over the attached Raygent
-`GoalRuntime` handle when enabled. RTUIR-012 adds
+pending permission asks, `/model`, local object/search/select commands, and
+overlay rows stay inside the shell, and `/goal ...` emits product goal commands
+over the attached Raygent `GoalRuntime` handle when enabled. RTUIR-012 adds
 `/transcript search <query>` as an attached Raygent transcript-service search
 and `/task-output inspect <task-id|selected>` as a capped task-output tail
 inspection workflow. RTUIR-015 adds `/resume <session-id|selected>` as a local
@@ -874,6 +903,11 @@ inert overlay hook chips.
 RTUIR-017 adds turn trails under assistant messages, using supplied session/turn
 ids to attach safe tool, permission, artifact, kernel-event, and task-output
 summaries to the current answer without reviving a peer dashboard panel.
+RTUIR-018 makes composer overlays operational: selectable overlay chips open
+grouped command-palette rows for model, session, search, artifact, permission,
+and selected-object operations; model/provider choices remain metadata-only
+local preferences; and direct session/search/artifact/permission rows stay
+bounded and routed through existing local command/action paths.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:

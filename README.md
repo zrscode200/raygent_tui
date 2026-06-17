@@ -61,6 +61,9 @@ The repo keeps the useful Raygent-facing foundation:
 - turn-trail rows that attach supplied per-turn tool, permission, artifact,
   kernel-event, and task-output summaries to assistant progress as selectable
   collapsed details without guessing lineage or rendering raw payload bodies;
+- composer overlay command-palette rows for model, session, search, artifact,
+  permission, and selected-object operations, routed through existing local
+  command/action paths;
 - productized live workspace rows, visible live controls, clearer
   permission-decision details, and live/replay/demo workspace framing in the
   renewed shell;
@@ -96,8 +99,8 @@ is a compact status rule, dominant selectable conversation, quiet secondary
 shelf for selected details/search/actions, and a composer dock around the
 existing `#composer` input. Message rows carry visible user/Raygent streaming,
 complete, failed, and cancelled rhythm. The composer dock adds short live/replay
-placeholders, context-aware status, and inert hook chips for later model,
-session, search, artifact, permission, and selected-object overlays.
+placeholders, context-aware status, and overlay hook chips for model, session,
+search, artifact, permission, and selected-object groups.
 RTUIR-002A made the app frame reusable with explicit product events or prebuilt
 shell state; RTUIR-002B feeds safe replay-discovery events into that frame.
 RTUIR-002C adds an internal command-runner seam for fake-gateway prompt submit
@@ -224,6 +227,18 @@ source/label/detail lines. Unscoped activity remains ordinary activity rather
 than guessed assistant lineage. Trail details are product summaries only; they
 do not expose hidden reasoning, raw tool payloads, raw artifact/task-output
 bodies, Raygent store reads, or runtime authority.
+RTUIR-018 turns the composer overlay chips into selectable command-palette
+groups. Palette rows expose safe labels, descriptions, command text,
+enabled/disabled state, and selected/current markers. Enabled rows route
+through existing local composer commands or selected-object action commands;
+disabled or commandless rows are explanatory and inert. The model overlay lists
+metadata-only provider profiles and uses local `/model` / `/model <profile>`
+preferences without reading credentials, creating provider clients, or changing
+an already attached Raygent session. Session, search, artifact, permission, and
+selected-object overlays expose bounded direct rows over `/select`, `/matches`,
+`/artifacts`, `/export`, `/allow`, `/deny`, and selected action paths. Direct
+live permission allow/deny rows appear only when the shell has an attached live
+command runner plus permission-decision capability.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -231,7 +246,7 @@ ignored by the fake-gateway shell.
 session. It constructs `LiveSDKLaunchConfig`, creates the session through the
 existing SDK attach helper, feeds an initial `ProductLiveGateway` snapshot into
 the shell, and routes composer prompts plus `/refresh`, `/abort`, `/allow`,
-`/deny`, `/objects`, `/matches`, `/select`, `/search`,
+`/deny`, `/model`, `/objects`, `/matches`, `/select`, `/search`,
 `/transcript search <query>`, `/task-output inspect <task-id|selected>`,
 `/resume`, `/reset`, and `/goal` through the live product layer. `/resume`
 remains a local non-executing handoff command and is not forwarded to Raygent:
@@ -492,3 +507,11 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     bodies, unscoped activity lineage guesses, Raygent store reads, runtime
     lifecycle authority, provider/network calls, daemon transport, or a stack
     change.
+18. Make composer overlays operational. Done for RTUIR-018: overlay chips open
+    grouped command-palette rows for model/session/search/artifact/permission/
+    selected operations, provider profile choices are metadata-only local
+    `/model` preferences, and direct operation rows stay bounded and routed
+    through existing local command/action paths. This does not add provider
+    clients, credential reads, network calls, new gateway commands, runtime
+    lifecycle ownership, raw body rendering, hidden reasoning exposure, daemon
+    transport, Raygent source edits, or a stack change.
