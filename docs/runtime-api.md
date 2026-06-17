@@ -136,21 +136,19 @@ and feeds read-only replay-discovery product events from `--base-dir`; with
 `--session-id`, it also opens the selected replay transcript in the same
 workspace. The shell can render:
 
-- a session/workspace rail for discovered replay sessions;
-- visible workspace rows that distinguish live SDK, replay discovery, and
-  opened replay sessions;
-- a chat-forward transcript center for user and assistant rows;
-- a visible controls lane for existing safe live commands such as refresh,
-  reset, abort, selected allow/deny, and goal status when available;
-- a compact live activity lane for status, tools, permission results, and
-  artifacts and goal status/events;
-- a status rule with session, repo, provider/model, status, and diagnostic
-  count;
-- a diagnostics inspector that keeps gateway logs out of the transcript;
-- a bottom composer that routes replay commands in replay mode and routes live
-  prompts plus `/refresh`, `/abort`, `/allow`, `/deny`, `/objects`,
-  `/matches`, `/select`, `/search`, `/resume`, `/reset`, and `/goal` through
-  the live product layer in `live-sdk` mode.
+- a compact status rule with session, repo, provider/model, status, and safe
+  counts;
+- a dominant selectable conversation surface for user and Raygent messages,
+  including visible streaming, complete, failed, and cancelled assistant
+  treatment;
+- a hidden/quiet secondary shelf for selected-object details, selected-context
+  actions, and safe search matches;
+- a composer dock around the existing `#composer` input with short live/replay
+  placeholders and context for live mode, replay mode, active search, selected
+  objects, and pending permissions;
+- inert overlay hook chips for later model, session, search, artifact,
+  permission, and selected-object overlays;
+- product-owned rendered-state search and selection over safe rows.
 
 This shell can be constructed from explicit product events or a prebuilt shell
 state. The `control` path uses `replay_workspace_to_events(...)` over
@@ -169,6 +167,13 @@ commands. Disabled controls explain missing context, such as no selected
 pending permission request. Search remains a rendered-state filter, and reset
 clears selection/search while preserving the active live or replay workspace
 identity.
+
+RTUIR-016 removes the old peer-dashboard silhouette from the renewed Textual
+default view. It does not add provider clients, credential reads, network
+calls, runtime lifecycle ownership, raw transcript/artifact/task-output/tool
+body rendering, modal overlay behavior, daemon transport, Raygent source edits,
+or a stack change. Overlay hook chips are stable presentation affordances only;
+future overlay groups must still add behavior explicitly.
 
 Session handoff controls are also product-shell affordances. `Open Replay`
 calls `/open selected`, which returns a copyable replay command only when the
@@ -840,13 +845,20 @@ provenance facts without changing product row identity or runtime authority.
 RTUIR-014 adds safe artifact catalog rows, fallback-source labeling,
 catalog-aware search/navigation excerpts, and current-state catalog group
 summaries for sessions, tasks, and artifacts.
+RTUIR-015 adds session continuity and recovery handoff rows over descriptor and
+recovery facts.
+RTUIR-016 removes the old control-plane silhouette from the default Textual
+surface: compact status, dominant selectable conversation, quiet secondary
+shelf, composer dock, short placeholders, visible message status rhythm, and
+inert overlay hook chips.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
 
-- chat-first transcript center;
-- live activity lane for tools, permissions, runtime status, artifacts, and
-  visible reasoning summaries;
+- conversation-first transcript center;
+- activity, tools, permissions, runtime status, artifacts, and visible
+  reasoning summaries should attach as progressive secondary or turn-trail
+  details instead of peer dashboard panels;
 - structured approval/permission prompts outside the assistant text;
 - gateway log/protocol-noise isolation;
 - session picker/search/resume as product workflows;

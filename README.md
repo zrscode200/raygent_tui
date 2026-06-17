@@ -87,27 +87,31 @@ selected replay session by id:
 .venv/bin/python -m raygent_tui control --base-dir path/to/.raygent/transcripts --session-id session-123
 ```
 
-This shell renders the RTUIR-001B product contract as a session/workspace rail,
-chat-forward transcript, live activity lane, status rule, diagnostics
-inspector, and bottom composer placeholder. RTUIR-002A made this a reusable app
-frame that can accept explicit product events or prebuilt shell state; RTUIR-002B
-feeds safe replay-discovery events into that frame. RTUIR-002C adds an internal
-command-runner seam for fake-gateway prompt submit and abort event flow. It
-does not attach to Raygent or create provider/session clients yet. RTUIR-002D
-adds safe selected-object details for sessions, messages, tools, permissions,
-artifacts, status notices, errors, and diagnostics in the inspector. These
-details use product summaries only; they do not read raw artifact bodies or
-show hidden model reasoning. RTUIR-003A opens selected replay sessions through
-the replay adapter and product mapper while keeping missing or unreadable
-sessions as safe status/diagnostic events. RTUIR-003B makes rendered session,
-transcript, and activity rows selectable in the renewed Textual app, with
-clicks updating the inspector through stable product object ids. RTUIR-003C
-adds safe search/filter read models over the already-rendered shell state:
-sessions, transcript rows, activity rows, diagnostics, and inspector detail
-lines. Search does not inspect raw payloads, raw artifact bodies, unsafe
+This shell renders the RTUIR-001B product contract through the renewed
+conversation-first Textual surface. As of RTUIR-016, the default mounted shape
+is a compact status rule, dominant selectable conversation, quiet secondary
+shelf for selected details/search/actions, and a composer dock around the
+existing `#composer` input. Message rows carry visible user/Raygent streaming,
+complete, failed, and cancelled rhythm. The composer dock adds short live/replay
+placeholders, context-aware status, and inert hook chips for later model,
+session, search, artifact, permission, and selected-object overlays.
+RTUIR-002A made the app frame reusable with explicit product events or prebuilt
+shell state; RTUIR-002B feeds safe replay-discovery events into that frame.
+RTUIR-002C adds an internal command-runner seam for fake-gateway prompt submit
+and abort event flow. It does not attach to Raygent or create provider/session
+clients yet. RTUIR-002D adds safe selected-object details for sessions,
+messages, tools, permissions, artifacts, status notices, errors, and
+diagnostics. These details use product summaries only; they do not read raw
+artifact bodies or show hidden model reasoning. RTUIR-003A opens selected
+replay sessions through the replay adapter and product mapper while keeping
+missing or unreadable sessions as safe status/diagnostic events. RTUIR-003B
+makes rendered session, transcript, and activity rows selectable in the renewed
+Textual app, with clicks updating details through stable product object ids.
+RTUIR-003C adds safe search/filter read models over already-rendered shell
+state. Search does not inspect raw payloads, raw artifact bodies, unsafe
 metadata, hidden reasoning, or credential-like values. RTUIR-003D adds
-replay-only shell command actions for `/sessions`, `/search <query>`,
-`/export`, and `/reset`; selected-object export emits safe detail payloads.
+replay-only shell command actions for `/sessions`, `/search <query>`, `/export`,
+and `/reset`; selected-object export emits safe detail payloads.
 RTUIR-004 reconnects live prompt submit and abort through `live-sdk`.
 RTUIR-005 hardens that live loop with nonblocking prompt submit, `/refresh`,
 live `/search` and `/reset`, selectable permission details, `/allow` and
@@ -460,3 +464,10 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     catalog-aware search/navigation summaries; `CatalogGroupRow` summarizes
     current sessions, tasks, and artifacts from in-memory product state without
     adding a TUI-owned store, raw search engine, or Raygent lifecycle authority.
+16. Remove the v1/control-plane silhouette and establish the conversation shell.
+    Done for RTUIR-016: the default shell uses a compact status rule, dominant
+    selectable conversation rows, quiet secondary shelf, and composer dock with
+    inert overlay hooks. This did not add Raygent source edits, provider/client
+    construction, credential reads, network calls, runtime lifecycle ownership,
+    raw body rendering, modal overlay behavior, daemon transport, or a stack
+    change.
