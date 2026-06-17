@@ -185,6 +185,20 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         margin: 0;
     }}
 
+    .terminal-compact #overlay-hooks {{
+        height: 1;
+    }}
+
+    .terminal-compact .overlay-hook {{
+        max-width: 10;
+        padding: 0;
+    }}
+
+    .terminal-compact .palette-command,
+    .terminal-compact .context-action {{
+        padding: 0 1;
+    }}
+
     .terminal-roomy #conversation {{
         padding: 1 2;
     }}

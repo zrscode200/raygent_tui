@@ -235,6 +235,7 @@ class ConversationScroll(VerticalScroll):
 class RenewedProductApp(App[None]):
     CSS = raygent_product_css()
     FALLBACKS = RAYGENT_DARK_THEME.fallbacks
+    COMPACT_WIDTH = 80
 
     BINDINGS = [("q", "quit", "Quit")]
 
@@ -443,6 +444,10 @@ class RenewedProductApp(App[None]):
 
     def on_mount(self) -> None:
         self._schedule_scroll_to_live(force=False)
+
+    def on_resize(self, event: events.Resize) -> None:
+        if self.is_mounted:
+            self._sync_workspace_classes(width=event.size.width)
 
     def select_object(self, object_id: str | None) -> bool:
         self.base_state = select_shell_object(self.base_state, object_id)
@@ -868,8 +873,21 @@ class RenewedProductApp(App[None]):
             return "secondary-surface"
         return "secondary-surface hidden-secondary"
 
-    def _workspace_classes(self) -> str:
-        return "terminal-shell terminal-roomy"
+    def _workspace_classes(self, *, width: int | None = None) -> str:
+        density = (
+            "terminal-compact"
+            if self._compact_terminal_active(width=width)
+            else "terminal-roomy"
+        )
+        return f"terminal-shell {density}"
+
+    def _sync_workspace_classes(self, *, width: int | None = None) -> None:
+        workspace = self.query_one("#workspace")
+        workspace.set_classes(self._workspace_classes(width=width))
+
+    def _compact_terminal_active(self, *, width: int | None = None) -> bool:
+        effective_width = self.size.width if width is None else width
+        return bool(effective_width and effective_width <= self.COMPACT_WIDTH)
 
     def _conversation_class(self) -> str:
         follow_class = (

@@ -3365,8 +3365,15 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(app.query_one("#overlay-hooks").id, "overlay-hooks")
                         self.assertEqual(app.query_one("#composer").id, "composer")
                         self.assertTrue(workspace.has_class("terminal-shell"))
-                        self.assertTrue(workspace.has_class("terminal-roomy"))
-                        self.assertFalse(workspace.has_class("terminal-compact"))
+                        compact_expected = size[0] <= app.COMPACT_WIDTH
+                        self.assertEqual(
+                            workspace.has_class("terminal-compact"),
+                            compact_expected,
+                        )
+                        self.assertEqual(
+                            workspace.has_class("terminal-roomy"),
+                            not compact_expected,
+                        )
                         self.assertEqual(len(hooks), 6)
                         self.assertTrue(all(str(hook.render()).isascii() for hook in hooks))
                         self.assertTrue(conversation_rows)
@@ -3491,7 +3498,7 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
     async def test_terminal_shell_uses_fallback_layout_classes(self) -> None:
         app = RenewedProductApp()
 
-        async with app.run_test():
+        async with app.run_test(size=(120, 36)):
             workspace = app.query_one("#workspace")
             hooks = tuple(app.query(".overlay-hook"))
             hook_text = tuple(str(hook.render()) for hook in hooks)
@@ -3506,6 +3513,81 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
                     for text in hook_text
                 )
             )
+
+    async def test_compact_terminal_keeps_overlay_rows_focusable_and_bounded(self) -> None:
+        app = RenewedProductApp()
+        self.assertTrue(app.select_overlay_group("model"))
+
+        async with app.run_test(size=(64, 18)) as pilot:
+            workspace = app.query_one("#workspace")
+            hooks = tuple(app.query(".overlay-hook"))
+            palette_rows = tuple(
+                row for row in app.query(SelectableRow)
+                if row.has_class("palette-command")
+            )
+            disabled = next(
+                row for row in palette_rows
+                if row.has_class("disabled")
+            )
+            rendered = _rendered_static_text(app)
+
+            self.assertTrue(workspace.has_class("terminal-compact"))
+            self.assertFalse(workspace.has_class("terminal-roomy"))
+            self.assertEqual(len(hooks), 6)
+            self.assertTrue(all(isinstance(hook, SelectableRow) for hook in hooks))
+            self.assertTrue(all(hook.can_focus for hook in hooks))
+            self.assertTrue(palette_rows)
+            self.assertTrue(all(row.can_focus for row in palette_rows))
+            self.assertIsNone(disabled.action_command)
+            self.assertEqual(disabled.selection_object_id, "")
+            self.assertIn(app.FALLBACKS.unavailable_label, str(disabled.render()))
+            self.assertEqual(tuple(app.query("#sessions")), ())
+            self.assertEqual(tuple(app.query("#activity")), ())
+            self.assertEqual(tuple(app.query("#inspector")), ())
+            for forbidden in (
+                "Controls",
+                "Runtime Objects",
+                "Live Activity",
+                "Objects",
+                "Inspector",
+            ):
+                self.assertNotIn(forbidden, rendered)
+
+            selected_before = app.state.selected_object_id
+
+            clicked = await pilot.click(disabled)
+            await pilot.pause()
+
+            self.assertTrue(clicked)
+            self.assertEqual(app.active_overlay_group, "model")
+            self.assertEqual(app.state.selected_object_id, selected_before)
+
+    async def test_resize_updates_terminal_density_without_recompose(self) -> None:
+        app = RenewedProductApp()
+
+        async with app.run_test(size=(120, 36)) as pilot:
+            workspace = app.query_one("#workspace")
+            composer = app.query_one("#composer", Input)
+            composer.value = "draft prompt"
+
+            self.assertTrue(workspace.has_class("terminal-roomy"))
+            self.assertFalse(workspace.has_class("terminal-compact"))
+
+            await pilot.resize_terminal(64, 18)
+            await pilot.pause()
+
+            self.assertIs(app.query_one("#composer", Input), composer)
+            self.assertEqual(composer.value, "draft prompt")
+            self.assertTrue(workspace.has_class("terminal-compact"))
+            self.assertFalse(workspace.has_class("terminal-roomy"))
+
+            await pilot.resize_terminal(120, 36)
+            await pilot.pause()
+
+            self.assertIs(app.query_one("#composer", Input), composer)
+            self.assertEqual(composer.value, "draft prompt")
+            self.assertTrue(workspace.has_class("terminal-roomy"))
+            self.assertFalse(workspace.has_class("terminal-compact"))
 
     async def test_conversation_role_rhythm_uses_selectable_status_rows(self) -> None:
         app = RenewedProductApp(
