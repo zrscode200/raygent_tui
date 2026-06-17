@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import json
 from pathlib import Path
 import tempfile
@@ -3067,7 +3068,247 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
             RenewedProductApp(state=build_shell_state(()), gateway=FakeCommandGateway())
 
 
+VisualScenario = tuple[
+    str,
+    Callable[[], RenewedProductApp],
+    tuple[str, ...],
+    bool,
+]
+
+
+def _visual_shell_scenarios() -> tuple[VisualScenario, ...]:
+    return (
+        (
+            "fake-default",
+            RenewedProductApp,
+            ("Renewed Raygent session", "Raygent - streaming"),
+            False,
+        ),
+        (
+            "replay-search",
+            _replay_search_visual_app,
+            ("Search: replay", "Artifact:", "safe replay artifact"),
+            True,
+        ),
+        (
+            "replay-selected-artifact",
+            _selected_replay_artifact_visual_app,
+            ("Artifact: task_output", "safe replay artifact", "key:"),
+            True,
+        ),
+        (
+            "live-permission-palette",
+            _live_permission_palette_visual_app,
+            (
+                "Live Raygent",
+                "Command Palette: Permissions",
+                "/allow permission:write-1",
+            ),
+            True,
+        ),
+    )
+
+
+def _replay_visual_events() -> tuple[object, ...]:
+    long_repo = "/workspace/" + ("nested/" * 8)
+    return (
+        GatewayReadyEvent(
+            event_id="visual-replay-gateway",
+            seq=1,
+            session_id="replay-visual",
+            repo=long_repo,
+            provider_profile="replay",
+            model="transcript",
+        ),
+        SessionInfoEvent(
+            event_id="visual-replay-session",
+            seq=2,
+            session_id="replay-visual",
+            title="Opened replay visual fixture",
+            repo=long_repo,
+        ),
+        UserMessageEvent(
+            event_id="visual-replay-user",
+            seq=3,
+            message_id="visual-replay-user",
+            text="Inspect this replay session for visual QA.",
+            session_id="replay-visual",
+            turn_id="turn-replay",
+        ),
+        AssistantResultEvent(
+            event_id="visual-replay-assistant",
+            seq=4,
+            message_id="visual-replay-assistant",
+            text="Replay answer with safe content.",
+            session_id="replay-visual",
+            turn_id="turn-replay",
+        ),
+        ToolFinishedEvent(
+            event_id="visual-replay-tool",
+            seq=5,
+            tool_call_id="tool-replay-visual",
+            name="read_file",
+            output_summary="read safe replay artifact",
+            session_id="replay-visual",
+            turn_id="turn-replay",
+            duration_ms=18,
+        ),
+        ArtifactAvailableEvent(
+            event_id="visual-replay-artifact",
+            seq=6,
+            artifact_id="artifact-visual",
+            kind="task_output",
+            session_id="replay-visual",
+            status="available",
+            summary="safe replay artifact",
+            metadata=(("turn_id", "turn-replay"), ("path_present", True)),
+        ),
+    )
+
+
+def _live_visual_events() -> tuple[object, ...]:
+    return (
+        GatewayReadyEvent(
+            event_id="visual-live-gateway",
+            seq=1,
+            session_id="sdk-live",
+            repo="/workspace/live-raygent",
+            provider_profile="deepseek",
+            model="deepseek-v4-flash",
+            capabilities=("prompt.submit", "permission.decide"),
+        ),
+        SessionInfoEvent(
+            event_id="visual-live-session",
+            seq=2,
+            session_id="sdk-live",
+            title="Raygent SDK Live Visual QA",
+            repo="/workspace/live-raygent",
+        ),
+        UserMessageEvent(
+            event_id="visual-live-user",
+            seq=3,
+            message_id="visual-live-user",
+            text="Please inspect the permission flow.",
+            session_id="sdk-live",
+            turn_id="turn-live",
+        ),
+        AssistantDeltaEvent(
+            event_id="visual-live-stream",
+            seq=4,
+            message_id="visual-live-stream",
+            text="Checking write permissions",
+            session_id="sdk-live",
+            turn_id="turn-live",
+        ),
+        ToolStartedEvent(
+            event_id="visual-live-tool",
+            seq=5,
+            tool_call_id="tool-live-write",
+            name="write_file",
+            input_summary="write README.md",
+            session_id="sdk-live",
+            turn_id="turn-live",
+        ),
+        PermissionRequestEvent(
+            event_id="visual-live-permission",
+            seq=6,
+            request_id="permission:write-1",
+            tool_name="write_file",
+            reason="needs write permission",
+            input_summary="write README.md",
+            session_id="sdk-live",
+            turn_id="turn-live",
+        ),
+    )
+
+
+def _replay_search_visual_app() -> RenewedProductApp:
+    return RenewedProductApp(
+        events=_replay_visual_events(),
+        mode_label="control replay session",
+        search_query="replay",
+    )
+
+
+def _selected_replay_artifact_visual_app() -> RenewedProductApp:
+    app = RenewedProductApp(
+        events=_replay_visual_events(),
+        mode_label="control replay session",
+    )
+    artifact = next(
+        row for row in app.base_state.artifacts
+        if row.artifact_id == "artifact-visual"
+    )
+    if not app.select_object(artifact.object_key):
+        raise AssertionError("visual replay artifact fixture must be selectable")
+    return app
+
+
+def _live_permission_palette_visual_app() -> RenewedProductApp:
+    app = RenewedProductApp(
+        events=_live_visual_events(),
+        gateway=FakeCommandGateway(),
+        mode_label="live",
+        preferred_provider_profile="deepseek",
+    )
+    if not app.select_object("permission:write-1"):
+        raise AssertionError("visual live permission fixture must be selectable")
+    if not app.select_overlay_group("permissions"):
+        raise AssertionError("visual live permission overlay must be selectable")
+    return app
+
+
+def _rendered_static_text(app: RenewedProductApp) -> str:
+    return "\n".join(str(widget.render()) for widget in app.query(Static))
+
+
 class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
+    async def test_visual_fixture_matrix_mounts_core_frame_across_viewports(self) -> None:
+        for name, app_factory, expected_text, secondary_active in (
+            _visual_shell_scenarios()
+        ):
+            for size in ((120, 36), (64, 18)):
+                with self.subTest(name=name, size=size):
+                    app = app_factory()
+
+                    async with app.run_test(size=size):
+                        rendered = _rendered_static_text(app)
+                        workspace = app.query_one("#workspace")
+                        secondary = app.query_one("#secondary-shelf")
+                        hooks = tuple(app.query(".overlay-hook"))
+                        conversation_rows = tuple(
+                            row
+                            for row in app.query(SelectableRow)
+                            if row.has_class("conversation-message")
+                        )
+
+                        self.assertEqual(app.query_one("#status-rule").id, "status-rule")
+                        self.assertEqual(app.query_one("#conversation").id, "conversation")
+                        self.assertEqual(secondary.id, "secondary-shelf")
+                        self.assertEqual(app.query_one("#composer-dock").id, "composer-dock")
+                        self.assertEqual(app.query_one("#overlay-hooks").id, "overlay-hooks")
+                        self.assertEqual(app.query_one("#composer").id, "composer")
+                        self.assertTrue(workspace.has_class("terminal-shell"))
+                        self.assertTrue(workspace.has_class("terminal-roomy"))
+                        self.assertFalse(workspace.has_class("terminal-compact"))
+                        self.assertEqual(len(hooks), 6)
+                        self.assertTrue(all(str(hook.render()).isascii() for hook in hooks))
+                        self.assertTrue(conversation_rows)
+                        self.assertEqual(secondary.has_class("hidden-secondary"), not secondary_active)
+                        self.assertEqual(tuple(app.query("#sessions")), ())
+                        self.assertEqual(tuple(app.query("#activity")), ())
+                        self.assertEqual(tuple(app.query("#inspector")), ())
+                        for forbidden in (
+                            "Controls",
+                            "Runtime Objects",
+                            "Live Activity",
+                            "Objects",
+                            "Inspector",
+                        ):
+                            self.assertNotIn(forbidden, rendered)
+                        for text in expected_text:
+                            self.assertIn(text, rendered)
+
     async def test_renewed_product_app_mounts_headlessly(self) -> None:
         app = RenewedProductApp()
 
