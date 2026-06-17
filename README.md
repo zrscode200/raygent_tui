@@ -58,6 +58,9 @@ The repo keeps the useful Raygent-facing foundation:
 - session continuity rows and recovery descriptor surfacing that make live,
   replayable, recoverable, and descriptor-backed session facts visible without
   running Raygent recovery or owning runtime lifecycle truth;
+- turn-trail rows that attach supplied per-turn tool, permission, artifact,
+  kernel-event, and task-output summaries to assistant progress as selectable
+  collapsed details without guessing lineage or rendering raw payload bodies;
 - productized live workspace rows, visible live controls, clearer
   permission-decision details, and live/replay/demo workspace framing in the
   renewed shell;
@@ -211,6 +214,16 @@ handoff: it reports that Raygent resume is not attached in the shell and shows
 safe recovery counts such as warnings, restored routes, task-output statuses,
 and improvement-chain status. It stays local in live shells and is not sent to
 Raygent as a prompt or gateway command.
+RTUIR-017 adds turn trails for assistant progress. `TranscriptRow` and
+`ActivityRow` preserve supplied session/turn attachment facts, and exported
+`TurnTrailItem` / `TurnTrailRow` summaries group only by supplied session id
+and turn id. The shell renders collapsed `.turn-trail` summaries beneath the
+latest assistant message for a turn, and selecting one opens a secondary-shelf
+detail with bounded session, turn, message count, item count, and safe item
+source/label/detail lines. Unscoped activity remains ordinary activity rather
+than guessed assistant lineage. Trail details are product summaries only; they
+do not expose hidden reasoning, raw tool payloads, raw artifact/task-output
+bodies, Raygent store reads, or runtime authority.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -470,4 +483,12 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     inert overlay hooks. This did not add Raygent source edits, provider/client
     construction, credential reads, network calls, runtime lifecycle ownership,
     raw body rendering, modal overlay behavior, daemon transport, or a stack
+    change.
+17. Attach progressive turn trails to assistant answers. Done for RTUIR-017:
+    `TurnTrailItem` / `TurnTrailRow` preserve supplied turn attachment facts,
+    collapsed `.turn-trail` summaries appear under assistant messages, and
+    selected trail details open in the secondary shelf with bounded safe item
+    facts. This does not expose hidden reasoning, raw tool/artifact/task-output
+    bodies, unscoped activity lineage guesses, Raygent store reads, runtime
+    lifecycle authority, provider/network calls, daemon transport, or a stack
     change.

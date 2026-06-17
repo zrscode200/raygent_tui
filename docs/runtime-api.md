@@ -175,6 +175,18 @@ body rendering, modal overlay behavior, daemon transport, Raygent source edits,
 or a stack change. Overlay hook chips are stable presentation affordances only;
 future overlay groups must still add behavior explicitly.
 
+RTUIR-017 adds progressive turn trails to that conversation-first shell.
+`TranscriptRow` and `ActivityRow` preserve supplied session/turn attachment
+facts, and `ProductShellState.turn_trails` derives exported `TurnTrailItem` /
+`TurnTrailRow` summaries from already admitted product rows. The shell renders
+a collapsed `.turn-trail` summary under the latest assistant message for a
+turn, and selecting that row opens a synthetic `ObjectDetail` in the secondary
+shelf with bounded session id, turn id, message count, item count, and safe item
+source/label/detail lines. Trails group only by supplied session id and turn id;
+unscoped activity remains ordinary activity and is not guessed into assistant
+lineage. Turn trails do not expose hidden reasoning, raw tool payloads, raw
+artifact/task-output bodies, new Raygent store reads, or runtime authority.
+
 Session handoff controls are also product-shell affordances. `Open Replay`
 calls `/open selected`, which returns a copyable replay command only when the
 selected session already carries a safe transcript path in metadata. `Resume
@@ -230,6 +242,14 @@ All of these surfaces operate on existing rendered product rows and
 `ObjectDetail` / `SearchMatch` data; they do not search raw transcript
 payloads, read raw artifact files, dereference URIs, expose hidden reasoning,
 or mutate Raygent runtime state.
+
+RTUIR-017 extends selected-object detail behavior with turn-trail details.
+`object_detail_for_id(...)` can synthesize a safe `turn` detail for a
+`TurnTrailRow` product key, while normal object details remain authoritative
+for sessions, messages, actions, artifacts, goals, tasks, workers, activities,
+and diagnostics. The synthetic detail is bounded to the first trail items and
+uses only the same safe labels/details already present in product activity
+rows; it does not read Raygent stores or recover hidden/raw event payloads.
 
 RTUIR-003A connects replay discovery to selected replay opening. The selected
 session keeps discovery rows visible, opens the matching transcript through the
@@ -851,6 +871,9 @@ RTUIR-016 removes the old control-plane silhouette from the default Textual
 surface: compact status, dominant selectable conversation, quiet secondary
 shelf, composer dock, short placeholders, visible message status rhythm, and
 inert overlay hook chips.
+RTUIR-017 adds turn trails under assistant messages, using supplied session/turn
+ids to attach safe tool, permission, artifact, kernel-event, and task-output
+summaries to the current answer without reviving a peer dashboard panel.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
