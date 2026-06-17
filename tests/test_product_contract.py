@@ -27,6 +27,7 @@ from raygent_tui.product import (
     ModelProviderProfileRow,
     ProductObjectKey,
     RaygentThemeColors,
+    RaygentTerminalFallbackPolicy,
     RefreshLiveCommand,
     ResumeSessionCommand,
     RuntimeObjectEvent,
@@ -62,9 +63,11 @@ from raygent_tui.product import (
 class ProductContractTests(unittest.TestCase):
     def test_raygent_theme_tokens_are_frozen_semantic_and_balanced(self) -> None:
         colors = RAYGENT_DARK_THEME.colors
+        fallbacks = RAYGENT_DARK_THEME.fallbacks
         token_names = {field.name for field in fields(RaygentThemeColors)}
 
         self.assertEqual(RAYGENT_DARK_THEME.name, "raygent-dark")
+        self.assertIsInstance(fallbacks, RaygentTerminalFallbackPolicy)
         self.assertTrue(all(getattr(colors, name) for name in token_names))
         self.assertTrue(
             {
@@ -124,9 +127,17 @@ class ProductContractTests(unittest.TestCase):
             5,
         )
         self.assertNotIn(colors.overlay_active, {"#FFD700", "#FFBF00"})
+        self.assertEqual(fallbacks.ellipsis, "...")
+        self.assertEqual(fallbacks.separator, " | ")
+        self.assertTrue(fallbacks.ellipsis.isascii())
+        self.assertTrue(fallbacks.separator.isascii())
+        self.assertTrue(fallbacks.unavailable_label.isascii())
+        self.assertGreater(fallbacks.palette_detail_max, fallbacks.palette_label_max)
 
         with self.assertRaises(FrozenInstanceError):
             colors.text_primary = "#ffffff"  # type: ignore[misc]
+        with self.assertRaises(FrozenInstanceError):
+            fallbacks.ellipsis = "x"  # type: ignore[misc]
 
     def test_raygent_theme_css_preserves_shell_vocabulary(self) -> None:
         css = raygent_product_css()
@@ -138,6 +149,12 @@ class ProductContractTests(unittest.TestCase):
             "#composer-dock",
             "#composer-context",
             "#overlay-hooks",
+            ".terminal-shell",
+            ".terminal-compact #status-rule",
+            ".terminal-compact #conversation",
+            ".terminal-compact #secondary-shelf",
+            ".terminal-roomy #conversation",
+            ".terminal-roomy #secondary-shelf",
             ".overlay-hook",
             ".overlay-model",
             ".overlay-session",
@@ -193,6 +210,20 @@ class ProductContractTests(unittest.TestCase):
 
         self.assertIn(RAYGENT_DARK_THEME.colors.border_accent, css)
         self.assertIn(RAYGENT_DARK_THEME.colors.overlay_active, css)
+        for declaration in (
+            "min-width: 0",
+            "max-width: 100%",
+            "overflow-x: hidden",
+            "text-wrap: wrap",
+            "text-wrap: nowrap",
+            "text-overflow: ellipsis",
+            "text-overflow: fold",
+            "text-style: bold",
+            "text-style: dim",
+        ):
+            self.assertIn(declaration, css)
+        for forbidden in ("font-size:", "vw", "vh", "@media"):
+            self.assertNotIn(forbidden, css)
 
     def test_event_serialization_keeps_event_type_channel_and_payload(self) -> None:
         event = GatewayReadyEvent(

@@ -116,6 +116,7 @@ from raygent_tui.product.shell_state import (
 from raygent_tui.product.theme import (
     RAYGENT_DARK_THEME,
     RaygentProductTheme,
+    RaygentTerminalFallbackPolicy,
     RaygentThemeColors,
     raygent_product_css,
 )
@@ -171,6 +172,7 @@ __all__ = [
     "ReplayCapabilities",
     "ResumeSessionCommand",
     "RaygentProductTheme",
+    "RaygentTerminalFallbackPolicy",
     "RaygentThemeColors",
     "RuntimeObjectEvent",
     "SearchMatch",

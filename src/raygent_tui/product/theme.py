@@ -53,9 +53,30 @@ class RaygentThemeColors:
 
 
 @dataclass(frozen=True, slots=True)
+class RaygentTerminalFallbackPolicy:
+    """Terminal-safe text and truncation policy for the product shell."""
+
+    ellipsis: str
+    separator: str
+    empty_label: str
+    unavailable_label: str
+    status_label_max: int
+    context_label_max: int
+    overlay_label_max: int
+    palette_label_max: int
+    palette_detail_max: int
+    command_label_max: int
+    message_role_label_max: int
+    trail_summary_max: int
+    detail_line_max: int
+    search_excerpt_max: int
+
+
+@dataclass(frozen=True, slots=True)
 class RaygentProductTheme:
     name: str
     colors: RaygentThemeColors
+    fallbacks: RaygentTerminalFallbackPolicy
 
 
 RAYGENT_DARK_THEME = RaygentProductTheme(
@@ -105,6 +126,22 @@ RAYGENT_DARK_THEME = RaygentProductTheme(
         palette_danger="#ff7a7a",
         palette_disabled="#69737d",
     ),
+    fallbacks=RaygentTerminalFallbackPolicy(
+        ellipsis="...",
+        separator=" | ",
+        empty_label="empty",
+        unavailable_label="unavailable",
+        status_label_max=34,
+        context_label_max=36,
+        overlay_label_max=12,
+        palette_label_max=30,
+        palette_detail_max=64,
+        command_label_max=54,
+        message_role_label_max=28,
+        trail_summary_max=92,
+        detail_line_max=118,
+        search_excerpt_max=72,
+    ),
 )
 
 
@@ -120,48 +157,112 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
 
     #workspace {{
         height: 1fr;
+        width: 100%;
+        min-width: 0;
+        overflow: hidden hidden;
+    }}
+
+    .terminal-shell {{
+        width: 100%;
+        min-width: 0;
+    }}
+
+    .terminal-compact #status-rule {{
+        height: 4;
+        padding: 0 1;
+    }}
+
+    .terminal-compact #conversation {{
+        padding: 0 1;
+    }}
+
+    .terminal-compact #secondary-shelf {{
+        max-height: 6;
+        padding: 0 1;
+    }}
+
+    .terminal-compact #composer-dock {{
+        margin: 0;
+    }}
+
+    .terminal-roomy #conversation {{
+        padding: 1 2;
+    }}
+
+    .terminal-roomy #secondary-shelf {{
+        max-height: 10;
     }}
 
     #status-rule {{
         height: 3;
+        width: 100%;
+        min-width: 0;
         padding: 0 1;
         background: {c.surface_rule};
         border-bottom: solid {c.border_accent};
+        overflow: hidden hidden;
+        text-wrap: wrap;
+        text-overflow: ellipsis;
     }}
 
     #conversation {{
         height: 1fr;
+        width: 100%;
+        min-width: 0;
         padding: 1 2;
+        overflow-x: hidden;
+        overflow-y: auto;
     }}
 
     #secondary-shelf {{
         max-height: 8;
+        width: 100%;
+        min-width: 0;
         padding: 0 2;
         border-top: solid {c.border_subtle};
         background: {c.surface_shelf};
+        overflow-x: hidden;
+        overflow-y: auto;
+        text-wrap: wrap;
     }}
 
     #composer-dock {{
         height: 5;
+        max-height: 6;
+        width: 100%;
+        min-width: 0;
         margin: 0 1 1 1;
         padding: 0 1;
         border-top: solid {c.border_subtle};
         background: {c.surface_composer};
+        overflow: hidden hidden;
     }}
 
     #composer-context {{
         height: 1;
+        width: 100%;
+        min-width: 0;
         color: {c.text_secondary};
+        overflow: hidden hidden;
+        text-wrap: nowrap;
+        text-overflow: ellipsis;
     }}
 
     #overlay-hooks {{
         height: 1;
+        width: 100%;
+        min-width: 0;
+        overflow: hidden hidden;
     }}
 
     .overlay-hook {{
         width: auto;
+        max-width: 14;
         margin-right: 1;
         color: {c.text_muted};
+        overflow: hidden hidden;
+        text-wrap: nowrap;
+        text-overflow: ellipsis;
     }}
 
     .overlay-model {{
@@ -190,30 +291,44 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
 
     .overlay-hook-active {{
         color: {c.overlay_active};
+        text-style: bold;
     }}
 
     .overlay-hook-selected {{
         background: {c.selection_bg};
         color: {c.text_primary};
+        text-style: bold;
     }}
 
     #composer {{
         height: 3;
+        width: 100%;
+        min-width: 0;
         margin: 0;
     }}
 
     .section-title {{
         color: {c.border_accent};
+        overflow: hidden hidden;
+        text-wrap: nowrap;
+        text-overflow: ellipsis;
     }}
 
     .conversation-message {{
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
         margin-bottom: 1;
         min-height: 3;
+        overflow-x: hidden;
+        overflow-y: hidden;
     }}
 
     .message-row {{
         padding: 0 1 1 1;
         border-left: solid {c.border_subtle};
+        text-wrap: wrap;
+        text-overflow: fold;
     }}
 
     .message-user {{
@@ -253,14 +368,21 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         margin: 1 0;
         padding: 1 2;
         border-left: solid {c.border_subtle};
+        text-wrap: wrap;
     }}
 
     .turn-trail {{
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
         margin: 0 0 1 2;
         padding: 0 1;
         background: {c.surface_trail};
         color: {c.text_secondary};
         border-left: solid {c.border_subtle};
+        overflow-x: hidden;
+        text-wrap: wrap;
+        text-overflow: fold;
     }}
 
     .turn-trail:hover {{
@@ -269,12 +391,14 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
 
     .turn-trail:focus {{
         background: {c.focus_bg};
+        text-style: bold;
     }}
 
     .turn-trail.selected {{
         background: {c.selection_bg};
         color: {c.text_primary};
         border-left: solid {c.border_accent};
+        text-style: bold;
     }}
 
     .muted {{
@@ -316,11 +440,13 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
 
     .selectable:focus {{
         background: {c.focus_bg};
+        text-style: bold;
     }}
 
     .selected {{
         background: {c.selection_bg};
         border-left: solid {c.border_accent};
+        text-style: bold;
     }}
 
     .waiting {{
@@ -345,11 +471,18 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
 
     .disabled {{
         color: {c.disabled};
+        text-style: dim;
     }}
 
     .palette-command {{
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
         margin-bottom: 1;
         border-left: solid {c.palette_border};
+        overflow-x: hidden;
+        text-wrap: wrap;
+        text-overflow: fold;
     }}
 
     .palette-command.primary {{
@@ -365,16 +498,22 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     .palette-command.disabled {{
         color: {c.palette_disabled};
         border-left: solid {c.palette_border};
+        text-style: dim;
     }}
 
     .palette-command.selected {{
         border-left: solid {c.border_accent};
+        text-style: bold;
     }}
 
     .context-action {{
+        width: 100%;
+        min-width: 0;
         margin-bottom: 1;
         background: {c.surface_detail};
         border-left: solid {c.border_subtle};
+        overflow-x: hidden;
+        text-wrap: wrap;
     }}
 
     .context-action.primary {{
@@ -389,21 +528,36 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
 
     .context-action.disabled {{
         color: {c.palette_disabled};
+        text-style: dim;
     }}
 
     .inspector-summary {{
+        width: 100%;
+        min-width: 0;
         background: {c.surface_detail};
         color: {c.text_secondary};
+        overflow-x: hidden;
+        text-wrap: wrap;
     }}
 
     .inspector-detail {{
+        width: 100%;
+        min-width: 0;
         color: {c.text_muted};
         border-left: solid {c.border_subtle};
+        overflow-x: hidden;
+        text-wrap: wrap;
+        text-overflow: fold;
     }}
 
     .search-match {{
+        width: 100%;
+        min-width: 0;
         background: {c.surface_detail};
         border-left: solid {c.overlay_search};
+        overflow-x: hidden;
+        text-wrap: wrap;
+        text-overflow: fold;
     }}
 
     .hidden-secondary {{
@@ -415,6 +569,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
 __all__ = [
     "RAYGENT_DARK_THEME",
     "RaygentProductTheme",
+    "RaygentTerminalFallbackPolicy",
     "RaygentThemeColors",
     "raygent_product_css",
 ]

@@ -41,7 +41,7 @@ from raygent_tui.product.shell_state import (
     select_shell_object,
     session_replay_handoff_command,
 )
-from raygent_tui.product.theme import raygent_product_css
+from raygent_tui.product.theme import RAYGENT_DARK_THEME, raygent_product_css
 
 
 class ProductShellCommandRunner:
@@ -224,6 +224,7 @@ class SelectableRow(Static):
 
 class RenewedProductApp(App[None]):
     CSS = raygent_product_css()
+    FALLBACKS = RAYGENT_DARK_THEME.fallbacks
 
     BINDINGS = [("q", "quit", "Quit")]
 
@@ -265,7 +266,7 @@ class RenewedProductApp(App[None]):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        with Container(id="workspace"):
+        with Container(id="workspace", classes=self._workspace_classes()):
             yield Static(self._status_text(), id="status-rule", markup=False)
             with VerticalScroll(id="conversation"):
                 if self.state.transcript:
@@ -312,9 +313,13 @@ class RenewedProductApp(App[None]):
                     if palette_rows:
                         for row in palette_rows:
                             command = row.command if row.enabled and row.command else None
-                            suffix = row.command if row.command else "no command"
+                            suffix = (
+                                row.command
+                                if row.command
+                                else self.FALLBACKS.unavailable_label
+                            )
                             yield SelectableRow(
-                                f"{row.label} | {row.detail} | {suffix}",
+                                self._palette_row_text(row, suffix),
                                 object_id=row.object_key if command else "",
                                 action_command=command,
                                 classes=(
@@ -332,9 +337,13 @@ class RenewedProductApp(App[None]):
                         yield Static("Actions", classes="section-title")
                         for row in action_rows:
                             command = row.command if row.enabled else None
-                            suffix = row.command if row.enabled else "unavailable"
+                            suffix = (
+                                row.command
+                                if row.enabled
+                                else self.FALLBACKS.unavailable_label
+                            )
                             yield SelectableRow(
-                                f"{row.label} | {row.detail} | {suffix}",
+                                self._action_row_text(row, suffix),
                                 object_id=row.object_key,
                                 action_command=command,
                                 classes=(
@@ -344,14 +353,20 @@ class RenewedProductApp(App[None]):
                             )
                     summary = self.state.inspector_summary
                     if summary is not None:
-                        yield Static(summary.summary, classes="muted inspector-summary")
                         yield Static(
-                            " | ".join(summary.facts[:3]),
+                            self._compact_label(
+                                summary.summary,
+                                max_length=self.FALLBACKS.detail_line_max,
+                            ),
+                            classes="muted inspector-summary",
+                        )
+                        yield Static(
+                            self.FALLBACKS.separator.join(summary.facts[:3]),
                             classes="muted inspector-summary",
                         )
                         if len(summary.facts) > 3:
                             yield Static(
-                                " | ".join(summary.facts[3:5]),
+                                self.FALLBACKS.separator.join(summary.facts[3:5]),
                                 classes="muted inspector-summary",
                             )
                     for line in self.state.inspector_lines[:4]:
@@ -375,8 +390,7 @@ class RenewedProductApp(App[None]):
                     if self.search_result.matches:
                         for match in self.search_result.matches[:6]:
                             yield SelectableRow(
-                                f"{match.kind}: {match.object_id} | "
-                                f"{match.title} | {match.excerpt}",
+                                self._search_match_text(match),
                                 object_id=match.object_key,
                                 classes=(
                                     "search-match "
@@ -790,10 +804,18 @@ class RenewedProductApp(App[None]):
             f"{activity_count} event(s) | "
             f"{object_count} object(s)"
         )
+        status = self._compact_label(
+            self.state.status,
+            max_length=self.FALLBACKS.status_label_max,
+        )
         return (
-            f"Raygent | {self._workspace_label()} | {self.state.status}\n"
-            f"{self.state.title} | {self.state.repo} | "
-            f"{self.state.provider_model} | {suffix}"
+            "Raygent"
+            f" | {self._compact_label(self._workspace_label(), max_length=28)}"
+            f" | {status}\n"
+            f"{self._compact_label(self.state.title, max_length=46)}"
+            f" | {self._compact_label(self.state.repo, max_length=38)}"
+            f" | {self._compact_label(self.state.provider_model, max_length=34)}"
+            f" | {suffix}"
         )
 
     def _selection_class(self, object_id: str) -> str:
@@ -811,6 +833,9 @@ class RenewedProductApp(App[None]):
         ):
             return "secondary-surface"
         return "secondary-surface hidden-secondary"
+
+    def _workspace_classes(self) -> str:
+        return "terminal-shell terminal-roomy"
 
     def _command_palette_rows(self) -> tuple[CommandPaletteRow, ...]:
         return command_palette_rows(
@@ -841,7 +866,11 @@ class RenewedProductApp(App[None]):
 
     def _conversation_message_text(self, row: TranscriptRow) -> str:
         body = row.text or "(empty message)"
-        return f"{self._conversation_role_label(row)}\n{body}"
+        role = self._compact_label(
+            self._conversation_role_label(row),
+            max_length=self.FALLBACKS.message_role_label_max,
+        )
+        return f"{role}\n{body}"
 
     def _conversation_role_label(self, row: TranscriptRow) -> str:
         if row.role == "user":
@@ -884,7 +913,11 @@ class RenewedProductApp(App[None]):
 
     def _turn_trail_text(self, trail: TurnTrailRow) -> str:
         unit = "step" if trail.item_count == 1 else "steps"
-        return f"{trail.item_count} {unit}: {trail.summary}"
+        summary = self._compact_label(
+            trail.summary,
+            max_length=self.FALLBACKS.trail_summary_max,
+        )
+        return f"{trail.item_count} {unit}: {summary}"
 
     def _empty_conversation_text(self) -> str:
         if self.search_result.active:
@@ -897,23 +930,36 @@ class RenewedProductApp(App[None]):
     def _composer_context_text(self) -> str:
         bits = ["Live Raygent" if self.command_runner is not None else "Replay"]
         if self.preferred_provider_profile is not None:
+            preferred = self._preferred_provider_label(self.preferred_provider_profile)
             bits.append(
                 "preferred provider: "
-                f"{self._preferred_provider_label(self.preferred_provider_profile)}"
+                f"{self._compact_label(preferred, max_length=24)}"
             )
         pending_permissions = self._pending_permission_count()
         if pending_permissions:
             bits.append(f"{pending_permissions} permission waiting")
         if self.search_result.active:
-            bits.append(f"search: {self._compact_label(self.search_result.query)}")
+            query = self._compact_label(
+                self.search_result.query,
+                max_length=self.FALLBACKS.context_label_max,
+            )
+            bits.append(
+                "search: "
+                f"{query}"
+            )
         if self.state.selected_detail is not None:
             detail = self.state.selected_detail
+            object_id = self._compact_label(
+                detail.object_id,
+                max_length=self.FALLBACKS.context_label_max,
+            )
             bits.append(
-                f"selected {detail.kind}: {self._compact_label(detail.object_id)}"
+                f"selected {detail.kind}: "
+                f"{object_id}"
             )
         elif self.state.status:
             bits.append(self.state.status)
-        return " | ".join(bits)
+        return self.FALLBACKS.separator.join(bits)
 
     def _composer_context_class(self) -> str:
         classes = ["composer-context"]
@@ -957,12 +1003,20 @@ class RenewedProductApp(App[None]):
                 ).strip(),
             )
             for hook_group, label, hook_class in (
-                ("model", "model", "overlay-model"),
-                ("session", "session", "overlay-session"),
-                ("search", "search", "overlay-search"),
-                ("artifacts", "artifacts", "overlay-artifacts"),
-                ("permissions", "permissions", "overlay-permissions"),
-                ("selected", "selected", "overlay-selected"),
+                ("model", self._overlay_label("model"), "overlay-model"),
+                ("session", self._overlay_label("session"), "overlay-session"),
+                ("search", self._overlay_label("search"), "overlay-search"),
+                (
+                    "artifacts",
+                    self._overlay_label("artifacts"),
+                    "overlay-artifacts",
+                ),
+                (
+                    "permissions",
+                    self._overlay_label("permissions"),
+                    "overlay-permissions",
+                ),
+                ("selected", self._overlay_label("selected"), "overlay-selected"),
             )
         )
 
@@ -987,9 +1041,71 @@ class RenewedProductApp(App[None]):
         )
 
     def _compact_label(self, value: str, *, max_length: int = 36) -> str:
-        if len(value) <= max_length:
-            return value
-        return f"{value[: max_length - 3]}..."
+        text = value.strip() or self.FALLBACKS.empty_label
+        if max_length <= len(self.FALLBACKS.ellipsis):
+            return self.FALLBACKS.ellipsis[:max_length]
+        if len(text) <= max_length:
+            return text
+        cutoff = max_length - len(self.FALLBACKS.ellipsis)
+        return f"{text[:cutoff]}{self.FALLBACKS.ellipsis}"
+
+    def _overlay_label(self, value: str) -> str:
+        return self._compact_label(
+            value,
+            max_length=self.FALLBACKS.overlay_label_max,
+        )
+
+    def _palette_row_text(self, row: CommandPaletteRow, suffix: str) -> str:
+        return self.FALLBACKS.separator.join(
+            (
+                self._compact_label(
+                    row.label,
+                    max_length=self.FALLBACKS.palette_label_max,
+                ),
+                self._compact_label(
+                    row.detail,
+                    max_length=self.FALLBACKS.palette_detail_max,
+                ),
+                self._compact_label(
+                    suffix,
+                    max_length=self.FALLBACKS.command_label_max,
+                ),
+            )
+        )
+
+    def _action_row_text(self, row: ActionRow, suffix: str) -> str:
+        return self.FALLBACKS.separator.join(
+            (
+                self._compact_label(
+                    row.label,
+                    max_length=self.FALLBACKS.palette_label_max,
+                ),
+                self._compact_label(
+                    row.detail,
+                    max_length=self.FALLBACKS.palette_detail_max,
+                ),
+                self._compact_label(
+                    suffix,
+                    max_length=self.FALLBACKS.command_label_max,
+                ),
+            )
+        )
+
+    def _search_match_text(self, match: SearchMatch) -> str:
+        return self.FALLBACKS.separator.join(
+            (
+                f"{match.kind}: "
+                f"{self._compact_label(match.object_id, max_length=28)}",
+                self._compact_label(
+                    match.title,
+                    max_length=self.FALLBACKS.palette_label_max,
+                ),
+                self._compact_label(
+                    match.excerpt,
+                    max_length=self.FALLBACKS.search_excerpt_max,
+                ),
+            )
+        )
 
     def _safe_local_command(self, raw: str) -> ReplayShellCommandResult | None:
         if raw in {"/model", "model"}:

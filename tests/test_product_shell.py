@@ -36,6 +36,7 @@ from raygent_tui.product import (
     PermissionRequestEvent,
     PermissionResultEvent,
     ProductShellState,
+    RAYGENT_DARK_THEME,
     RefreshLiveCommand,
     RuntimeObjectEvent,
     SessionContinuityRow,
@@ -3085,6 +3086,25 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Live Activity", rendered)
             self.assertNotIn("Objects", rendered)
 
+    async def test_terminal_shell_uses_fallback_layout_classes(self) -> None:
+        app = RenewedProductApp()
+
+        async with app.run_test():
+            workspace = app.query_one("#workspace")
+            hooks = tuple(app.query(".overlay-hook"))
+            hook_text = tuple(str(hook.render()) for hook in hooks)
+
+            self.assertTrue(workspace.has_class("terminal-shell"))
+            self.assertTrue(workspace.has_class("terminal-roomy"))
+            self.assertEqual(app.FALLBACKS, RAYGENT_DARK_THEME.fallbacks)
+            self.assertTrue(all(text.isascii() for text in hook_text))
+            self.assertTrue(
+                all(
+                    len(text) <= app.FALLBACKS.overlay_label_max
+                    for text in hook_text
+                )
+            )
+
     async def test_conversation_role_rhythm_uses_selectable_status_rows(self) -> None:
         app = RenewedProductApp(
             events=(
@@ -3293,6 +3313,89 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
                     "overlay-permissions",
                     "overlay-selected",
                 }.issubset(hook_classes)
+            )
+
+    async def test_long_terminal_labels_are_compacted_without_hiding_messages(self) -> None:
+        long_model = "model-" + ("deepseek-" * 16)
+        long_repo = "/workspace/" + ("deep/path/" * 12)
+        long_message_id = "message-" + ("selected-" * 12)
+        long_body = "body-" + ("safe visible content " * 10)
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-long",
+                    seq=1,
+                    session_id="session-long",
+                    repo=long_repo,
+                    provider_profile="deepseek",
+                    model=long_model,
+                ),
+                SessionInfoEvent(
+                    event_id="session-long",
+                    seq=2,
+                    session_id="session-long",
+                    title="Raygent session " + ("with long title " * 8),
+                    repo=long_repo,
+                    provider_profile="deepseek",
+                    model=long_model,
+                ),
+                UserMessageEvent(
+                    event_id="user-long",
+                    seq=3,
+                    message_id=long_message_id,
+                    text=long_body,
+                    session_id="session-long",
+                    turn_id="turn-long",
+                ),
+                ToolStartedEvent(
+                    event_id="tool-long",
+                    seq=4,
+                    tool_call_id="tool-long",
+                    name="read_file_" + ("longtool_" * 15),
+                    session_id="session-long",
+                    turn_id="turn-long",
+                    input_summary="input " + ("summary " * 20),
+                ),
+                AssistantResultEvent(
+                    event_id="assistant-long",
+                    seq=5,
+                    message_id="assistant-long",
+                    text="answer",
+                    session_id="session-long",
+                    turn_id="turn-long",
+                ),
+            ),
+            preferred_provider_profile="anthropic",
+        )
+        message_key = app.base_state.transcript[0].object_key
+        self.assertTrue(app.select_object(message_key))
+        self.assertTrue(app.select_overlay_group("model"))
+
+        async with app.run_test():
+            status = str(app.query_one("#status-rule").render())
+            context = str(app.query_one("#composer-context").render())
+            conversation_rows = tuple(
+                row for row in app.query(SelectableRow)
+                if row.has_class("conversation-message")
+            )
+            palette_rows = tuple(
+                row for row in app.query(SelectableRow)
+                if row.has_class("palette-command")
+            )
+            trail = app.query_one(".turn-trail", SelectableRow)
+
+            self.assertIn("...", status)
+            self.assertIn("...", context)
+            self.assertNotIn(long_model, status)
+            self.assertNotIn(long_message_id, context)
+            self.assertIn(long_body, str(conversation_rows[0].render()))
+            self.assertIn("...", str(trail.render()))
+            self.assertTrue(any("..." in str(row.render()) for row in palette_rows))
+            self.assertTrue(
+                all(
+                    row.has_class("palette-command")
+                    for row in palette_rows
+                )
             )
 
     async def test_overlay_hooks_open_palette_without_clearing_context(self) -> None:
