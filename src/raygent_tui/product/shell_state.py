@@ -38,6 +38,14 @@ TranscriptRole = Literal["user", "assistant"]
 TranscriptStatus = Literal["sent", "streaming", "complete", "failed", "cancelled"]
 ActivityTone = Literal["info", "waiting", "success", "error"]
 ActionTone = Literal["primary", "normal", "danger", "disabled"]
+CommandPaletteGroupId = Literal[
+    "model",
+    "session",
+    "search",
+    "artifacts",
+    "permissions",
+    "selected",
+]
 SearchMatchKind = Literal[
     "session",
     "action",
@@ -346,6 +354,26 @@ class ActionRow:
     @property
     def object_key(self) -> str:
         return _object_key("action", self.action_id)
+
+
+@dataclass(frozen=True)
+class CommandPaletteRow:
+    group_id: str
+    action_id: str
+    label: str
+    detail: str
+    command: str = ""
+    enabled: bool = True
+    tone: ActionTone = "normal"
+    source_action_id: str = ""
+
+    @property
+    def object_id(self) -> str:
+        return f"palette.{self.group_id}.{self.action_id}"
+
+    @property
+    def object_key(self) -> str:
+        return _object_key("action", self.object_id)
 
 
 @dataclass(frozen=True)
@@ -1877,6 +1905,30 @@ def catalog_group_rows(state: ProductShellState) -> tuple[CatalogGroupRow, ...]:
     return tuple(rows)
 
 
+def command_palette_rows(
+    state: ProductShellState,
+    group_id: str | None,
+    *,
+    search_query: str = "",
+) -> tuple[CommandPaletteRow, ...]:
+    group = group_id if group_id in _COMMAND_PALETTE_GROUPS else ""
+    if not group:
+        return ()
+    if group == "model":
+        return _model_palette_rows(state)
+    if group == "session":
+        return _session_palette_rows(state, search_query=search_query)
+    if group == "search":
+        return _search_palette_rows(state, search_query=search_query)
+    if group == "artifacts":
+        return _artifact_palette_rows(state)
+    if group == "permissions":
+        return _permission_palette_rows(state)
+    if group == "selected":
+        return _selected_palette_rows(state)
+    return ()
+
+
 def inspector_summary_for_detail(detail: ObjectDetail) -> InspectorSummary:
     return InspectorSummary(
         object_id=detail.object_id,
@@ -3023,6 +3075,264 @@ def _runtime_object_action_rows(
     return ()
 
 
+_COMMAND_PALETTE_GROUPS = frozenset(
+    ("model", "session", "search", "artifacts", "permissions", "selected")
+)
+
+
+def _model_palette_rows(state: ProductShellState) -> tuple[CommandPaletteRow, ...]:
+    return (
+        _palette_row(
+            "model",
+            "current",
+            "Current Model",
+            f"Current metadata-only provider/model is {state.provider_model}.",
+            enabled=False,
+            tone="disabled",
+        ),
+        _palette_row(
+            "model",
+            "settings",
+            "Model Settings",
+            "Model/provider overlay is staged for RTUIR-018B.",
+            enabled=False,
+            tone="disabled",
+        ),
+    )
+
+
+def _session_palette_rows(
+    state: ProductShellState,
+    *,
+    search_query: str,
+) -> tuple[CommandPaletteRow, ...]:
+    action_rows = _actions_by_id(state.actions)
+    rows: list[CommandPaletteRow] = [
+        _palette_row(
+            "session",
+            "sessions",
+            "Sessions",
+            f"List {len(state.sessions)} session row(s).",
+            command="/sessions",
+            enabled=bool(state.sessions),
+            tone="primary" if state.sessions else "disabled",
+        ),
+        _palette_row(
+            "session",
+            "objects",
+            "Objects",
+            f"List {len(state.object_details)} selectable object(s).",
+            command="/objects",
+            enabled=bool(state.object_details),
+        ),
+    ]
+    for action_id in (
+        "action.refresh",
+        "action.abort",
+        "action.open_replay",
+        "action.resume_session",
+    ):
+        row = action_rows.get(action_id)
+        if row is not None:
+            rows.append(_palette_row_from_action("session", row))
+    rows.append(_reset_palette_row("session", state, search_query=search_query))
+    return tuple(rows)
+
+
+def _search_palette_rows(
+    state: ProductShellState,
+    *,
+    search_query: str,
+) -> tuple[CommandPaletteRow, ...]:
+    search_active = bool(search_query.strip())
+    return (
+        _palette_row(
+            "search",
+            "query",
+            "Search",
+            "Type /search <query> in the composer.",
+            command="/search ",
+            enabled=False,
+            tone="disabled",
+        ),
+        _palette_row(
+            "search",
+            "matches",
+            "Show Matches",
+            (
+                f"Show current safe matches for {search_query.strip()}."
+                if search_active
+                else "Run a safe search first."
+            ),
+            command="/matches",
+            enabled=search_active,
+            tone="primary" if search_active else "disabled",
+        ),
+        _reset_palette_row("search", state, search_query=search_query),
+    )
+
+
+def _artifact_palette_rows(state: ProductShellState) -> tuple[CommandPaletteRow, ...]:
+    selected = state.selected_detail
+    selected_artifact = selected if selected is not None and selected.kind == "artifact" else None
+    return (
+        _palette_row(
+            "artifacts",
+            "list",
+            "Artifacts",
+            f"List {len(state.artifacts)} artifact row(s).",
+            command="/artifacts",
+            enabled=bool(state.artifacts),
+            tone="primary" if state.artifacts else "disabled",
+        ),
+        _palette_row(
+            "artifacts",
+            "export_selected",
+            "Export Selected Artifact",
+            (
+                f"Export safe summary for {selected_artifact.object_id}."
+                if selected_artifact is not None
+                else "Select an artifact first."
+            ),
+            command="/export selected",
+            enabled=selected_artifact is not None,
+            tone="primary" if selected_artifact is not None else "disabled",
+        ),
+    )
+
+
+def _permission_palette_rows(
+    state: ProductShellState,
+) -> tuple[CommandPaletteRow, ...]:
+    rows = tuple(
+        _palette_row_from_action("permissions", row)
+        for row in state.actions
+        if row.action_id in {
+            "action.permission.allow",
+            "action.permission.deny",
+        }
+    )
+    if rows:
+        return rows
+    return (
+        _palette_row(
+            "permissions",
+            "unavailable",
+            "Permission Decisions",
+            "No active permission decision action is available.",
+            enabled=False,
+            tone="disabled",
+        ),
+    )
+
+
+def _selected_palette_rows(state: ProductShellState) -> tuple[CommandPaletteRow, ...]:
+    selected = state.selected_detail
+    if selected is None:
+        return (
+            _palette_row(
+                "selected",
+                "none",
+                "Selected Object",
+                "Select a message, trail, session, artifact, task, or permission first.",
+                enabled=False,
+                tone="disabled",
+            ),
+        )
+    rows: list[CommandPaletteRow] = [
+        _palette_row(
+            "selected",
+            "current",
+            "Selected Detail",
+            f"{selected.kind}: {selected.object_id} is open in the shelf.",
+            enabled=False,
+            tone="disabled",
+        ),
+        _palette_row(
+            "selected",
+            "export",
+            "Export Selected",
+            f"Export safe summary for {selected.kind}: {selected.object_id}.",
+            command="/export selected",
+            tone="primary",
+        ),
+    ]
+    for action in state.actions:
+        if _action_targets_selected(action):
+            rows.append(_palette_row_from_action("selected", action))
+    return tuple(rows)
+
+
+def _reset_palette_row(
+    group_id: str,
+    state: ProductShellState,
+    *,
+    search_query: str,
+) -> CommandPaletteRow:
+    has_context = bool(search_query.strip()) or state.selected_detail is not None
+    return _palette_row(
+        group_id,
+        "reset",
+        "Reset View",
+        (
+            "Clear selection and safe search filters."
+            if has_context
+            else "No selection or safe search filter is active."
+        ),
+        command="/reset",
+        enabled=has_context,
+        tone="normal" if has_context else "disabled",
+    )
+
+
+def _actions_by_id(rows: tuple[ActionRow, ...]) -> dict[str, ActionRow]:
+    return {row.action_id: row for row in rows}
+
+
+def _action_targets_selected(row: ActionRow) -> bool:
+    text = f"{row.label} {row.detail} {row.command}".casefold()
+    return "selected" in text
+
+
+def _palette_row_from_action(
+    group_id: str,
+    row: ActionRow,
+) -> CommandPaletteRow:
+    return _palette_row(
+        group_id,
+        row.action_id,
+        row.label,
+        row.detail,
+        command=row.command,
+        enabled=row.enabled,
+        tone=row.tone,
+        source_action_id=row.action_id,
+    )
+
+
+def _palette_row(
+    group_id: str,
+    action_id: str,
+    label: str,
+    detail: str,
+    *,
+    command: str = "",
+    enabled: bool = True,
+    tone: ActionTone = "normal",
+    source_action_id: str = "",
+) -> CommandPaletteRow:
+    return CommandPaletteRow(
+        group_id=group_id,
+        action_id=action_id,
+        label=label,
+        detail=detail,
+        command=command,
+        enabled=enabled,
+        tone=tone if enabled else "disabled",
+        source_action_id=source_action_id,
+    )
+
+
 def _action_detail(row: ActionRow) -> ObjectDetail:
     return ObjectDetail(
         object_id=row.action_id,
@@ -3489,6 +3799,7 @@ __all__ = [
     "ArtifactCatalogRow",
     "ArtifactRow",
     "CatalogGroupRow",
+    "CommandPaletteRow",
     "DiagnosticRow",
     "GoalRow",
     "InspectorSummary",
@@ -3508,6 +3819,7 @@ __all__ = [
     "artifact_catalog_rows",
     "build_shell_state",
     "catalog_group_rows",
+    "command_palette_rows",
     "inspector_summary_for_detail",
     "object_detail_for_id",
     "object_navigation_rows",

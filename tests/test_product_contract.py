@@ -10,6 +10,7 @@ from raygent_tui.product import (
     ArtifactAvailableEvent,
     ArtifactCatalogRow,
     CatalogGroupRow,
+    CommandPaletteRow,
     DecisionChoice,
     ExportSummaryCommand,
     FakeProductGateway,
@@ -39,11 +40,13 @@ from raygent_tui.product import (
     build_shell_state,
     catalog_group_rows,
     command_to_dict,
+    command_palette_rows,
     default_fake_events,
     diagnostic_events,
     event_to_dict,
     is_transcript_event,
     product_object_key,
+    select_shell_object,
     session_continuity_rows,
     transcript_events,
     turn_trail_rows,
@@ -304,6 +307,23 @@ class ProductContractTests(unittest.TestCase):
         self.assertEqual(trail.turn_id, "turn-1")
         self.assertEqual(trail.item_count, 1)
         self.assertEqual(trail.items[0].source, "tool")
+
+    def test_command_palette_rows_are_exported_from_product_contract(self) -> None:
+        state = select_shell_object(build_shell_state(default_fake_events()), "artifact-001")
+
+        artifact_rows = command_palette_rows(state, "artifacts")
+        model_rows = command_palette_rows(state, "model")
+
+        self.assertTrue(artifact_rows)
+        self.assertIsInstance(artifact_rows[0], CommandPaletteRow)
+        self.assertEqual(tuple(row.group_id for row in artifact_rows), ("artifacts", "artifacts"))
+        self.assertIn(
+            ("Export Selected Artifact", "/export selected", True),
+            tuple((row.label, row.command, row.enabled) for row in artifact_rows),
+        )
+        self.assertEqual(tuple(row.group_id for row in model_rows), ("model", "model"))
+        self.assertTrue(all(not row.enabled for row in model_rows))
+        self.assertEqual(command_palette_rows(state, "missing"), ())
 
     def test_session_continuity_row_is_exported_from_product_contract(self) -> None:
         state = build_shell_state(

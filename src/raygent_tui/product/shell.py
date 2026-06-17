@@ -25,6 +25,7 @@ from raygent_tui.product.fake_gateway import default_fake_events
 from raygent_tui.product.events import ProductEvent
 from raygent_tui.product.shell_state import (
     ActionRow,
+    CommandPaletteRow,
     ObjectDetail,
     ProductShellState,
     SearchMatch,
@@ -32,6 +33,7 @@ from raygent_tui.product.shell_state import (
     TranscriptRow,
     TurnTrailRow,
     build_shell_state,
+    command_palette_rows,
     object_detail_for_id,
     search_shell_state,
     select_shell_object,
@@ -207,12 +209,14 @@ class SelectableRow(Static):
         *,
         object_id: str,
         action_command: str | None = None,
+        overlay_group: str | None = None,
         classes: str | None = None,
     ) -> None:
         row_classes = "selectable" if classes is None else f"selectable {classes}"
         super().__init__(content, classes=row_classes, markup=False)
         self.selection_object_id = object_id
         self.action_command = action_command
+        self.overlay_group = overlay_group
 
 
 class RenewedProductApp(App[None]):
@@ -270,6 +274,11 @@ class RenewedProductApp(App[None]):
 
     .overlay-hook-active {
         color: #f4c76a;
+    }
+
+    .overlay-hook-selected {
+        background: #253247;
+        color: #edf2f7;
     }
 
     #composer {
@@ -373,6 +382,10 @@ class RenewedProductApp(App[None]):
         color: #6f7b8d;
     }
 
+    .palette-command {
+        margin-bottom: 1;
+    }
+
     .hidden-secondary {
         display: none;
     }
@@ -412,6 +425,7 @@ class RenewedProductApp(App[None]):
         )
         self.state = self.search_result.state
         self.mode_label = mode_label
+        self.active_overlay_group: str | None = None
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
@@ -449,7 +463,32 @@ class RenewedProductApp(App[None]):
                 id="secondary-shelf",
                 classes=self._secondary_shelf_class(),
             ):
-                if self.state.selected_detail is not None:
+                if self.active_overlay_group is not None:
+                    yield Static(
+                        (
+                            "Command Palette: "
+                            f"{self._overlay_group_title(self.active_overlay_group)}"
+                        ),
+                        classes="section-title",
+                        markup=False,
+                    )
+                    palette_rows = self._command_palette_rows()
+                    if palette_rows:
+                        for row in palette_rows:
+                            command = row.command if row.enabled and row.command else None
+                            suffix = row.command if row.command else "no command"
+                            yield SelectableRow(
+                                f"{row.label} | {row.detail} | {suffix}",
+                                object_id=row.object_key if command else "",
+                                action_command=command,
+                                classes=(
+                                    f"palette-command palette-{row.group_id} "
+                                    f"{row.tone}"
+                                ),
+                            )
+                    else:
+                        yield Static("No commands for this overlay.", classes="muted")
+                elif self.state.selected_detail is not None:
                     yield Static(self.state.inspector_title, classes="section-title")
                     action_rows = self._secondary_action_rows()
                     if action_rows:
@@ -517,8 +556,13 @@ class RenewedProductApp(App[None]):
                     markup=False,
                 )
                 with Horizontal(id="overlay-hooks"):
-                    for label, classes in self._overlay_hook_rows():
-                        yield Static(label, classes=classes, markup=False)
+                    for group_id, label, classes in self._overlay_hook_rows():
+                        yield SelectableRow(
+                            label,
+                            object_id=f"overlay:{group_id}",
+                            overlay_group=group_id,
+                            classes=classes,
+                        )
                 yield Input(
                     placeholder=self._composer_placeholder(),
                     id="composer",
@@ -527,6 +571,8 @@ class RenewedProductApp(App[None]):
 
     def select_object(self, object_id: str | None) -> bool:
         self.base_state = select_shell_object(self.base_state, object_id)
+        if object_id is not None:
+            self.active_overlay_group = None
         self._apply_search()
         if self.is_mounted:
             self.refresh(recompose=True)
@@ -544,6 +590,22 @@ class RenewedProductApp(App[None]):
         if self.is_mounted:
             self.refresh(recompose=True)
         return self.search_result
+
+    def select_overlay_group(self, group_id: str | None) -> bool:
+        if group_id is None:
+            changed = self.active_overlay_group is not None
+            self.active_overlay_group = None
+        elif group_id not in self._overlay_group_ids():
+            return False
+        elif self.active_overlay_group == group_id:
+            self.active_overlay_group = None
+            changed = True
+        else:
+            self.active_overlay_group = group_id
+            changed = True
+        if changed and self.is_mounted:
+            self.refresh(recompose=True)
+        return changed
 
     def execute_replay_command(self, text: str) -> ReplayShellCommandResult:
         raw = text.strip()
@@ -862,6 +924,11 @@ class RenewedProductApp(App[None]):
             self.run_worker(self.execute_composer_command(action_command))
             event.stop()
             return
+        overlay_group = getattr(event.widget, "overlay_group", None)
+        if overlay_group:
+            self.select_overlay_group(overlay_group)
+            event.stop()
+            return
         object_id = getattr(event.widget, "selection_object_id", None)
         if object_id:
             self.select_object(object_id)
@@ -895,9 +962,20 @@ class RenewedProductApp(App[None]):
         self.state = self.search_result.state
 
     def _secondary_shelf_class(self) -> str:
-        if self.search_result.active or self.state.selected_detail is not None:
+        if (
+            self.active_overlay_group is not None
+            or self.search_result.active
+            or self.state.selected_detail is not None
+        ):
             return "secondary-surface"
         return "secondary-surface hidden-secondary"
+
+    def _command_palette_rows(self) -> tuple[CommandPaletteRow, ...]:
+        return command_palette_rows(
+            self.base_state,
+            self.active_overlay_group,
+            search_query=self.search_query,
+        )
 
     def _secondary_action_rows(self) -> tuple[ActionRow, ...]:
         if self.state.selected_detail is None:
@@ -1001,7 +1079,7 @@ class RenewedProductApp(App[None]):
             classes.append("composer-selected")
         return " ".join(classes)
 
-    def _overlay_hook_rows(self) -> tuple[tuple[str, str], ...]:
+    def _overlay_hook_rows(self) -> tuple[tuple[str, str, str], ...]:
         selected_kind = (
             self.state.selected_detail.kind if self.state.selected_detail else ""
         )
@@ -1013,24 +1091,43 @@ class RenewedProductApp(App[None]):
         }
         return tuple(
             (
+                hook_group,
                 label,
                 " ".join(
                     (
                         "overlay-hook",
                         hook_class,
                         "overlay-hook-active" if active.get(hook_class) else "",
+                        (
+                            "overlay-hook-selected"
+                            if self.active_overlay_group == hook_group
+                            else ""
+                        ),
                     )
                 ).strip(),
             )
-            for label, hook_class in (
-                ("model", "overlay-model"),
-                ("session", "overlay-session"),
-                ("search", "overlay-search"),
-                ("artifacts", "overlay-artifacts"),
-                ("permissions", "overlay-permissions"),
-                ("selected", "overlay-selected"),
+            for hook_group, label, hook_class in (
+                ("model", "model", "overlay-model"),
+                ("session", "session", "overlay-session"),
+                ("search", "search", "overlay-search"),
+                ("artifacts", "artifacts", "overlay-artifacts"),
+                ("permissions", "permissions", "overlay-permissions"),
+                ("selected", "selected", "overlay-selected"),
             )
         )
+
+    def _overlay_group_ids(self) -> tuple[str, ...]:
+        return tuple(group_id for group_id, _, _ in self._overlay_hook_rows())
+
+    def _overlay_group_title(self, group_id: str) -> str:
+        return {
+            "model": "Model",
+            "session": "Session",
+            "search": "Search",
+            "artifacts": "Artifacts",
+            "permissions": "Permissions",
+            "selected": "Selected",
+        }.get(group_id, group_id.title())
 
     def _pending_permission_count(self) -> int:
         return sum(

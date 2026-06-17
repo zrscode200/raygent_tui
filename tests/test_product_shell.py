@@ -19,6 +19,7 @@ from raygent_tui.product import (
     ArtifactAvailableEvent,
     AssistantDeltaEvent,
     CatalogGroupRow,
+    CommandPaletteRow,
     GatewayLogEvent,
     GatewayReadyEvent,
     GoalActionCommand,
@@ -51,6 +52,7 @@ from raygent_tui.product import (
     artifact_catalog_rows,
     build_shell_state,
     catalog_group_rows,
+    command_palette_rows,
     default_fake_events,
     object_detail_for_id,
     object_navigation_rows,
@@ -3234,6 +3236,18 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(composer.placeholder, "Replay command or /search <query>")
             self.assertIn("Replay", str(app.query_one("#composer-context").render()))
             self.assertEqual(len(hooks), 6)
+            self.assertTrue(all(isinstance(hook, SelectableRow) for hook in hooks))
+            self.assertEqual(
+                tuple(hook.overlay_group for hook in hooks),
+                (
+                    "model",
+                    "session",
+                    "search",
+                    "artifacts",
+                    "permissions",
+                    "selected",
+                ),
+            )
             self.assertTrue(
                 {
                     "overlay-model",
@@ -3244,6 +3258,103 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
                     "overlay-selected",
                 }.issubset(hook_classes)
             )
+
+    async def test_overlay_hooks_open_palette_without_clearing_context(self) -> None:
+        app = RenewedProductApp(search_query="artifact")
+        artifact_detail = object_detail_for_id(app.base_state, "artifact-001")
+        self.assertIsNotNone(artifact_detail)
+        self.assertTrue(app.select_object("artifact-001"))
+
+        async with app.run_test() as pilot:
+            hook = next(
+                row for row in app.query(".overlay-hook")
+                if row.has_class("overlay-artifacts")
+            )
+            clicked = await pilot.click(hook)
+            await pilot.pause()
+
+            self.assertTrue(clicked)
+            self.assertEqual(app.active_overlay_group, "artifacts")
+            self.assertEqual(app.search_query, "artifact")
+            self.assertEqual(app.state.selected_object_id, artifact_detail.object_key)
+            active_hook = next(
+                row for row in app.query(".overlay-hook")
+                if row.has_class("overlay-artifacts")
+            )
+            self.assertTrue(active_hook.has_class("overlay-hook-selected"))
+            rendered = "\n".join(str(widget.render()) for widget in app.query(Static))
+            self.assertIn("Command Palette: Artifacts", rendered)
+            self.assertIn("/artifacts", rendered)
+            self.assertIn("/export selected", rendered)
+            palette_rows = tuple(
+                row for row in app.query(SelectableRow)
+                if row.has_class("palette-command")
+            )
+            self.assertTrue(palette_rows)
+            self.assertTrue(
+                any(
+                    isinstance(row, SelectableRow)
+                    and row.action_command == "/export selected"
+                    for row in palette_rows
+                )
+            )
+
+            clicked_again = await pilot.click(
+                next(
+                    row for row in app.query(".overlay-hook")
+                    if row.has_class("overlay-artifacts")
+                )
+            )
+            await pilot.pause()
+
+            self.assertTrue(clicked_again)
+            self.assertIsNone(app.active_overlay_group)
+            self.assertEqual(app.search_query, "artifact")
+            self.assertEqual(app.state.selected_object_id, artifact_detail.object_key)
+
+    def test_command_palette_rows_group_safe_commands(self) -> None:
+        state = select_shell_object(build_shell_state(default_fake_events()), "artifact-001")
+
+        artifact_rows = command_palette_rows(state, "artifacts")
+        search_rows = command_palette_rows(state, "search", search_query="artifact")
+
+        self.assertTrue(all(isinstance(row, CommandPaletteRow) for row in artifact_rows))
+        self.assertIn(
+            ("Artifacts", "/artifacts", True),
+            tuple((row.label, row.command, row.enabled) for row in artifact_rows),
+        )
+        self.assertIn(
+            ("Export Selected Artifact", "/export selected", True),
+            tuple((row.label, row.command, row.enabled) for row in artifact_rows),
+        )
+        self.assertIn(
+            ("Show Matches", "/matches", True),
+            tuple((row.label, row.command, row.enabled) for row in search_rows),
+        )
+        self.assertEqual(command_palette_rows(state, "missing"), ())
+
+    async def test_disabled_palette_rows_are_inert(self) -> None:
+        app = RenewedProductApp(search_query="artifact")
+        artifact_detail = object_detail_for_id(app.base_state, "artifact-001")
+        self.assertIsNotNone(artifact_detail)
+        self.assertTrue(app.select_object("artifact-001"))
+        self.assertTrue(app.select_overlay_group("model"))
+
+        async with app.run_test() as pilot:
+            disabled = next(
+                row for row in app.query(SelectableRow)
+                if row.has_class("palette-command")
+            )
+            self.assertIsNone(disabled.action_command)
+            self.assertEqual(disabled.selection_object_id, "")
+
+            clicked = await pilot.click(disabled)
+            await pilot.pause()
+
+            self.assertTrue(clicked)
+            self.assertEqual(app.active_overlay_group, "model")
+            self.assertEqual(app.search_query, "artifact")
+            self.assertEqual(app.state.selected_object_id, artifact_detail.object_key)
 
     async def test_live_composer_context_tracks_search_selection_and_permission(self) -> None:
         gateway = FakeCommandGateway()
@@ -3307,6 +3418,54 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("overlay-search", active_classes)
             self.assertIn("overlay-permissions", active_classes)
             self.assertIn("overlay-selected", active_classes)
+
+    async def test_permission_overlay_palette_executes_existing_command_path(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    capabilities=("prompt.submit", "permission.decide"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
+                PermissionRequestEvent(
+                    event_id="permission-request",
+                    seq=3,
+                    request_id="permission:write-1",
+                    tool_name="write_file",
+                    reason="needs write permission",
+                    session_id="sdk-live",
+                    input_summary="write README.md",
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live",
+        )
+        self.assertTrue(app.select_object("permission:write-1"))
+        self.assertTrue(app.select_overlay_group("permissions"))
+
+        async with app.run_test() as pilot:
+            allow = next(
+                row for row in app.query(SelectableRow)
+                if (
+                    row.has_class("palette-command")
+                    and row.action_command == "/allow selected"
+                )
+            )
+            clicked = await pilot.click(allow)
+            await pilot.pause()
+
+            self.assertTrue(clicked)
+            self.assertIsInstance(gateway.commands[0], PermissionDecisionCommand)
+            self.assertEqual(gateway.commands[0].request_id, "permission:write-1")
+            self.assertEqual(gateway.commands[0].decision, "allow")
 
     async def test_renewed_product_app_selects_object_and_refreshes_inspector(self) -> None:
         app = RenewedProductApp()
