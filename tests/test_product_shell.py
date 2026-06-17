@@ -3058,6 +3058,72 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Raygent - failed", rendered)
             self.assertIn("Raygent - cancelled", rendered)
 
+    async def test_assistant_messages_render_collapsed_turn_trails(self) -> None:
+        app = RenewedProductApp(
+            events=(
+                UserMessageEvent(
+                    event_id="user",
+                    seq=1,
+                    message_id="user-message",
+                    text="ship the shell",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                ),
+                AssistantDeltaEvent(
+                    event_id="assistant-stream",
+                    seq=2,
+                    message_id="assistant-stream",
+                    text="checking",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                ),
+                ToolStartedEvent(
+                    event_id="tool-start",
+                    seq=3,
+                    tool_call_id="tool-1",
+                    name="read_file",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                    input_summary="README.md",
+                ),
+                ToolFinishedEvent(
+                    event_id="tool-finish",
+                    seq=4,
+                    tool_call_id="tool-1",
+                    name="read_file",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                    output_summary="read 20 lines",
+                ),
+                ArtifactAvailableEvent(
+                    event_id="artifact-unscoped",
+                    seq=5,
+                    artifact_id="artifact-1",
+                    kind="summary",
+                    session_id="session-1",
+                    summary="unscoped artifact",
+                ),
+                AssistantResultEvent(
+                    event_id="assistant-done",
+                    seq=6,
+                    message_id="assistant-done",
+                    text="done",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                ),
+            )
+        )
+
+        async with app.run_test():
+            trails = tuple(app.query(".turn-trail"))
+            rendered = "\n".join(str(row.render()) for row in trails)
+
+            self.assertEqual(len(trails), 1)
+            self.assertIn("2 steps", rendered)
+            self.assertIn("tool: read_file", rendered)
+            self.assertNotIn("unscoped artifact", rendered)
+            self.assertEqual(tuple(app.query("#activity")), ())
+
     async def test_empty_conversation_states_use_specific_copy_and_classes(self) -> None:
         app = RenewedProductApp(events=(), mode_label="empty")
 

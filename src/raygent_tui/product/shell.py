@@ -30,6 +30,7 @@ from raygent_tui.product.shell_state import (
     SearchMatch,
     ShellSearchResult,
     TranscriptRow,
+    TurnTrailRow,
     build_shell_state,
     object_detail_for_id,
     search_shell_state,
@@ -323,6 +324,13 @@ class RenewedProductApp(App[None]):
         border-left: solid #2d3648;
     }
 
+    .turn-trail {
+        margin: 0 0 1 2;
+        padding: 0 1;
+        color: #aeb9cc;
+        border-left: solid #4a5568;
+    }
+
     .muted {
         color: #9aa8bb;
     }
@@ -411,12 +419,20 @@ class RenewedProductApp(App[None]):
             yield Static(self._status_text(), id="status-rule", markup=False)
             with VerticalScroll(id="conversation"):
                 if self.state.transcript:
+                    trails_by_message = self._conversation_trails_by_message()
                     for row in self.state.transcript:
                         yield SelectableRow(
                             self._conversation_message_text(row),
                             object_id=row.object_key,
                             classes=self._conversation_message_classes(row),
                         )
+                        trail = trails_by_message.get(row.object_key)
+                        if trail is not None:
+                            yield Static(
+                                self._turn_trail_text(trail),
+                                classes="turn-trail",
+                                markup=False,
+                            )
                 else:
                     yield Static(
                         self._empty_conversation_text(),
@@ -921,6 +937,28 @@ class RenewedProductApp(App[None]):
             f"message-{row.role} {status_class} "
             f"{self._selection_class(row.object_key)}"
         )
+
+    def _conversation_trails_by_message(self) -> dict[str, TurnTrailRow]:
+        latest_assistant_by_turn: dict[tuple[str, str], str] = {}
+        for row in self.state.transcript:
+            if row.role != "assistant" or not row.turn_id:
+                continue
+            latest_assistant_by_turn[(row.session_id, row.turn_id)] = row.object_key
+
+        trails: dict[str, TurnTrailRow] = {}
+        for trail in self.state.turn_trails:
+            if not trail.items:
+                continue
+            message_key = latest_assistant_by_turn.get(
+                (trail.session_id, trail.turn_id),
+            )
+            if message_key is not None:
+                trails[message_key] = trail
+        return trails
+
+    def _turn_trail_text(self, trail: TurnTrailRow) -> str:
+        unit = "step" if trail.item_count == 1 else "steps"
+        return f"{trail.item_count} {unit}: {trail.summary}"
 
     def _empty_conversation_text(self) -> str:
         if self.search_result.active:
