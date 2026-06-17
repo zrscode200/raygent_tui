@@ -64,6 +64,9 @@ The repo keeps the useful Raygent-facing foundation:
 - composer overlay command-palette rows for model, session, search, artifact,
   permission, and selected-object operations, routed through existing local
   command/action paths;
+- a Raygent TUI visual-system layer with frozen semantic theme tokens,
+  generated Textual CSS, compact/roomy terminal hooks, and ASCII-safe fallback
+  policy for shell chrome and long labels;
 - productized live workspace rows, visible live controls, clearer
   permission-decision details, and live/replay/demo workspace framing in the
   renewed shell;
@@ -239,6 +242,20 @@ selected-object overlays expose bounded direct rows over `/select`, `/matches`,
 `/artifacts`, `/export`, `/allow`, `/deny`, and selected action paths. Direct
 live permission allow/deny rows appear only when the shell has an attached live
 command runner plus permission-decision capability.
+RTUIR-019 defines the Raygent TUI visual-system contract for this renewed
+shell. `RaygentThemeColors`, `RaygentProductTheme`, and
+`RaygentTerminalFallbackPolicy` provide frozen semantic tokens for surfaces,
+roles, statuses, composer context, overlay groups, palette rows, focus,
+selection, and terminal-safe fallback text. `raygent_product_css(...)` generates
+the shell CSS from those tokens, including message, turn-trail, composer,
+overlay, secondary-shelf, compact, and roomy terminal hooks. Long shell chrome,
+palette/search labels, message role labels, and turn-trail summaries are
+bounded with ASCII fallback strings, while message bodies and exact inspector
+facts/details remain visible for operator copyability. This is a product visual
+layer only: it does not add provider clients, credential reads, network calls,
+new gateway commands, runtime lifecycle ownership, permission-policy changes,
+Raygent SDK behavior changes, Raygent source edits, terminal probing, or a
+required Nerd Font/private-use glyph dependency.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -515,3 +532,12 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     clients, credential reads, network calls, new gateway commands, runtime
     lifecycle ownership, raw body rendering, hidden reasoning exposure, daemon
     transport, Raygent source edits, or a stack change.
+19. Define the renewed Raygent visual system and terminal fallback layer. Done
+    for RTUIR-019: semantic theme tokens generate the product shell CSS,
+    message/trail/composer/overlay/secondary states share one visual contract,
+    compact and roomy terminal hooks constrain layout, ASCII-safe fallbacks
+    bound shell chrome and long labels, and exact inspector facts/details stay
+    copyable. This does not add command routing, provider/client construction,
+    credential reads, network calls, permission-policy changes, runtime
+    lifecycle ownership, Raygent SDK behavior changes, Raygent source edits,
+    terminal probing, or required special glyphs/fonts.

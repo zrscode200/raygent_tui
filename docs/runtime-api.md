@@ -148,6 +148,9 @@ workspace. The shell can render:
   objects, and pending permissions;
 - selectable overlay hook chips for model, session, search, artifact,
   permission, and selected-object command-palette groups;
+- generated visual-system styling from frozen semantic tokens for roles,
+  statuses, composer context, overlay groups, palette rows, selection, focus,
+  compact terminals, and roomy terminals;
 - product-owned rendered-state search and selection over safe rows.
 
 This shell can be constructed from explicit product events or a prebuilt shell
@@ -213,6 +216,22 @@ object rows reuse the selected `ActionRow` commands. The overlay surface does
 not add new gateway commands, provider/client construction, credential reads,
 network/model calls, runtime lifecycle ownership, daemon/socket transport, raw
 body rendering, or Raygent source behavior.
+
+RTUIR-019 adds the Raygent TUI visual-system layer for the renewed shell.
+`RaygentThemeColors`, `RaygentProductTheme`, and
+`RaygentTerminalFallbackPolicy` are frozen product contracts, and
+`raygent_product_css(...)` derives `RenewedProductApp.CSS` from those semantic
+tokens instead of scattered inline styling. The contract covers message,
+turn-trail, composer, overlay, palette, secondary-shelf, selected, focus,
+compact, and roomy terminal states. Terminal fallback behavior is explicit and
+portable: control labels and fallback strings are ASCII-safe, long chrome and
+row labels are bounded, message bodies and exact inspector facts/details remain
+visible, and the shell does not require Nerd Font/private-use glyphs or runtime
+terminal probing. This is presentation behavior only; it does not change
+command routing, provider/client construction, credential handling,
+network/model calls, permission policy, runtime lifecycle semantics, attached
+Raygent SDK behavior, Raygent source, daemon/socket transport, raw body
+rendering, or hidden reasoning exposure.
 
 Session handoff controls are also product-shell affordances. `Open Replay`
 calls `/open selected`, which returns a copyable replay command only when the
@@ -908,6 +927,13 @@ grouped command-palette rows for model, session, search, artifact, permission,
 and selected-object operations; model/provider choices remain metadata-only
 local preferences; and direct session/search/artifact/permission rows stay
 bounded and routed through existing local command/action paths.
+RTUIR-019 defines the renewed visual-system contract: semantic theme tokens
+generate shell CSS; message/trail/composer/overlay/secondary states share one
+token vocabulary; compact/roomy terminal hooks constrain layout; ASCII-safe
+fallback policy bounds shell chrome and long labels; exact inspector
+facts/details stay copyable; and no special glyph/font, terminal probing,
+runtime authority, provider, credential, permission, or Raygent SDK behavior
+change is introduced.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
