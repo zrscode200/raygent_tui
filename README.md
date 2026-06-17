@@ -67,6 +67,10 @@ The repo keeps the useful Raygent-facing foundation:
 - a Raygent TUI visual-system layer with frozen semantic theme tokens,
   generated Textual CSS, compact/roomy terminal hooks, and ASCII-safe fallback
   policy for shell chrome and long labels;
+- product-grade mounted visual QA for the renewed shell across fake,
+  replay/control, and live-like states, including desktop and narrow terminal
+  sizes, long streaming conversations, jump-to-live behavior, compact overlay
+  density, and resize-safe composer preservation;
 - productized live workspace rows, visible live controls, clearer
   permission-decision details, and live/replay/demo workspace framing in the
   renewed shell;
@@ -256,6 +260,22 @@ layer only: it does not add provider clients, credential reads, network calls,
 new gateway commands, runtime lifecycle ownership, permission-policy changes,
 Raygent SDK behavior changes, Raygent source edits, terminal probing, or a
 required Nerd Font/private-use glyph dependency.
+RTUIR-020 hardens that renewed shell with product-grade mounted visual QA and
+polish. Tests now mount fake, replay/search, selected replay artifact, and
+live-like permission states at desktop `(120, 36)` and narrow `(64, 18)`
+Textual sizes. Long streaming conversations preserve the conversation-first
+hierarchy, visible Raygent/user rhythm, attached turn trails, and local
+follow-live behavior. `Jump to live` is a product-local affordance and command:
+it resumes local scroll-follow state without submitting prompts, dispatching a
+gateway command, or mutating Raygent runtime state. Compact/roomy workspace
+classes are selected from Textual viewport width; at 80 columns or narrower the
+shell uses compact overlay/palette density, focusable/clickable rows, ASCII
+fallback labels, and in-place resize updates that preserve composer input
+state. This QA layer uses mounted structure/state assertions rather than
+screenshots or pixel checks, and it still does not add terminal probing,
+provider clients, credential reads, network calls, new runtime authority,
+permission-policy changes, Raygent source edits, or raw hidden-content
+rendering.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -541,3 +561,14 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     credential reads, network calls, permission-policy changes, runtime
     lifecycle ownership, Raygent SDK behavior changes, Raygent source edits,
     terminal probing, or required special glyphs/fonts.
+20. Harden the renewed shell with product-grade visual QA and polish. Done for
+    RTUIR-020: mounted fake/replay/live-like fixtures cover desktop and narrow
+    Textual sizes; long streaming conversations preserve role rhythm, turn
+    trails, and follow-live behavior; jump-to-live remains local UI state;
+    compact/roomy density is viewport-driven and resize-safe; compact overlays
+    remain focusable, clickable, bounded, and ASCII-safe; and old peer
+    dashboard regions stay absent. This does not add screenshots, pixel visual
+    regression tooling, terminal probing, provider/client construction,
+    credential reads, network calls, command/gateway authority expansion,
+    runtime lifecycle ownership, permission-policy changes, Raygent source
+    edits, raw body rendering, or hidden reasoning exposure.

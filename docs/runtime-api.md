@@ -233,6 +233,23 @@ network/model calls, permission policy, runtime lifecycle semantics, attached
 Raygent SDK behavior, Raygent source, daemon/socket transport, raw body
 rendering, or hidden reasoning exposure.
 
+RTUIR-020 adds the product-grade mounted visual QA and polish contract on top
+of that visual system. The shell is mounted through deterministic Textual tests
+for fake, replay/search, selected replay artifact, and live-like permission
+states at desktop `(120, 36)` and narrow `(64, 18)` sizes. Long-content tests
+verify that streaming assistant rows, completed rows, turn trails, and message
+bodies stay in the conversation stream. Follow-live and `Jump to live` are
+local product state and local command handling; they do not submit prompts,
+dispatch gateway commands, or mutate Raygent runtime/session state. Compact
+mode is selected from viewport width at 80 columns or narrower, adds bounded
+overlay/palette density, keeps rows focusable and clickable for mouse and
+keyboard fallback, and updates density classes in place on resize so composer
+input state is preserved. The QA contract uses mounted structure/state checks,
+not screenshots, pixel assertions, terminal probing, special glyphs, provider
+clients, credential reads, network/model calls, runtime authority changes,
+permission-policy changes, Raygent source edits, raw body rendering, or hidden
+reasoning exposure.
+
 Session handoff controls are also product-shell affordances. `Open Replay`
 calls `/open selected`, which returns a copyable replay command only when the
 selected session already carries a safe transcript path in metadata. `Resume
@@ -934,6 +951,12 @@ fallback policy bounds shell chrome and long labels; exact inspector
 facts/details stay copyable; and no special glyph/font, terminal probing,
 runtime authority, provider, credential, permission, or Raygent SDK behavior
 change is introduced.
+RTUIR-020 closes the product-grade visual QA and polish pass: mounted
+fake/replay/live-like fixtures cover desktop and narrow terminal sizes; long
+streaming conversations preserve conversation-first hierarchy and follow-live
+behavior; jump-to-live is local UI state; compact/roomy density is
+viewport-driven and resize-safe; compact overlays remain bounded, focusable,
+clickable, and ASCII-safe; and old peer dashboard regions stay absent.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
