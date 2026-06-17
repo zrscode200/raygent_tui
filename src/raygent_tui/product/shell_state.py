@@ -109,6 +109,7 @@ class TranscriptRow:
     streaming: bool = False
     status: TranscriptStatus = "complete"
     session_id: str = ""
+    turn_id: str = ""
 
     @property
     def object_key(self) -> str:
@@ -123,6 +124,55 @@ class ActivityRow:
     event_id: str
     tone: ActivityTone = "info"
     object_key: str = ""
+    session_id: str = ""
+    turn_id: str = ""
+    source: str = "activity"
+
+
+@dataclass(frozen=True)
+class TurnTrailItem:
+    object_id: str
+    object_key: str
+    label: str
+    detail: str
+    event_id: str
+    source: str
+    tone: ActivityTone = "info"
+    session_id: str = ""
+    turn_id: str = ""
+
+
+@dataclass(frozen=True)
+class TurnTrailRow:
+    session_id: str
+    turn_id: str
+    event_id: str
+    message_object_keys: tuple[str, ...] = ()
+    items: tuple[TurnTrailItem, ...] = ()
+
+    @property
+    def object_id(self) -> str:
+        return self.turn_id
+
+    @property
+    def object_key(self) -> str:
+        return _object_key("turn", self.turn_id, session_id=self.session_id)
+
+    @property
+    def item_count(self) -> int:
+        return len(self.items)
+
+    @property
+    def label(self) -> str:
+        return f"turn: {self.turn_id}"
+
+    @property
+    def summary(self) -> str:
+        if not self.items:
+            return "conversation turn"
+        labels = tuple(item.label for item in self.items[:3])
+        suffix = "" if len(self.items) <= 3 else f" +{len(self.items) - 3}"
+        return ", ".join(labels) + suffix
 
 
 @dataclass(frozen=True)
@@ -432,6 +482,10 @@ class ProductShellState:
         return artifact_catalog_rows(self)
 
     @property
+    def turn_trails(self) -> tuple[TurnTrailRow, ...]:
+        return turn_trail_rows(self)
+
+    @property
     def catalog_groups(self) -> tuple[CatalogGroupRow, ...]:
         return catalog_group_rows(self)
 
@@ -589,6 +643,7 @@ def build_shell_state(
                     event_id=event.event_id,
                     status="sent",
                     session_id=event.session_id,
+                    turn_id=event.turn_id or "",
                 )
             )
             _upsert_object_detail(
@@ -613,6 +668,7 @@ def build_shell_state(
                     streaming=True,
                     status="streaming",
                     session_id=event.session_id,
+                    turn_id=event.turn_id or "",
                 )
             )
             _upsert_object_detail(
@@ -637,6 +693,7 @@ def build_shell_state(
                     streaming=False,
                     status=event.status,
                     session_id=event.session_id,
+                    turn_id=event.turn_id or "",
                 )
             )
             status = event.status
@@ -664,6 +721,9 @@ def build_shell_state(
                         event.tool_call_id,
                         session_id=event.session_id,
                     ),
+                    session_id=event.session_id,
+                    turn_id=event.turn_id or "",
+                    source="tool",
                 )
             )
             status = f"{event.name} running"
@@ -696,6 +756,9 @@ def build_shell_state(
                         event.tool_call_id,
                         session_id=event.session_id,
                     ),
+                    session_id=event.session_id,
+                    turn_id=event.turn_id or "",
+                    source="tool",
                 )
             )
             _upsert_object_detail(
@@ -730,6 +793,9 @@ def build_shell_state(
                         event.tool_call_id,
                         session_id=event.session_id,
                     ),
+                    session_id=event.session_id,
+                    turn_id=event.turn_id or "",
+                    source="tool",
                 )
             )
             _upsert_object_detail(
@@ -762,6 +828,9 @@ def build_shell_state(
                         event.request_id,
                         session_id=event.session_id,
                     ),
+                    session_id=event.session_id,
+                    turn_id=event.turn_id or "",
+                    source="permission",
                 )
             )
             status = "waiting for permission"
@@ -800,6 +869,9 @@ def build_shell_state(
                         event.request_id,
                         session_id=event.session_id,
                     ),
+                    session_id=event.session_id,
+                    turn_id=event.turn_id or "",
+                    source="permission",
                 )
             )
             status = f"permission {event.decision}"
@@ -834,6 +906,9 @@ def build_shell_state(
                         event.request_id,
                         session_id=event.session_id,
                     ),
+                    session_id=event.session_id,
+                    turn_id=event.turn_id or "",
+                    source="approval",
                 )
             )
             status = "waiting for approval"
@@ -867,6 +942,9 @@ def build_shell_state(
                         event.request_id,
                         session_id=event.session_id,
                     ),
+                    session_id=event.session_id,
+                    turn_id=event.turn_id or "",
+                    source="approval",
                 )
             )
             status = f"approval {event.decision}"
@@ -911,6 +989,9 @@ def build_shell_state(
                     event_id=event.event_id,
                     tone=_goal_tone(event.status),
                     object_key=row.object_key,
+                    session_id=event.session_id,
+                    turn_id=_metadata_turn_id(event.metadata),
+                    source="goal",
                 )
             )
             status = f"goal {event.status}"
@@ -949,6 +1030,9 @@ def build_shell_state(
                         object_id,
                         session_id=event.session_id,
                     ),
+                    session_id=event.session_id,
+                    turn_id=_metadata_turn_id(event.metadata),
+                    source="goal",
                 )
             )
             _upsert_object_detail(
@@ -996,6 +1080,9 @@ def build_shell_state(
                         event_id=event.event_id,
                         tone=_task_tone(row.state),
                         object_key=row.object_key,
+                        session_id=event.session_id,
+                        turn_id=_metadata_turn_id(metadata),
+                        source="task",
                     )
                 )
             elif event.object_kind == "worker":
@@ -1024,6 +1111,9 @@ def build_shell_state(
                         event_id=event.event_id,
                         tone=_task_tone(row.state),
                         object_key=row.object_key,
+                        session_id=event.session_id,
+                        turn_id=_metadata_turn_id(metadata),
+                        source="worker",
                     )
                 )
         elif isinstance(event, KernelEventObservedEvent):
@@ -1041,6 +1131,9 @@ def build_shell_state(
                     event_id=event.event_id,
                     tone=_notice_tone(event.severity),
                     object_key=object_key,
+                    session_id=event.session_id,
+                    turn_id=event.turn_id or "",
+                    source="kernel_event",
                 )
             )
             _upsert_object_detail(
@@ -1121,6 +1214,9 @@ def build_shell_state(
                         event.artifact_id,
                         session_id=event.session_id,
                     ),
+                    session_id=event.session_id,
+                    turn_id=_metadata_turn_id(artifact_metadata),
+                    source="artifact",
                 )
             )
             _upsert_object_detail(
@@ -1142,6 +1238,9 @@ def build_shell_state(
                     detail=event.snippet,
                     event_id=event.event_id,
                     object_key=object_key,
+                    session_id=event.session_id,
+                    turn_id=_metadata_turn_id(metadata),
+                    source="transcript_search",
                 )
             )
             _upsert_object_detail(
@@ -1624,6 +1723,57 @@ def session_continuity_rows(state: ProductShellState) -> tuple[SessionContinuity
 
 def artifact_catalog_rows(state: ProductShellState) -> tuple[ArtifactCatalogRow, ...]:
     return tuple(_artifact_catalog_row(row) for row in state.artifacts)
+
+
+def turn_trail_rows(state: ProductShellState) -> tuple[TurnTrailRow, ...]:
+    trail_order: list[tuple[str, str]] = []
+    message_keys: dict[tuple[str, str], list[str]] = {}
+    trail_items: dict[tuple[str, str], list[TurnTrailItem]] = {}
+    trail_event_ids: dict[tuple[str, str], str] = {}
+
+    def ensure_key(session_id: str, turn_id: str, event_id: str) -> tuple[str, str]:
+        key = (session_id, turn_id)
+        if key not in trail_event_ids:
+            trail_order.append(key)
+            trail_event_ids[key] = event_id
+        else:
+            trail_event_ids[key] = event_id
+        return key
+
+    for row in state.transcript:
+        if not row.turn_id:
+            continue
+        key = ensure_key(row.session_id, row.turn_id, row.event_id)
+        message_keys.setdefault(key, []).append(row.object_key)
+
+    for row in state.activity:
+        if not row.turn_id:
+            continue
+        key = ensure_key(row.session_id, row.turn_id, row.event_id)
+        trail_items.setdefault(key, []).append(
+            TurnTrailItem(
+                object_id=row.object_id,
+                object_key=_activity_object_key(row),
+                label=row.label,
+                detail=row.detail,
+                event_id=row.event_id,
+                source=row.source,
+                tone=row.tone,
+                session_id=row.session_id,
+                turn_id=row.turn_id,
+            )
+        )
+
+    return tuple(
+        TurnTrailRow(
+            session_id=session_id,
+            turn_id=turn_id,
+            event_id=trail_event_ids[(session_id, turn_id)],
+            message_object_keys=tuple(message_keys.get((session_id, turn_id), ())),
+            items=tuple(trail_items.get((session_id, turn_id), ())),
+        )
+        for session_id, turn_id in trail_order
+    )
 
 
 def catalog_group_rows(state: ProductShellState) -> tuple[CatalogGroupRow, ...]:
@@ -3210,6 +3360,13 @@ def _safe_metadata(
     return tuple(values)
 
 
+def _metadata_turn_id(metadata: tuple[tuple[str, object], ...]) -> str:
+    for key, value in _safe_metadata(metadata):
+        if key in {"turn_id", "runtime_provenance_turn_id"} and isinstance(value, str):
+            return value
+    return ""
+
+
 def _normalize_search_query(query: str | None) -> str:
     return " ".join((query or "").casefold().split())
 
@@ -3298,6 +3455,8 @@ __all__ = [
     "SessionRow",
     "ShellSearchResult",
     "TaskRow",
+    "TurnTrailItem",
+    "TurnTrailRow",
     "TranscriptRow",
     "TranscriptStatus",
     "WorkerRow",
@@ -3311,4 +3470,5 @@ __all__ = [
     "select_shell_object",
     "session_continuity_rows",
     "session_replay_handoff_command",
+    "turn_trail_rows",
 ]

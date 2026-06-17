@@ -95,6 +95,8 @@ from raygent_tui.product.shell_state import (
     ShellSearchResult,
     TranscriptRow,
     TranscriptStatus,
+    TurnTrailItem,
+    TurnTrailRow,
     WorkerRow,
     artifact_catalog_rows,
     build_shell_state,
@@ -105,6 +107,7 @@ from raygent_tui.product.shell_state import (
     search_shell_state,
     select_shell_object,
     session_continuity_rows,
+    turn_trail_rows,
 )
 
 __all__ = [
@@ -174,6 +177,8 @@ __all__ = [
     "TranscriptSearchCommand",
     "TranscriptRow",
     "TranscriptStatus",
+    "TurnTrailItem",
+    "TurnTrailRow",
     "TaskRow",
     "UserMessageEvent",
     "WorkerRow",
@@ -205,4 +210,5 @@ __all__ = [
     "task_output_reference_to_event",
     "transcript_events",
     "transcript_search_result_to_events",
+    "turn_trail_rows",
 ]

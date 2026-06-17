@@ -33,6 +33,7 @@ from raygent_tui.product import (
     TaskOutputInspectCommand,
     ToolFinishedEvent,
     TranscriptSearchCommand,
+    TurnTrailRow,
     UserMessageEvent,
     artifact_catalog_rows,
     build_shell_state,
@@ -45,6 +46,7 @@ from raygent_tui.product import (
     product_object_key,
     session_continuity_rows,
     transcript_events,
+    turn_trail_rows,
 )
 
 
@@ -271,6 +273,37 @@ class ProductContractTests(unittest.TestCase):
         [group] = catalog_group_rows(state)
         self.assertIsInstance(group, CatalogGroupRow)
         self.assertEqual(group.group_id, "artifacts")
+
+    def test_turn_trail_rows_are_exported_from_product_contract(self) -> None:
+        state = build_shell_state(
+            (
+                UserMessageEvent(
+                    event_id="user",
+                    seq=1,
+                    message_id="message-1",
+                    text="hello",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                ),
+                ToolFinishedEvent(
+                    event_id="tool",
+                    seq=2,
+                    tool_call_id="tool-1",
+                    name="read_file",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                    output_summary="read README.md",
+                ),
+            )
+        )
+
+        [trail] = turn_trail_rows(state)
+
+        self.assertIsInstance(trail, TurnTrailRow)
+        self.assertEqual(state.turn_trails, (trail,))
+        self.assertEqual(trail.turn_id, "turn-1")
+        self.assertEqual(trail.item_count, 1)
+        self.assertEqual(trail.items[0].source, "tool")
 
     def test_session_continuity_row_is_exported_from_product_contract(self) -> None:
         state = build_shell_state(

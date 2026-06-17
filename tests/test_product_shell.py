@@ -26,6 +26,7 @@ from raygent_tui.product import (
     GoalRuntimeEvent,
     GoalStatusEvent,
     InspectorSummary,
+    KernelEventObservedEvent,
     NavigationRow,
     DecisionChoice,
     ErrorEvent,
@@ -41,8 +42,10 @@ from raygent_tui.product import (
     SubmitPromptCommand,
     TaskOutputInspectCommand,
     TaskRow,
+    ToolFinishedEvent,
     ToolStartedEvent,
     TranscriptSearchCommand,
+    TurnTrailRow,
     UserMessageEvent,
     WorkerRow,
     artifact_catalog_rows,
@@ -56,6 +59,7 @@ from raygent_tui.product import (
     replay_workspace_to_events,
     session_continuity_rows,
     session_discovery_to_events,
+    turn_trail_rows,
 )
 from raygent_tui.product.shell import (
     ProductShellCommandRunner,
@@ -108,8 +112,114 @@ class ProductShellTests(unittest.TestCase):
         self.assertIn("Review this project", state.transcript[0].text)
         self.assertTrue(state.transcript[1].streaming)
         self.assertFalse(state.transcript[2].streaming)
+        self.assertEqual(
+            tuple(row.turn_id for row in state.transcript),
+            ("turn-001", "turn-001", "turn-001"),
+        )
         self.assertIn("permission: edit_file", tuple(row.label for row in state.activity))
         self.assertIn("artifact: summary", tuple(row.label for row in state.activity))
+
+    def test_turn_trails_group_safe_activity_by_supplied_turn_id(self) -> None:
+        state = build_shell_state(
+            (
+                UserMessageEvent(
+                    event_id="user",
+                    seq=1,
+                    message_id="user-message",
+                    text="ship the shell",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                ),
+                AssistantResultEvent(
+                    event_id="assistant",
+                    seq=2,
+                    message_id="assistant-message",
+                    text="done",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                ),
+                ToolStartedEvent(
+                    event_id="tool-start",
+                    seq=3,
+                    tool_call_id="tool-1",
+                    name="read_file",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                    input_summary="README.md",
+                ),
+                ToolFinishedEvent(
+                    event_id="tool-finish",
+                    seq=4,
+                    tool_call_id="tool-1",
+                    name="read_file",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                    output_summary="read 20 lines",
+                    duration_ms=12,
+                ),
+                PermissionRequestEvent(
+                    event_id="permission",
+                    seq=5,
+                    request_id="permission-1",
+                    tool_name="write_file",
+                    reason="needs write",
+                    session_id="session-1",
+                    turn_id="turn-1",
+                ),
+                ArtifactAvailableEvent(
+                    event_id="artifact-attached",
+                    seq=6,
+                    artifact_id="artifact-1",
+                    kind="task_output",
+                    session_id="session-1",
+                    summary="bounded output",
+                    metadata=(("turn_id", "turn-1"),),
+                ),
+                KernelEventObservedEvent(
+                    event_id="kernel",
+                    seq=7,
+                    kernel_event_id="kernel-1",
+                    session_id="session-1",
+                    event_type="tool.started",
+                    source="kernel",
+                    summary="tool started",
+                    turn_id="turn-1",
+                ),
+                ArtifactAvailableEvent(
+                    event_id="artifact-unattached",
+                    seq=8,
+                    artifact_id="artifact-2",
+                    kind="summary",
+                    session_id="session-1",
+                    summary="no turn id",
+                ),
+            )
+        )
+
+        [trail] = state.turn_trails
+
+        self.assertIsInstance(trail, TurnTrailRow)
+        self.assertEqual(turn_trail_rows(state), state.turn_trails)
+        self.assertEqual(trail.turn_id, "turn-1")
+        self.assertEqual(trail.session_id, "session-1")
+        self.assertEqual(trail.item_count, 5)
+        self.assertEqual(
+            tuple(row.turn_id for row in state.activity if row.object_id == "tool-1"),
+            ("turn-1", "turn-1"),
+        )
+        self.assertEqual(
+            trail.message_object_keys,
+            (
+                state.transcript[0].object_key,
+                state.transcript[1].object_key,
+            ),
+        )
+        self.assertEqual(
+            tuple(item.source for item in trail.items),
+            ("tool", "tool", "permission", "artifact", "kernel_event"),
+        )
+        self.assertIn("tool: read_file", trail.summary)
+        self.assertNotIn("artifact-2", tuple(item.object_id for item in trail.items))
 
     def test_diagnostic_logs_do_not_enter_transcript(self) -> None:
         events = (
