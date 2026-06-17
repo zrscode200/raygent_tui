@@ -7,7 +7,7 @@ from typing import Literal
 
 from textual import events
 from textual.app import App, ComposeResult
-from textual.containers import Container, Vertical, VerticalScroll
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.widgets import Footer, Header, Input, Static
 
 from raygent_tui.product.commands import (
@@ -244,9 +244,36 @@ class RenewedProductApp(App[None]):
         background: #10151d;
     }
 
+    #composer-dock {
+        height: 5;
+        margin: 0 1 1 1;
+        padding: 0 1;
+        border-top: solid #2d3648;
+        background: #111820;
+    }
+
+    #composer-context {
+        height: 1;
+        color: #c3cbd8;
+    }
+
+    #overlay-hooks {
+        height: 1;
+    }
+
+    .overlay-hook {
+        width: auto;
+        margin-right: 1;
+        color: #7f8da3;
+    }
+
+    .overlay-hook-active {
+        color: #f4c76a;
+    }
+
     #composer {
         height: 3;
-        margin: 0 1 1 1;
+        margin: 0;
     }
 
     .section-title {
@@ -463,10 +490,20 @@ class RenewedProductApp(App[None]):
                             )
                     else:
                         yield Static("No safe matches.", classes="muted")
-            yield Input(
-                placeholder=self._composer_placeholder(),
-                id="composer",
-            )
+            with Vertical(id="composer-dock"):
+                yield Static(
+                    self._composer_context_text(),
+                    id="composer-context",
+                    classes=self._composer_context_class(),
+                    markup=False,
+                )
+                with Horizontal(id="overlay-hooks"):
+                    for label, classes in self._overlay_hook_rows():
+                        yield Static(label, classes=classes, markup=False)
+                yield Input(
+                    placeholder=self._composer_placeholder(),
+                    id="composer",
+                )
         yield Footer()
 
     def select_object(self, object_id: str | None) -> bool:
@@ -893,6 +930,79 @@ class RenewedProductApp(App[None]):
     def _empty_conversation_class(self) -> str:
         return "empty-search" if self.search_result.active else "empty-ready"
 
+    def _composer_context_text(self) -> str:
+        bits = ["Live Raygent" if self.command_runner is not None else "Replay"]
+        pending_permissions = self._pending_permission_count()
+        if pending_permissions:
+            bits.append(f"{pending_permissions} permission waiting")
+        if self.search_result.active:
+            bits.append(f"search: {self._compact_label(self.search_result.query)}")
+        if self.state.selected_detail is not None:
+            detail = self.state.selected_detail
+            bits.append(
+                f"selected {detail.kind}: {self._compact_label(detail.object_id)}"
+            )
+        elif self.state.status:
+            bits.append(self.state.status)
+        return " | ".join(bits)
+
+    def _composer_context_class(self) -> str:
+        classes = ["composer-context"]
+        if self.command_runner is not None:
+            classes.append("composer-live")
+        else:
+            classes.append("composer-replay")
+        if self._pending_permission_count():
+            classes.append("composer-permission-waiting")
+        if self.search_result.active:
+            classes.append("composer-search-active")
+        if self.state.selected_detail is not None:
+            classes.append("composer-selected")
+        return " ".join(classes)
+
+    def _overlay_hook_rows(self) -> tuple[tuple[str, str], ...]:
+        selected_kind = (
+            self.state.selected_detail.kind if self.state.selected_detail else ""
+        )
+        active = {
+            "overlay-search": self.search_result.active,
+            "overlay-artifacts": selected_kind == "artifact",
+            "overlay-permissions": self._pending_permission_count() > 0,
+            "overlay-selected": bool(selected_kind),
+        }
+        return tuple(
+            (
+                label,
+                " ".join(
+                    (
+                        "overlay-hook",
+                        hook_class,
+                        "overlay-hook-active" if active.get(hook_class) else "",
+                    )
+                ).strip(),
+            )
+            for label, hook_class in (
+                ("model", "overlay-model"),
+                ("session", "overlay-session"),
+                ("search", "overlay-search"),
+                ("artifacts", "overlay-artifacts"),
+                ("permissions", "overlay-permissions"),
+                ("selected", "overlay-selected"),
+            )
+        )
+
+    def _pending_permission_count(self) -> int:
+        return sum(
+            1
+            for detail in self.state.object_details
+            if detail.kind == "permission" and "state: pending" in detail.lines
+        )
+
+    def _compact_label(self, value: str, *, max_length: int = 36) -> str:
+        if len(value) <= max_length:
+            return value
+        return f"{value[: max_length - 3]}..."
+
     def _safe_local_command(self, raw: str) -> ReplayShellCommandResult | None:
         if raw in {"/sessions", "sessions", "/artifacts", "artifacts"}:
             return self.execute_replay_command(raw)
@@ -926,15 +1036,8 @@ class RenewedProductApp(App[None]):
 
     def _composer_placeholder(self) -> str:
         if self.command_runner is not None:
-            return (
-                "Message Raygent; /objects /matches /select /refresh /abort /search "
-                "/transcript search /task-output inspect /artifacts /export /reset "
-                "/resume /allow selected /deny selected /goal"
-            )
-        return (
-            "Replay commands: /sessions, /objects, /matches, /select, /artifacts, "
-            "/search <query>, /export, /open, /resume, /reset"
-        )
+            return "Message Raygent or type / for commands"
+        return "Replay command or /search <query>"
 
     def _select_object_command(
         self,

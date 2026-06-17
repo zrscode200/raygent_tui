@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from textual.widgets import Static
+from textual.widgets import Input, Static
 
 from raygent_tui.adapters.discovery import DiscoveredSession, SessionDiscovery
 from raygent_tui.domain import SessionSummary
@@ -2962,6 +2962,98 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             search_empty = app.query_one(".conversation-empty", Static)
             self.assertTrue(search_empty.has_class("empty-search"))
             self.assertIn("No conversation messages match", str(search_empty.render()))
+
+    async def test_composer_dock_keeps_input_and_overlay_hooks(self) -> None:
+        app = RenewedProductApp()
+
+        async with app.run_test():
+            self.assertEqual(app.query_one("#composer-dock").id, "composer-dock")
+            self.assertEqual(app.query_one("#composer-context").id, "composer-context")
+            self.assertEqual(app.query_one("#overlay-hooks").id, "overlay-hooks")
+            composer = app.query_one("#composer", Input)
+            hooks = tuple(app.query(".overlay-hook"))
+            hook_classes = {
+                class_name
+                for hook in hooks
+                for class_name in hook.classes
+            }
+
+            self.assertEqual(composer.placeholder, "Replay command or /search <query>")
+            self.assertIn("Replay", str(app.query_one("#composer-context").render()))
+            self.assertEqual(len(hooks), 6)
+            self.assertTrue(
+                {
+                    "overlay-model",
+                    "overlay-session",
+                    "overlay-search",
+                    "overlay-artifacts",
+                    "overlay-permissions",
+                    "overlay-selected",
+                }.issubset(hook_classes)
+            )
+
+    async def test_live_composer_context_tracks_search_selection_and_permission(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    capabilities=("prompt.submit", "permission.decide"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
+                PermissionRequestEvent(
+                    event_id="permission-request",
+                    seq=3,
+                    request_id="permission:write-1",
+                    tool_name="write_file",
+                    reason="needs write permission",
+                    session_id="sdk-live",
+                    input_summary="write README.md",
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live",
+            search_query="write",
+        )
+        self.assertTrue(app.select_object("permission:write-1"))
+
+        async with app.run_test():
+            context = app.query_one("#composer-context", Static)
+            context_text = str(context.render())
+            composer = app.query_one("#composer", Input)
+            active_hooks = tuple(
+                hook
+                for hook in app.query(".overlay-hook")
+                if hook.has_class("overlay-hook-active")
+            )
+            active_classes = {
+                class_name
+                for hook in active_hooks
+                for class_name in hook.classes
+            }
+
+            self.assertEqual(
+                composer.placeholder,
+                "Message Raygent or type / for commands",
+            )
+            self.assertTrue(context.has_class("composer-live"))
+            self.assertTrue(context.has_class("composer-permission-waiting"))
+            self.assertTrue(context.has_class("composer-search-active"))
+            self.assertTrue(context.has_class("composer-selected"))
+            self.assertIn("Live Raygent", context_text)
+            self.assertIn("1 permission waiting", context_text)
+            self.assertIn("search: write", context_text)
+            self.assertIn("selected permission: permission:write-1", context_text)
+            self.assertIn("overlay-search", active_classes)
+            self.assertIn("overlay-permissions", active_classes)
+            self.assertIn("overlay-selected", active_classes)
 
     async def test_renewed_product_app_selects_object_and_refreshes_inspector(self) -> None:
         app = RenewedProductApp()
