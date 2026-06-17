@@ -58,6 +58,7 @@ from raygent_tui.product import (
     model_provider_profile_rows,
     object_detail_for_id,
     object_navigation_rows,
+    raygent_product_css,
     search_shell_state,
     select_shell_object,
     replay_workspace_to_events,
@@ -3070,6 +3071,7 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         app = RenewedProductApp()
 
         async with app.run_test():
+            self.assertEqual(RenewedProductApp.CSS, raygent_product_css())
             self.assertEqual(app.query_one("#status-rule").id, "status-rule")
             self.assertEqual(app.query_one("#conversation").id, "conversation")
             self.assertEqual(app.query_one("#secondary-shelf").id, "secondary-shelf")

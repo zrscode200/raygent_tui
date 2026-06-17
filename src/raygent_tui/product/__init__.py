@@ -113,6 +113,12 @@ from raygent_tui.product.shell_state import (
     session_continuity_rows,
     turn_trail_rows,
 )
+from raygent_tui.product.theme import (
+    RAYGENT_DARK_THEME,
+    RaygentProductTheme,
+    RaygentThemeColors,
+    raygent_product_css,
+)
 
 __all__ = [
     "AbortTurnCommand",
@@ -160,9 +166,12 @@ __all__ = [
     "ProductEvent",
     "ProductLiveGateway",
     "ProductShellState",
+    "RAYGENT_DARK_THEME",
     "RefreshLiveCommand",
     "ReplayCapabilities",
     "ResumeSessionCommand",
+    "RaygentProductTheme",
+    "RaygentThemeColors",
     "RuntimeObjectEvent",
     "SearchMatch",
     "SelectObjectCommand",
@@ -208,6 +217,7 @@ __all__ = [
     "object_detail_for_id",
     "object_navigation_rows",
     "product_object_key",
+    "raygent_product_css",
     "replay_session_to_events",
     "replay_workspace_to_events",
     "runtime_identity_snapshot_to_events",

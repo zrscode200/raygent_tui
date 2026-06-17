@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError, fields
 import unittest
 
 from raygent_tui.product import (
@@ -22,8 +23,10 @@ from raygent_tui.product import (
     PermissionDecisionCommand,
     PermissionRequestEvent,
     PermissionResultEvent,
+    RAYGENT_DARK_THEME,
     ModelProviderProfileRow,
     ProductObjectKey,
+    RaygentThemeColors,
     RefreshLiveCommand,
     ResumeSessionCommand,
     RuntimeObjectEvent,
@@ -48,6 +51,7 @@ from raygent_tui.product import (
     is_transcript_event,
     model_provider_profile_rows,
     product_object_key,
+    raygent_product_css,
     select_shell_object,
     session_continuity_rows,
     transcript_events,
@@ -56,6 +60,96 @@ from raygent_tui.product import (
 
 
 class ProductContractTests(unittest.TestCase):
+    def test_raygent_theme_tokens_are_frozen_semantic_and_balanced(self) -> None:
+        colors = RAYGENT_DARK_THEME.colors
+        token_names = {field.name for field in fields(RaygentThemeColors)}
+
+        self.assertEqual(RAYGENT_DARK_THEME.name, "raygent-dark")
+        self.assertTrue(all(getattr(colors, name) for name in token_names))
+        self.assertTrue(
+            {
+                "surface_canvas",
+                "surface_rule",
+                "surface_shelf",
+                "surface_composer",
+                "border_subtle",
+                "border_accent",
+                "text_primary",
+                "text_muted",
+                "role_user",
+                "role_assistant",
+                "status_streaming",
+                "status_failed",
+                "status_cancelled",
+                "success",
+                "warning",
+                "error",
+                "selection_bg",
+                "hover_bg",
+                "focus_bg",
+                "disabled",
+                "overlay_active",
+                "palette_border",
+            }.issubset(token_names)
+        )
+        self.assertEqual(
+            len(
+                {
+                    colors.role_user,
+                    colors.role_assistant,
+                    colors.status_streaming,
+                    colors.success,
+                    colors.error,
+                }
+            ),
+            5,
+        )
+        self.assertNotIn(colors.overlay_active, {"#FFD700", "#FFBF00"})
+
+        with self.assertRaises(FrozenInstanceError):
+            colors.text_primary = "#ffffff"  # type: ignore[misc]
+
+    def test_raygent_theme_css_preserves_shell_vocabulary(self) -> None:
+        css = raygent_product_css()
+
+        for selector in (
+            "#status-rule",
+            "#conversation",
+            "#secondary-shelf",
+            "#composer-dock",
+            "#composer-context",
+            "#overlay-hooks",
+            ".overlay-hook",
+            ".overlay-hook-active",
+            ".overlay-hook-selected",
+            ".conversation-message",
+            ".message-user",
+            ".message-assistant",
+            ".message-streaming",
+            ".message-complete",
+            ".message-failed",
+            ".message-cancelled",
+            ".turn-trail",
+            ".palette-command",
+            ".selected",
+            ".selectable:focus",
+            ".palette-command.selected",
+            ".hidden-secondary",
+        ):
+            self.assertIn(selector, css)
+
+        for old_literal in (
+            "#111318",
+            "#1d2430",
+            "#4f7cff",
+            "#2d3648",
+            "#8fb3ff",
+        ):
+            self.assertNotIn(old_literal, css)
+
+        self.assertIn(RAYGENT_DARK_THEME.colors.border_accent, css)
+        self.assertIn(RAYGENT_DARK_THEME.colors.overlay_active, css)
+
     def test_event_serialization_keeps_event_type_channel_and_payload(self) -> None:
         event = GatewayReadyEvent(
             event_id="evt-001",
