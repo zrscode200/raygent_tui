@@ -985,7 +985,9 @@ class RenewedProductApp(App[None]):
             self.base_state,
             self.active_overlay_group,
             search_query=self.search_query,
+            search_matches=self.search_result.matches,
             preferred_provider_profile=self.preferred_provider_profile,
+            allow_live_permission_commands=self.command_runner is not None,
         )
 
     def _secondary_action_rows(self) -> tuple[ActionRow, ...]:

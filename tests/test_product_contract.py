@@ -318,9 +318,17 @@ class ProductContractTests(unittest.TestCase):
 
         self.assertTrue(artifact_rows)
         self.assertIsInstance(artifact_rows[0], CommandPaletteRow)
-        self.assertEqual(tuple(row.group_id for row in artifact_rows), ("artifacts", "artifacts"))
+        self.assertTrue(all(row.group_id == "artifacts" for row in artifact_rows))
         self.assertIn(
             ("Export Selected Artifact", "/export selected", True),
+            tuple((row.label, row.command, row.enabled) for row in artifact_rows),
+        )
+        self.assertIn(
+            (
+                "Select summary: artifact-001",
+                f"/select {state.artifacts[0].object_key}",
+                True,
+            ),
             tuple((row.label, row.command, row.enabled) for row in artifact_rows),
         )
         self.assertEqual(tuple(row.group_id for row in model_rows), ("model",) * 5)

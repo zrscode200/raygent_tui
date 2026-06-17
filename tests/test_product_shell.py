@@ -3414,6 +3414,101 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("current session profile", deepseek.detail)
         self.assertIn("DEEPSEEK_API_KEY", deepseek.detail)
 
+    def test_overlay_palettes_expose_bounded_direct_operation_rows(self) -> None:
+        state = build_shell_state(
+            (
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    provider_profile="deepseek",
+                    model="deepseek-v4-flash",
+                    capabilities=("prompt.submit", "permission.decide"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
+                ArtifactAvailableEvent(
+                    event_id="artifact-live",
+                    seq=3,
+                    artifact_id="artifact-1",
+                    kind="summary",
+                    session_id="sdk-live",
+                    status="available",
+                    summary="safe artifact summary",
+                ),
+                PermissionRequestEvent(
+                    event_id="permission-live",
+                    seq=4,
+                    request_id="permission:write-1",
+                    tool_name="write_file",
+                    reason="needs write",
+                    session_id="sdk-live",
+                ),
+            )
+        )
+
+        session_rows = command_palette_rows(state, "session")
+        artifact_rows = command_palette_rows(state, "artifacts")
+        inert_permission_rows = command_palette_rows(state, "permissions")
+        permission_rows = command_palette_rows(
+            state,
+            "permissions",
+            allow_live_permission_commands=True,
+        )
+        artifact = state.artifacts[0]
+        live_session = state.sessions[0]
+
+        self.assertIn(
+            (
+                f"Select {live_session.title}",
+                f"/select {live_session.object_key}",
+                True,
+            ),
+            tuple((row.label, row.command, row.selected) for row in session_rows),
+        )
+        self.assertIn(
+            (
+                f"Select {artifact.kind}: {artifact.artifact_id}",
+                f"/select {artifact.object_key}",
+            ),
+            tuple((row.label, row.command) for row in artifact_rows),
+        )
+        self.assertIn(
+            ("Allow permission:write-1", "/allow permission:write-1"),
+            tuple((row.label, row.command) for row in permission_rows),
+        )
+        self.assertIn(
+            ("Deny permission:write-1", "/deny permission:write-1"),
+            tuple((row.label, row.command) for row in permission_rows),
+        )
+        self.assertNotIn(
+            "/allow permission:write-1",
+            tuple(row.command for row in inert_permission_rows),
+        )
+
+    def test_search_overlay_palette_exposes_current_safe_matches(self) -> None:
+        result = search_shell_state(build_shell_state(default_fake_events()), "artifact")
+
+        rows = command_palette_rows(
+            result.state,
+            "search",
+            search_query=result.query,
+            search_matches=result.matches,
+        )
+        artifact_match = next(
+            match for match in result.matches if match.kind == "artifact"
+        )
+
+        self.assertIn(
+            (artifact_match.title, f"/select {artifact_match.object_key}"),
+            tuple((row.label, row.command) for row in rows),
+        )
+        self.assertTrue(all(row.command != "" for row in rows if row.enabled))
+
     async def test_disabled_palette_rows_are_inert(self) -> None:
         app = RenewedProductApp(search_query="artifact")
         artifact_detail = object_detail_for_id(app.base_state, "artifact-001")
@@ -3473,6 +3568,30 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(gateway.commands, [])
             context = app.query_one("#composer-context", Static)
             self.assertIn("preferred provider: OpenAI", str(context.render()))
+
+    async def test_search_overlay_palette_selects_current_match(self) -> None:
+        app = RenewedProductApp(search_query="artifact")
+        self.assertTrue(app.select_overlay_group("search"))
+
+        async with app.run_test() as pilot:
+            artifact_detail = object_detail_for_id(app.base_state, "artifact-001")
+            self.assertIsNotNone(artifact_detail)
+            assert artifact_detail is not None
+            row = next(
+                item
+                for item in app.query(SelectableRow)
+                if (
+                    item.has_class("palette-command")
+                    and item.action_command == f"/select {artifact_detail.object_key}"
+                )
+            )
+
+            result = await app.execute_composer_command(row.action_command or "")
+            await pilot.pause()
+
+            self.assertEqual(result.status, "ok")
+            self.assertEqual(app.state.selected_object_id, artifact_detail.object_key)
+            self.assertEqual(app.search_query, "artifact")
 
     async def test_live_composer_context_tracks_search_selection_and_permission(self) -> None:
         gateway = FakeCommandGateway()
@@ -3581,6 +3700,54 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
 
             self.assertTrue(clicked)
+            self.assertIsInstance(gateway.commands[0], PermissionDecisionCommand)
+            self.assertEqual(gateway.commands[0].request_id, "permission:write-1")
+            self.assertEqual(gateway.commands[0].decision, "allow")
+
+    async def test_permission_overlay_palette_exposes_direct_live_decision_rows(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    capabilities=("prompt.submit", "permission.decide"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
+                PermissionRequestEvent(
+                    event_id="permission-request",
+                    seq=3,
+                    request_id="permission:write-1",
+                    tool_name="write_file",
+                    reason="needs write permission",
+                    session_id="sdk-live",
+                    input_summary="write README.md",
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live",
+        )
+        self.assertTrue(app.select_overlay_group("permissions"))
+
+        async with app.run_test() as pilot:
+            allow = next(
+                row
+                for row in app.query(SelectableRow)
+                if (
+                    row.has_class("palette-command")
+                    and row.action_command == "/allow permission:write-1"
+                )
+            )
+            result = await app.execute_composer_command(allow.action_command or "")
+            await pilot.pause()
+
+            self.assertEqual(result.status, "ok")
             self.assertIsInstance(gateway.commands[0], PermissionDecisionCommand)
             self.assertEqual(gateway.commands[0].request_id, "permission:write-1")
             self.assertEqual(gateway.commands[0].decision, "allow")

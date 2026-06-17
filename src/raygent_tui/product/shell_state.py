@@ -1935,7 +1935,9 @@ def command_palette_rows(
     group_id: str | None,
     *,
     search_query: str = "",
+    search_matches: tuple[SearchMatch, ...] = (),
     preferred_provider_profile: str | None = None,
+    allow_live_permission_commands: bool = False,
 ) -> tuple[CommandPaletteRow, ...]:
     group = group_id if group_id in _COMMAND_PALETTE_GROUPS else ""
     if not group:
@@ -1948,11 +1950,18 @@ def command_palette_rows(
     if group == "session":
         return _session_palette_rows(state, search_query=search_query)
     if group == "search":
-        return _search_palette_rows(state, search_query=search_query)
+        return _search_palette_rows(
+            state,
+            search_query=search_query,
+            search_matches=search_matches,
+        )
     if group == "artifacts":
         return _artifact_palette_rows(state)
     if group == "permissions":
-        return _permission_palette_rows(state)
+        return _permission_palette_rows(
+            state,
+            allow_live_permission_commands=allow_live_permission_commands,
+        )
     if group == "selected":
         return _selected_palette_rows(state)
     return ()
@@ -3133,6 +3142,7 @@ def _runtime_object_action_rows(
 _COMMAND_PALETTE_GROUPS = frozenset(
     ("model", "session", "search", "artifacts", "permissions", "selected")
 )
+_COMMAND_PALETTE_PREVIEW_LIMIT = 4
 
 
 def _model_palette_rows(
@@ -3198,6 +3208,21 @@ def _session_palette_rows(
             enabled=bool(state.object_details),
         ),
     ]
+    for index, session in enumerate(
+        state.sessions[:_COMMAND_PALETTE_PREVIEW_LIMIT],
+        1,
+    ):
+        rows.append(
+            _palette_row(
+                "session",
+                f"session_{index}",
+                f"Select {session.title}",
+                _session_palette_detail(session),
+                command=_select_command(session.object_key),
+                tone="primary" if session.session_id == state.session_id else "normal",
+                selected=session.session_id == state.session_id,
+            )
+        )
     for action_id in (
         "action.refresh",
         "action.abort",
@@ -3215,9 +3240,10 @@ def _search_palette_rows(
     state: ProductShellState,
     *,
     search_query: str,
+    search_matches: tuple[SearchMatch, ...],
 ) -> tuple[CommandPaletteRow, ...]:
     search_active = bool(search_query.strip())
-    return (
+    rows: list[CommandPaletteRow] = [
         _palette_row(
             "search",
             "query",
@@ -3240,14 +3266,28 @@ def _search_palette_rows(
             enabled=search_active,
             tone="primary" if search_active else "disabled",
         ),
-        _reset_palette_row("search", state, search_query=search_query),
-    )
+    ]
+    for index, match in enumerate(
+        search_matches[:_COMMAND_PALETTE_PREVIEW_LIMIT],
+        1,
+    ):
+        rows.append(
+            _palette_row(
+                "search",
+                f"match_{index}",
+                match.title,
+                _compact_detail(match.excerpt),
+                command=_select_command(match.object_key),
+            )
+        )
+    rows.append(_reset_palette_row("search", state, search_query=search_query))
+    return tuple(rows)
 
 
 def _artifact_palette_rows(state: ProductShellState) -> tuple[CommandPaletteRow, ...]:
     selected = state.selected_detail
     selected_artifact = selected if selected is not None and selected.kind == "artifact" else None
-    return (
+    rows: list[CommandPaletteRow] = [
         _palette_row(
             "artifacts",
             "list",
@@ -3270,22 +3310,85 @@ def _artifact_palette_rows(state: ProductShellState) -> tuple[CommandPaletteRow,
             enabled=selected_artifact is not None,
             tone="primary" if selected_artifact is not None else "disabled",
         ),
-    )
+    ]
+    for index, artifact in enumerate(
+        state.artifacts[:_COMMAND_PALETTE_PREVIEW_LIMIT],
+        1,
+    ):
+        selected_row = (
+            state.selected_detail is not None
+            and state.selected_detail.object_key == artifact.object_key
+        )
+        rows.append(
+            _palette_row(
+                "artifacts",
+                f"artifact_{index}",
+                f"Select {artifact.kind}: {artifact.artifact_id}",
+                _artifact_palette_detail(artifact),
+                command=_select_command(artifact.object_key),
+                tone="primary" if selected_row else "normal",
+                selected=selected_row,
+            )
+        )
+    return tuple(rows)
 
 
 def _permission_palette_rows(
     state: ProductShellState,
+    *,
+    allow_live_permission_commands: bool,
 ) -> tuple[CommandPaletteRow, ...]:
-    rows = tuple(
+    rows = [
         _palette_row_from_action("permissions", row)
         for row in state.actions
         if row.action_id in {
             "action.permission.allow",
             "action.permission.deny",
         }
+    ]
+    can_decide = (
+        allow_live_permission_commands
+        and _active_session_has_capability(state, "permission.decide")
     )
+    for index, detail in enumerate(
+        _pending_permission_details(state)[:_COMMAND_PALETTE_PREVIEW_LIMIT],
+        1,
+    ):
+        selected_row = state.selected_object_id == detail.object_key
+        rows.append(
+            _palette_row(
+                "permissions",
+                f"permission_{index}",
+                f"Select Permission {detail.object_id}",
+                _permission_palette_detail(detail),
+                command=_select_command(detail.object_key),
+                tone="primary" if selected_row else "normal",
+                selected=selected_row,
+            )
+        )
+        if can_decide and detail.session_id == state.session_id:
+            rows.extend(
+                (
+                    _palette_row(
+                        "permissions",
+                        f"allow_{index}",
+                        f"Allow {detail.object_id}",
+                        "Route through existing /allow command path.",
+                        command=f"/allow {detail.object_id}",
+                        tone="primary",
+                    ),
+                    _palette_row(
+                        "permissions",
+                        f"deny_{index}",
+                        f"Deny {detail.object_id}",
+                        "Route through existing /deny command path.",
+                        command=f"/deny {detail.object_id}",
+                        tone="danger",
+                    ),
+                )
+            )
     if rows:
-        return rows
+        return tuple(rows)
     return (
         _palette_row(
             "permissions",
@@ -3333,6 +3436,66 @@ def _selected_palette_rows(state: ProductShellState) -> tuple[CommandPaletteRow,
         if _action_targets_selected(action):
             rows.append(_palette_row_from_action("selected", action))
     return tuple(rows)
+
+
+def _select_command(object_key: str) -> str:
+    return f"/select {object_key}"
+
+
+def _session_palette_detail(row: SessionRow) -> str:
+    parts = (
+        row.kind,
+        row.status or "unknown",
+        row.repo or row.provider_model or row.session_id,
+    )
+    return " | ".join(part for part in parts if part)
+
+
+def _artifact_palette_detail(row: ArtifactRow) -> str:
+    parts = (
+        row.status or "unknown",
+        row.summary or row.owner_id or row.session_id,
+    )
+    return _compact_detail(" | ".join(part for part in parts if part))
+
+
+def _permission_palette_detail(detail: ObjectDetail) -> str:
+    state_line = next(
+        (line for line in detail.lines if line.startswith("state: ")),
+        "",
+    )
+    tool_line = next(
+        (line for line in detail.lines if line.startswith("tool: ")),
+        "",
+    )
+    return _compact_detail(
+        " | ".join(line for line in (state_line, tool_line) if line)
+    )
+
+
+def _active_session_has_capability(
+    state: ProductShellState,
+    capability: str,
+) -> bool:
+    active = next(
+        (row for row in state.sessions if row.session_id == state.session_id),
+        None,
+    )
+    return active is not None and capability in active.capabilities
+
+
+def _pending_permission_details(state: ProductShellState) -> tuple[ObjectDetail, ...]:
+    return tuple(
+        detail
+        for detail in state.object_details
+        if detail.kind == "permission" and "state: pending" in detail.lines
+    )
+
+
+def _compact_detail(value: str, *, max_length: int = 96) -> str:
+    if len(value) <= max_length:
+        return value
+    return f"{value[: max_length - 3]}..."
 
 
 def _reset_palette_row(
