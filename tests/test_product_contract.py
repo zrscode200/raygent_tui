@@ -22,6 +22,7 @@ from raygent_tui.product import (
     PermissionDecisionCommand,
     PermissionRequestEvent,
     PermissionResultEvent,
+    ModelProviderProfileRow,
     ProductObjectKey,
     RefreshLiveCommand,
     ResumeSessionCommand,
@@ -45,6 +46,7 @@ from raygent_tui.product import (
     diagnostic_events,
     event_to_dict,
     is_transcript_event,
+    model_provider_profile_rows,
     product_object_key,
     select_shell_object,
     session_continuity_rows,
@@ -321,9 +323,56 @@ class ProductContractTests(unittest.TestCase):
             ("Export Selected Artifact", "/export selected", True),
             tuple((row.label, row.command, row.enabled) for row in artifact_rows),
         )
-        self.assertEqual(tuple(row.group_id for row in model_rows), ("model", "model"))
-        self.assertTrue(all(not row.enabled for row in model_rows))
+        self.assertEqual(tuple(row.group_id for row in model_rows), ("model",) * 5)
+        self.assertFalse(model_rows[0].enabled)
+        self.assertIn(
+            ("DeepSeek", "/model deepseek", True),
+            tuple((row.label, row.command, row.enabled) for row in model_rows),
+        )
         self.assertEqual(command_palette_rows(state, "missing"), ())
+
+    def test_model_provider_profile_rows_are_exported_from_product_contract(self) -> None:
+        state = build_shell_state(
+            (
+                GatewayReadyEvent(
+                    event_id="gateway",
+                    seq=1,
+                    session_id="session-1",
+                    provider_profile="deepseek",
+                    model="deepseek-v4-flash",
+                ),
+            )
+        )
+
+        rows = model_provider_profile_rows(state)
+        preferred_rows = model_provider_profile_rows(
+            state,
+            preferred_provider_profile="openai",
+        )
+        deepseek = next(row for row in rows if row.profile_id == "deepseek")
+        preferred_openai = next(
+            row for row in preferred_rows if row.profile_id == "openai"
+        )
+        current_deepseek = next(
+            row for row in preferred_rows if row.profile_id == "deepseek"
+        )
+
+        self.assertIsInstance(deepseek, ModelProviderProfileRow)
+        self.assertTrue(deepseek.current)
+        self.assertTrue(deepseek.selected)
+        self.assertEqual(deepseek.label, "DeepSeek")
+        self.assertEqual(deepseek.default_model, "deepseek-v4-flash")
+        self.assertEqual(
+            deepseek.default_provider,
+            "raygent_tui.providers.deepseek:build_provider",
+        )
+        self.assertEqual(deepseek.credential_hint, "DEEPSEEK_API_KEY")
+        self.assertIn("lazy Anthropic-compatible SDK client", deepseek.sdk_policy)
+        self.assertEqual(deepseek.command, "/model deepseek")
+        self.assertTrue(preferred_openai.selected)
+        self.assertFalse(preferred_openai.current)
+        self.assertTrue(current_deepseek.current)
+        self.assertFalse(current_deepseek.selected)
 
     def test_session_continuity_row_is_exported_from_product_contract(self) -> None:
         state = build_shell_state(

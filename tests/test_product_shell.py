@@ -28,6 +28,7 @@ from raygent_tui.product import (
     GoalStatusEvent,
     InspectorSummary,
     KernelEventObservedEvent,
+    ModelProviderProfileRow,
     NavigationRow,
     DecisionChoice,
     ErrorEvent,
@@ -54,6 +55,7 @@ from raygent_tui.product import (
     catalog_group_rows,
     command_palette_rows,
     default_fake_events,
+    model_provider_profile_rows,
     object_detail_for_id,
     object_navigation_rows,
     search_shell_state,
@@ -2886,6 +2888,38 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sessions.status, "ok")
         self.assertEqual(gateway.commands, [])
 
+    async def test_live_app_model_command_sets_local_preference_only(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    provider_profile="deepseek",
+                    model="deepseek-v4-flash",
+                    capabilities=("prompt.submit",),
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live",
+        )
+
+        result = await app.execute_composer_command("/model anthropic")
+        status = await app.execute_composer_command("/model")
+        missing = await app.execute_composer_command("/model missing")
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.command, "model")
+        self.assertEqual(app.preferred_provider_profile, "anthropic")
+        self.assertIn("local metadata only", result.detail)
+        self.assertEqual(status.status, "ok")
+        self.assertIn("current=deepseek", status.detail)
+        self.assertIn("preferred=anthropic", status.detail)
+        self.assertEqual(missing.status, "error")
+        self.assertEqual(app.preferred_provider_profile, "anthropic")
+        self.assertEqual(gateway.commands, [])
+
     async def test_live_app_composer_can_decide_selected_permission(self) -> None:
         gateway = FakeCommandGateway()
         app = RenewedProductApp(
@@ -3333,6 +3367,53 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(command_palette_rows(state, "missing"), ())
 
+    def test_model_overlay_palette_lists_provider_metadata(self) -> None:
+        state = build_shell_state(
+            (
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    provider_profile="deepseek",
+                    model="deepseek-v4-flash",
+                ),
+            )
+        )
+
+        rows = command_palette_rows(
+            state,
+            "model",
+            preferred_provider_profile="openai",
+        )
+        profile_rows = model_provider_profile_rows(
+            state,
+            preferred_provider_profile="openai",
+        )
+
+        self.assertTrue(all(isinstance(row, CommandPaletteRow) for row in rows))
+        self.assertTrue(
+            all(isinstance(row, ModelProviderProfileRow) for row in profile_rows)
+        )
+        self.assertEqual(
+            tuple(row.label for row in rows),
+            (
+                "Current Model",
+                "Custom provider",
+                "DeepSeek",
+                "OpenAI",
+                "Anthropic",
+            ),
+        )
+        self.assertEqual(rows[0].command, "")
+        self.assertFalse(rows[0].enabled)
+        openai = next(row for row in rows if row.label == "OpenAI")
+        deepseek = next(row for row in rows if row.label == "DeepSeek")
+        self.assertEqual(openai.command, "/model openai")
+        self.assertTrue(openai.selected)
+        self.assertIn("local preference", openai.detail)
+        self.assertIn("current session profile", deepseek.detail)
+        self.assertIn("DEEPSEEK_API_KEY", deepseek.detail)
+
     async def test_disabled_palette_rows_are_inert(self) -> None:
         app = RenewedProductApp(search_query="artifact")
         artifact_detail = object_detail_for_id(app.base_state, "artifact-001")
@@ -3355,6 +3436,43 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.active_overlay_group, "model")
             self.assertEqual(app.search_query, "artifact")
             self.assertEqual(app.state.selected_object_id, artifact_detail.object_key)
+
+    async def test_model_overlay_palette_sets_local_preference_only(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    provider_profile="deepseek",
+                    model="deepseek-v4-flash",
+                    capabilities=("prompt.submit",),
+                ),
+            ),
+            gateway=gateway,
+            mode_label="live",
+        )
+        self.assertTrue(app.select_overlay_group("model"))
+
+        async with app.run_test() as pilot:
+            openai = next(
+                row
+                for row in app.query(SelectableRow)
+                if (
+                    row.has_class("palette-command")
+                    and row.action_command == "/model openai"
+                )
+            )
+            self.assertIsNotNone(openai.action_command)
+            result = await app.execute_composer_command(openai.action_command or "")
+            await pilot.pause()
+
+            self.assertEqual(result.status, "ok")
+            self.assertEqual(app.preferred_provider_profile, "openai")
+            self.assertEqual(gateway.commands, [])
+            context = app.query_one("#composer-context", Static)
+            self.assertIn("preferred provider: OpenAI", str(context.render()))
 
     async def test_live_composer_context_tracks_search_selection_and_permission(self) -> None:
         gateway = FakeCommandGateway()

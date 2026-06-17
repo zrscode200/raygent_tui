@@ -26,6 +26,7 @@ from raygent_tui.product.events import ProductEvent
 from raygent_tui.product.shell_state import (
     ActionRow,
     CommandPaletteRow,
+    ModelProviderProfileRow,
     ObjectDetail,
     ProductShellState,
     SearchMatch,
@@ -34,6 +35,7 @@ from raygent_tui.product.shell_state import (
     TurnTrailRow,
     build_shell_state,
     command_palette_rows,
+    model_provider_profile_rows,
     object_detail_for_id,
     search_shell_state,
     select_shell_object,
@@ -401,6 +403,7 @@ class RenewedProductApp(App[None]):
         gateway: object | None = None,
         mode_label: str = "fake gateway",
         search_query: str | None = None,
+        preferred_provider_profile: str | None = None,
     ) -> None:
         if state is not None and events is not None:
             raise ValueError("pass either state or events, not both")
@@ -426,6 +429,7 @@ class RenewedProductApp(App[None]):
         self.state = self.search_result.state
         self.mode_label = mode_label
         self.active_overlay_group: str | None = None
+        self.preferred_provider_profile = preferred_provider_profile
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
@@ -483,7 +487,8 @@ class RenewedProductApp(App[None]):
                                 action_command=command,
                                 classes=(
                                     f"palette-command palette-{row.group_id} "
-                                    f"{row.tone}"
+                                    f"{row.tone} "
+                                    f"{'selected' if row.selected else ''}"
                                 ),
                             )
                     else:
@@ -638,6 +643,11 @@ class RenewedProductApp(App[None]):
                 state=self.state,
                 matches=self.search_result.matches,
             )
+        if raw in {"/model", "model"}:
+            return self._model_command_result("")
+        if raw.startswith("/model ") or raw.startswith("model "):
+            target = raw.removeprefix("/model").removeprefix("model").strip()
+            return self._model_command_result(target)
         if raw.startswith("/select ") or raw.startswith("select "):
             target = raw.removeprefix("/select").removeprefix("select").strip()
             return self._select_object_command(target, detail_prefix="replay")
@@ -975,6 +985,7 @@ class RenewedProductApp(App[None]):
             self.base_state,
             self.active_overlay_group,
             search_query=self.search_query,
+            preferred_provider_profile=self.preferred_provider_profile,
         )
 
     def _secondary_action_rows(self) -> tuple[ActionRow, ...]:
@@ -1051,6 +1062,11 @@ class RenewedProductApp(App[None]):
 
     def _composer_context_text(self) -> str:
         bits = ["Live Raygent" if self.command_runner is not None else "Replay"]
+        if self.preferred_provider_profile is not None:
+            bits.append(
+                "preferred provider: "
+                f"{self._preferred_provider_label(self.preferred_provider_profile)}"
+            )
         pending_permissions = self._pending_permission_count()
         if pending_permissions:
             bits.append(f"{pending_permissions} permission waiting")
@@ -1142,6 +1158,11 @@ class RenewedProductApp(App[None]):
         return f"{value[: max_length - 3]}..."
 
     def _safe_local_command(self, raw: str) -> ReplayShellCommandResult | None:
+        if raw in {"/model", "model"}:
+            return self._model_command_result("")
+        if raw.startswith("/model ") or raw.startswith("model "):
+            target = raw.removeprefix("/model").removeprefix("model").strip()
+            return self._model_command_result(target)
         if raw in {"/sessions", "sessions", "/artifacts", "artifacts"}:
             return self.execute_replay_command(raw)
         if raw in {"/objects", "objects"}:
@@ -1176,6 +1197,57 @@ class RenewedProductApp(App[None]):
         if self.command_runner is not None:
             return "Message Raygent or type / for commands"
         return "Replay command or /search <query>"
+
+    def _model_command_result(self, target: str) -> ReplayShellCommandResult:
+        rows = model_provider_profile_rows(
+            self.base_state,
+            preferred_provider_profile=self.preferred_provider_profile,
+        )
+        if not target:
+            choices = ", ".join(row.profile_id for row in rows)
+            current = next((row for row in rows if row.current), None)
+            preferred = next((row for row in rows if row.selected), None)
+            return ReplayShellCommandResult(
+                command="model",
+                status="ok",
+                detail=(
+                    f"current={current.profile_id if current else 'unknown'}; "
+                    f"preferred={preferred.profile_id if preferred else 'none'}; "
+                    f"choices={choices}"
+                ),
+                state=self.state,
+            )
+        resolved = _resolve_model_profile_target(rows, target)
+        if resolved is None:
+            choices = ", ".join(row.profile_id for row in rows)
+            return ReplayShellCommandResult(
+                command="model",
+                status="error",
+                detail=f"unknown provider profile: {target}; choices: {choices}",
+                state=self.state,
+            )
+        self.preferred_provider_profile = resolved.profile_id
+        if self.is_mounted:
+            self.refresh(recompose=True)
+        return ReplayShellCommandResult(
+            command="model",
+            status="ok",
+            detail=(
+                f"preferred provider profile: {resolved.label} "
+                "(local metadata only)"
+            ),
+            state=self.state,
+        )
+
+    def _preferred_provider_label(self, profile_id: str) -> str:
+        rows = model_provider_profile_rows(
+            self.base_state,
+            preferred_provider_profile=profile_id,
+        )
+        return next(
+            (row.label for row in rows if row.profile_id == profile_id),
+            profile_id,
+        )
 
     def _select_object_command(
         self,
@@ -1285,6 +1357,23 @@ def _matches_detail(result: ShellSearchResult) -> str:
     return (
         f"{result.match_count} match(es) for {result.query}: "
         f"{', '.join(values)}{suffix}"
+    )
+
+
+def _resolve_model_profile_target(
+    rows: tuple[ModelProviderProfileRow, ...],
+    target: str,
+) -> ModelProviderProfileRow | None:
+    normalized = target.strip().casefold()
+    if not normalized:
+        return None
+    return next(
+        (
+            row
+            for row in rows
+            if normalized in {row.profile_id.casefold(), row.label.casefold()}
+        ),
+        None,
     )
 
 

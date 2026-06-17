@@ -32,6 +32,7 @@ from raygent_tui.product.events import (
     UserMessageEvent,
 )
 from raygent_tui.product.metadata_safety import is_unsafe_metadata_key
+from raygent_tui.profiles import PROVIDER_PROFILES
 
 
 TranscriptRole = Literal["user", "assistant"]
@@ -366,6 +367,7 @@ class CommandPaletteRow:
     enabled: bool = True
     tone: ActionTone = "normal"
     source_action_id: str = ""
+    selected: bool = False
 
     @property
     def object_id(self) -> str:
@@ -385,6 +387,29 @@ class ObjectDetail:
     event_id: str
     session_id: str = ""
     object_key: str = ""
+
+
+@dataclass(frozen=True)
+class ModelProviderProfileRow:
+    profile_id: str
+    label: str
+    default_model: str
+    default_provider: str
+    credential_hint: str
+    sdk_policy: str
+    selected: bool = False
+    current: bool = False
+
+    @property
+    def command(self) -> str:
+        return f"/model {self.profile_id}"
+
+    @property
+    def summary(self) -> str:
+        return (
+            f"default model: {self.default_model}; "
+            f"credential: {self.credential_hint}; sdk: {self.sdk_policy}"
+        )
 
 
 @dataclass(frozen=True)
@@ -1910,12 +1935,16 @@ def command_palette_rows(
     group_id: str | None,
     *,
     search_query: str = "",
+    preferred_provider_profile: str | None = None,
 ) -> tuple[CommandPaletteRow, ...]:
     group = group_id if group_id in _COMMAND_PALETTE_GROUPS else ""
     if not group:
         return ()
     if group == "model":
-        return _model_palette_rows(state)
+        return _model_palette_rows(
+            state,
+            preferred_provider_profile=preferred_provider_profile,
+        )
     if group == "session":
         return _session_palette_rows(state, search_query=search_query)
     if group == "search":
@@ -1927,6 +1956,32 @@ def command_palette_rows(
     if group == "selected":
         return _selected_palette_rows(state)
     return ()
+
+
+def model_provider_profile_rows(
+    state: ProductShellState,
+    preferred_provider_profile: str | None = None,
+) -> tuple[ModelProviderProfileRow, ...]:
+    selected_profile = _selected_model_profile_id(
+        state,
+        preferred_provider_profile=preferred_provider_profile,
+    )
+    current_profile = _selected_model_profile_id(state, preferred_provider_profile=None)
+    rows: list[ModelProviderProfileRow] = []
+    for profile_id, profile in PROVIDER_PROFILES.items():
+        rows.append(
+            ModelProviderProfileRow(
+                profile_id=profile_id,
+                label=profile.label,
+                default_model=profile.default_model or "operator supplied",
+                default_provider=profile.default_provider or "operator supplied",
+                credential_hint=profile.credential_hint or "operator-owned",
+                sdk_policy=profile.provider_sdk_policy,
+                selected=profile_id == selected_profile,
+                current=profile_id == current_profile,
+            )
+        )
+    return tuple(rows)
 
 
 def inspector_summary_for_detail(detail: ObjectDetail) -> InspectorSummary:
@@ -3080,8 +3135,12 @@ _COMMAND_PALETTE_GROUPS = frozenset(
 )
 
 
-def _model_palette_rows(state: ProductShellState) -> tuple[CommandPaletteRow, ...]:
-    return (
+def _model_palette_rows(
+    state: ProductShellState,
+    *,
+    preferred_provider_profile: str | None,
+) -> tuple[CommandPaletteRow, ...]:
+    rows: list[CommandPaletteRow] = [
         _palette_row(
             "model",
             "current",
@@ -3090,15 +3149,28 @@ def _model_palette_rows(state: ProductShellState) -> tuple[CommandPaletteRow, ..
             enabled=False,
             tone="disabled",
         ),
-        _palette_row(
-            "model",
-            "settings",
-            "Model Settings",
-            "Model/provider overlay is staged for RTUIR-018B.",
-            enabled=False,
-            tone="disabled",
-        ),
-    )
+    ]
+    for profile in model_provider_profile_rows(
+        state,
+        preferred_provider_profile=preferred_provider_profile,
+    ):
+        detail = profile.summary
+        if profile.current:
+            detail = f"current session profile; {detail}"
+        elif profile.selected:
+            detail = f"local preference; {detail}"
+        rows.append(
+            _palette_row(
+                "model",
+                profile.profile_id,
+                profile.label,
+                detail,
+                command=profile.command,
+                tone="primary" if profile.selected else "normal",
+                selected=profile.selected,
+            )
+        )
+    return tuple(rows)
 
 
 def _session_palette_rows(
@@ -3320,6 +3392,7 @@ def _palette_row(
     enabled: bool = True,
     tone: ActionTone = "normal",
     source_action_id: str = "",
+    selected: bool = False,
 ) -> CommandPaletteRow:
     return CommandPaletteRow(
         group_id=group_id,
@@ -3330,6 +3403,7 @@ def _palette_row(
         enabled=enabled,
         tone=tone if enabled else "disabled",
         source_action_id=source_action_id,
+        selected=selected,
     )
 
 
@@ -3739,6 +3813,20 @@ def _provider_model(provider_profile: str | None, model: str | None) -> str:
     return f"{provider}:{model}" if model else provider
 
 
+def _selected_model_profile_id(
+    state: ProductShellState,
+    *,
+    preferred_provider_profile: str | None,
+) -> str:
+    if preferred_provider_profile in PROVIDER_PROFILES:
+        return preferred_provider_profile
+    provider = state.provider_model.split(":", 1)[0].strip().casefold()
+    for profile_id, profile in PROVIDER_PROFILES.items():
+        if provider in {profile_id.casefold(), profile.label.casefold()}:
+            return profile_id
+    return ""
+
+
 def _session_kind(
     capabilities: tuple[str, ...],
     *,
@@ -3803,6 +3891,7 @@ __all__ = [
     "DiagnosticRow",
     "GoalRow",
     "InspectorSummary",
+    "ModelProviderProfileRow",
     "ObjectDetail",
     "ProductShellState",
     "SearchMatch",
@@ -3821,6 +3910,7 @@ __all__ = [
     "catalog_group_rows",
     "command_palette_rows",
     "inspector_summary_for_detail",
+    "model_provider_profile_rows",
     "object_detail_for_id",
     "object_navigation_rows",
     "search_shell_state",
