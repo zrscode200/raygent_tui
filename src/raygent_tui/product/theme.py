@@ -189,9 +189,18 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         height: 1;
     }}
 
+    .terminal-compact #composer-actions {{
+        height: 1;
+    }}
+
     .terminal-compact .overlay-hook {{
         max-width: 10;
         padding: 0;
+    }}
+
+    .terminal-compact .composer-action {{
+        min-width: 8;
+        padding: 0 1;
     }}
 
     .terminal-compact .palette-command,
@@ -315,11 +324,57 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         text-style: bold;
     }}
 
+    #composer-actions {{
+        height: 1;
+        width: 100%;
+        min-width: 0;
+        overflow: hidden hidden;
+    }}
+
+    .composer-action {{
+        width: auto;
+        min-width: 10;
+        max-width: 16;
+        margin-right: 1;
+    }}
+
+    .composer-action-primary {{
+        background: {c.border_accent};
+        color: {c.surface_canvas};
+        text-style: bold;
+    }}
+
+    .composer-action-secondary {{
+        background: {c.surface_detail};
+        color: {c.text_secondary};
+    }}
+
+    #composer-submit {{
+        min-width: 10;
+    }}
+
+    #composer-clear {{
+        min-width: 10;
+    }}
+
     #composer {{
-        height: 3;
+        height: 5;
+        max-height: 8;
         width: 100%;
         min-width: 0;
         margin: 0;
+        border: solid {c.border_subtle};
+        background: {c.surface_canvas};
+        color: {c.text_primary};
+    }}
+
+    .terminal-compact #composer {{
+        height: 3;
+        max-height: 4;
+    }}
+
+    .composer-input {{
+        text-wrap: wrap;
     }}
 
     .section-title {{

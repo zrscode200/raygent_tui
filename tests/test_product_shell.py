@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from textual.widgets import Footer, Header, Input, Static
+from textual.widgets import Button, Footer, Header, Static, TextArea
 
 from raygent_tui.adapters.discovery import DiscoveredSession, SessionDiscovery
 from raygent_tui.domain import SessionSummary
@@ -3540,19 +3540,55 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(app.select_object(selected_key))
 
         async with app.run_test() as pilot:
-            composer = app.query_one("#composer", Input)
+            composer = app.query_one("#composer", TextArea)
             composer.focus()
             selected_before = app.state.selected_object_id
 
             await pilot.press("q")
             await pilot.press("x")
+            await pilot.press("enter")
+            await pilot.press("y")
             await pilot.pause()
 
             self.assertTrue(app.is_running)
-            self.assertEqual(composer.value, "qx")
+            self.assertEqual(composer.text, "qx\ny")
             self.assertEqual(gateway.commands, [])
             self.assertEqual(app.active_overlay_group, None)
             self.assertEqual(app.state.selected_object_id, selected_before)
+
+    async def test_multiline_composer_buttons_submit_and_clear_prompt_locally(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=_live_visual_events(),
+            gateway=gateway,
+            mode_label="live",
+        )
+
+        async with app.run_test() as pilot:
+            composer = app.query_one("#composer", TextArea)
+            submit = app.query_one("#composer-submit", Button)
+            clear = app.query_one("#composer-clear", Button)
+
+            composer.load_text("ship this\nwith details")
+            await pilot.click(submit)
+            await pilot.pause()
+
+            self.assertEqual(composer.text, "")
+            self.assertEqual(len(gateway.commands), 1)
+            self.assertIsInstance(gateway.commands[0], SubmitPromptCommand)
+            self.assertEqual(
+                gateway.commands[0].prompt,
+                "ship this\nwith details",
+            )
+
+            composer = app.query_one("#composer", TextArea)
+            clear = app.query_one("#composer-clear", Button)
+            composer.load_text("/search artifact\nnot submitted yet")
+            await pilot.click(clear)
+            await pilot.pause()
+
+            self.assertEqual(composer.text, "")
+            self.assertEqual(len(gateway.commands), 1)
 
     async def test_terminal_shell_uses_fallback_layout_classes(self) -> None:
         app = RenewedProductApp()
@@ -3632,8 +3668,8 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
 
         async with app.run_test(size=(120, 36)) as pilot:
             terminal_frame = app.query_one("#terminal-frame")
-            composer = app.query_one("#composer", Input)
-            composer.value = "draft prompt"
+            composer = app.query_one("#composer", TextArea)
+            composer.load_text("draft prompt")
 
             self.assertTrue(terminal_frame.has_class("terminal-roomy"))
             self.assertFalse(terminal_frame.has_class("terminal-compact"))
@@ -3641,16 +3677,16 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             await pilot.resize_terminal(64, 18)
             await pilot.pause()
 
-            self.assertIs(app.query_one("#composer", Input), composer)
-            self.assertEqual(composer.value, "draft prompt")
+            self.assertIs(app.query_one("#composer", TextArea), composer)
+            self.assertEqual(composer.text, "draft prompt")
             self.assertTrue(terminal_frame.has_class("terminal-compact"))
             self.assertFalse(terminal_frame.has_class("terminal-roomy"))
 
             await pilot.resize_terminal(120, 36)
             await pilot.pause()
 
-            self.assertIs(app.query_one("#composer", Input), composer)
-            self.assertEqual(composer.value, "draft prompt")
+            self.assertIs(app.query_one("#composer", TextArea), composer)
+            self.assertEqual(composer.text, "draft prompt")
             self.assertTrue(terminal_frame.has_class("terminal-roomy"))
             self.assertFalse(terminal_frame.has_class("terminal-compact"))
 
@@ -3830,7 +3866,8 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.query_one("#composer-dock").id, "composer-dock")
             self.assertEqual(app.query_one("#composer-context").id, "composer-context")
             self.assertEqual(app.query_one("#overlay-hooks").id, "overlay-hooks")
-            composer = app.query_one("#composer", Input)
+            composer = app.query_one("#composer", TextArea)
+            actions = tuple(app.query("#composer-actions Button"))
             hooks = tuple(app.query(".overlay-hook"))
             hook_classes = {
                 class_name
@@ -3839,6 +3876,10 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             }
 
             self.assertEqual(composer.placeholder, "Replay command or /search <query>")
+            self.assertEqual(
+                tuple(button.id for button in actions),
+                ("composer-submit", "composer-clear"),
+            )
             self.assertIn("Replay", str(app.query_one("#composer-context").render()))
             self.assertEqual(len(hooks), 6)
             self.assertTrue(all(isinstance(hook, SelectableRow) for hook in hooks))
@@ -4394,7 +4435,7 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test():
             context = app.query_one("#composer-context", Static)
             context_text = str(context.render())
-            composer = app.query_one("#composer", Input)
+            composer = app.query_one("#composer", TextArea)
             active_hooks = tuple(
                 hook
                 for hook in app.query(".overlay-hook")

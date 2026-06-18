@@ -9,7 +9,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
-from textual.widgets import Input, Static
+from textual.widgets import Button, Static, TextArea
 
 from raygent_tui.product.commands import (
     AbortTurnCommand,
@@ -442,9 +442,27 @@ class RenewedProductApp(App[None]):
                             overlay_group=group_id,
                             classes=classes,
                         )
-                yield Input(
+                with Horizontal(id="composer-actions"):
+                    yield Button(
+                        "Send",
+                        id="composer-submit",
+                        classes="composer-action composer-action-primary",
+                        compact=True,
+                    )
+                    yield Button(
+                        "Clear",
+                        id="composer-clear",
+                        classes="composer-action composer-action-secondary",
+                        compact=True,
+                    )
+                yield TextArea(
+                    "",
                     placeholder=self._composer_placeholder(),
+                    soft_wrap=True,
+                    show_line_numbers=False,
+                    tab_behavior="focus",
                     id="composer",
+                    classes="composer-input",
                 )
 
     def on_mount(self) -> None:
@@ -836,10 +854,16 @@ class RenewedProductApp(App[None]):
             self.select_object(object_id)
             event.stop()
 
-    async def on_input_submitted(self, event: Input.Submitted) -> None:
-        await self.execute_composer_command(event.value)
-        event.input.value = ""
-        event.stop()
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "composer-submit":
+            composer = self.query_one("#composer", TextArea)
+            await self.execute_composer_command(composer.text)
+            composer.clear()
+            event.stop()
+            return
+        if event.button.id == "composer-clear":
+            self.query_one("#composer", TextArea).clear()
+            event.stop()
 
     def _status_text(self) -> str:
         session_count = len(self.state.sessions)

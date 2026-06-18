@@ -145,9 +145,12 @@ workspace. The shell can render:
 - prompt-adjacent panels for explicitly opened selected-object details,
   selected-context actions, safe search matches, and command-palette rows, with
   local panel title/context styling plus a clickable `/panel close` affordance;
-- a composer dock around the existing `#composer` input with short live/replay
-  placeholders and context for live mode, replay mode, active search, selected
-  objects, and pending permissions;
+- a composer dock around a multiline `#composer` TextArea with short
+  live/replay placeholders and context for live mode, replay mode, active
+  search, selected objects, and pending permissions;
+- prompt-local `Send` and `Clear` buttons in `#composer-actions`; `Send`
+  submits the current multiline composer text through the existing command
+  runner, and `Clear` resets only the local composer;
 - selectable overlay hook chips for model, session, search, artifact,
   permission, and selected-object command-palette groups;
 - generated visual-system styling from frozen semantic tokens for roles,
@@ -265,6 +268,10 @@ existing safe item source/tone facts. A selected pending permission renders a
 `/allow selected` and `/deny selected` action rows. Panel close, search,
 jump-live, selected actions, and permission decisions remain local/product
 command results instead of Raygent transcript messages.
+RTUIR-022A replaces the single-line composer posture with a bounded multiline
+TextArea prompt stack. Ordinary letters and newlines remain composer text until
+the operator uses the prompt-local submit affordance; no app-owned global
+shortcut is added.
 
 Session handoff controls are also product-shell affordances. `Open Replay`
 calls `/open selected`, which returns a copyable replay command only when the
@@ -979,6 +986,9 @@ global hotkey chrome stay absent, the old workspace and persistent secondary
 shelf stay gone, prompt panels are transient, turn trails read as assistant
 turn flow, and pending permissions render prompt-adjacent modality with
 explicit local action rows.
+RTUIR-022A starts the Hermes function/feel translation by making the composer a
+multiline TextArea prompt stack with explicit Send/Clear actions, preserving
+the existing product command runner and runtime boundaries.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
