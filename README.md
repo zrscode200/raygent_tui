@@ -102,7 +102,7 @@ selected replay session by id:
 
 This shell renders the RTUIR-001B product contract through the renewed
 conversation-first Textual surface. The default mounted shape is a compact
-status rule, dominant selectable conversation scrollback, and a composer dock
+one-line status strip, dominant selectable conversation scrollback, and a composer dock
 around a multiline `#composer` TextArea. Selected details, search matches, and
 overlay commands stay hidden until explicitly opened, then render in a
 prompt-adjacent panel above the composer with a local title, context class, and
@@ -303,6 +303,14 @@ product error instead of being submitted to live Raygent as a prompt. When the
 composer starts with `/`, the prompt stack can show mouse-selectable completion
 rows that seed composer text without executing commands or adding app-wide
 hotkeys.
+RTUIR-022C turns the old two-line status block into a one-line Hermes-style
+status strip. The strip keeps Raygent identity, live/replay mode, workspace or
+session context, repo/cwd label, provider/model or preferred provider, current
+status, permission waits, supplied usage/context facts, and attached
+capabilities visible in bounded form. It derives only from product state and
+Raygent-supplied safe facts; it does not create provider clients, read
+credentials, invent usage counts, expand raw paths, or mutate Raygent runtime
+state.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -559,7 +567,7 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     adding a TUI-owned store, raw search engine, or Raygent lifecycle authority.
 16. Remove the v1/control-plane silhouette and establish the conversation shell.
     Done for RTUIR-016 and hardened by RTUIR-021: the default shell uses a
-    compact status rule, dominant selectable conversation rows, a terminal
+    one-line status strip, dominant selectable conversation rows, a terminal
     frame, a composer dock, and prompt-adjacent panels for opened details. This
     did not add Raygent source edits, provider/client construction, credential
     reads, network calls, runtime lifecycle ownership, raw body rendering,

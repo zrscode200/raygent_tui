@@ -50,6 +50,7 @@ from raygent_tui.product.shell_state import (
     select_shell_object,
     session_replay_handoff_command,
 )
+from raygent_tui.product.status_strip import build_status_strip_text
 from raygent_tui.product.theme import RAYGENT_DARK_THEME, raygent_product_css
 
 
@@ -920,26 +921,21 @@ class RenewedProductApp(App[None]):
         await self._sync_command_completion_panel()
 
     def _status_text(self) -> str:
-        session_count = len(self.state.sessions)
-        activity_count = len(self.state.activity)
-        object_count = len(self.state.object_navigation)
-        suffix = (
-            f"{session_count} session(s) | "
-            f"{activity_count} event(s) | "
-            f"{object_count} object(s)"
+        preferred_provider_label = (
+            self._preferred_provider_label(self.preferred_provider_profile)
+            if self.preferred_provider_profile is not None
+            else None
         )
-        status = self._compact_label(
-            self.state.status,
-            max_length=self.FALLBACKS.status_label_max,
-        )
-        return (
-            "Raygent"
-            f" | {self._compact_label(self._workspace_label(), max_length=28)}"
-            f" | {status}\n"
-            f"{self._compact_label(self.state.title, max_length=46)}"
-            f" | {self._compact_label(self.state.repo, max_length=38)}"
-            f" | {self._compact_label(self.state.provider_model, max_length=34)}"
-            f" | {suffix}"
+        return build_status_strip_text(
+            self.state,
+            workspace_label=self._workspace_label(),
+            mode_label=self.mode_label,
+            preferred_provider_label=preferred_provider_label,
+            live_attached=self.command_runner is not None,
+            follow_live=self.follow_live,
+            pending_permission_count=self._pending_permission_count(),
+            compact=self._compact_terminal_active(),
+            fallbacks=self.FALLBACKS,
         )
 
     def _selection_class(self, object_id: str) -> str:

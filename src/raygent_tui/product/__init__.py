@@ -124,6 +124,11 @@ from raygent_tui.product.shell_state import (
     session_continuity_rows,
     turn_trail_rows,
 )
+from raygent_tui.product.status_strip import (
+    StatusStripSegment,
+    build_status_strip_segments,
+    build_status_strip_text,
+)
 from raygent_tui.product.theme import (
     RAYGENT_DARK_THEME,
     RaygentProductTheme,
@@ -198,6 +203,7 @@ __all__ = [
     "SetModelProfileCommand",
     "ShellSearchResult",
     "StatusNoticeEvent",
+    "StatusStripSegment",
     "SubmitPromptCommand",
     "TaskOutputInspectCommand",
     "ToolFinishedEvent",
@@ -217,6 +223,8 @@ __all__ = [
     "artifact_catalog_rows",
     "artifact_summary_to_event",
     "build_shell_state",
+    "build_status_strip_segments",
+    "build_status_strip_text",
     "catalog_group_rows",
     "command_completion_rows",
     "command_help_lines",

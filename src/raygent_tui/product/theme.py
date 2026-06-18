@@ -168,7 +168,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     }}
 
     .terminal-compact #status-rule {{
-        height: 4;
+        height: 1;
         padding: 0 1;
     }}
 
@@ -223,14 +223,14 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     }}
 
     #status-rule {{
-        height: 3;
+        height: 1;
         width: 100%;
         min-width: 0;
         padding: 0 1;
         background: {c.surface_rule};
         border-bottom: solid {c.border_accent};
         overflow: hidden hidden;
-        text-wrap: wrap;
+        text-wrap: nowrap;
         text-overflow: ellipsis;
     }}
 

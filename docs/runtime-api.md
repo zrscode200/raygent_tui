@@ -137,8 +137,10 @@ and feeds read-only replay-discovery product events from `--base-dir`; with
 `--session-id`, it also opens the selected replay transcript in the same
 workspace. The shell can render:
 
-- a compact status rule with session, repo, provider/model, status, and safe
-  counts;
+- a one-line status strip with Raygent identity, live/replay mode,
+  workspace/session context, repo/cwd label, provider/model or preferred
+  provider, current status, permission waits, supplied usage/context facts, and
+  attached capability summary;
 - a dominant selectable conversation surface for user and Raygent messages,
   including visible streaming, complete, failed, and cancelled assistant
   treatment;
@@ -188,6 +190,15 @@ Unknown slash-looking input returns a local suggestion/error result and is not
 submitted to an attached Raygent session as a prompt. Slash completion rows are
 prompt-adjacent and mouse-selectable; selecting one seeds composer text without
 executing the command.
+
+RTUIR-022C replaces the old two-line status block with a single bounded status
+strip. The strip derives from `ProductShellState`, local shell mode, preferred
+provider preference, pending permission count, active session capabilities, and
+Raygent-supplied safe session/goal metadata. It displays usage/context only when
+those facts are already present, compacts long repo/cwd/model/session labels,
+and avoids raw local path expansion, raw task/tool output, hidden reasoning,
+secrets, provider/client construction, Raygent source edits, runtime lifecycle
+mutation, or permission-policy changes.
 
 RTUIR-016 removes the old peer-dashboard silhouette from the renewed Textual
 default view. It does not add provider clients, credential reads, network

@@ -2061,8 +2061,86 @@ class ProductShellTests(unittest.TestCase):
             mode_label="live sdk",
         )
 
-        self.assertIn("Demo workspace", demo._status_text())
-        self.assertIn("Live SDK workspace", live._status_text())
+        demo_status = demo._status_text()
+        live_status = live._status_text()
+
+        self.assertNotIn("\n", demo_status)
+        self.assertNotIn("\n", live_status)
+        self.assertIn("Demo workspace", demo_status)
+        self.assertIn("Live SDK workspace", live_status)
+        self.assertIn("demo", demo_status)
+        self.assertIn("live", live_status)
+
+    def test_live_status_strip_surfaces_session_context(self) -> None:
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    repo="/Users/example/raygent_TUI",
+                    provider_profile="deepseek",
+                    model="deepseek-chat",
+                    capabilities=(
+                        "prompt.submit",
+                        "turn.abort",
+                        "permission.decide",
+                        "transcript.search",
+                    ),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                    repo="/Users/example/raygent_TUI",
+                    provider_profile="deepseek",
+                    model="deepseek-chat",
+                    metadata=(("context_profile", "large"),),
+                ),
+                PermissionRequestEvent(
+                    event_id="permission-request",
+                    seq=3,
+                    request_id="permission:write-1",
+                    tool_name="write_file",
+                    reason="needs write permission",
+                    session_id="sdk-live",
+                ),
+                GoalStatusEvent(
+                    event_id="goal-status",
+                    seq=4,
+                    goal_id="goal-1",
+                    session_id="sdk-live",
+                    status="active",
+                    tokens_used=42,
+                    token_budget=100,
+                ),
+            ),
+            mode_label="live sdk",
+            preferred_provider_profile="openai",
+        )
+
+        status = app._status_text()
+
+        self.assertNotIn("\n", status)
+        self.assertIn("Raygent", status)
+        self.assertIn("live", status)
+        self.assertIn("Live SDK workspace", status)
+        self.assertIn("session sdk-live", status)
+        self.assertIn("repo raygent_TUI", status)
+        self.assertIn("model deepseek:deepseek-chat", status)
+        self.assertIn("permission 1", status)
+        self.assertIn("usage 42/100", status)
+        self.assertNotIn("/Users/example", status)
+
+        async def run_mounted_assertions() -> None:
+            async with app.run_test():
+                rendered = str(app.query_one("#status-rule", Static).render())
+
+                self.assertNotIn("\n", rendered)
+                self.assertIn("repo raygent_TUI", rendered)
+
+        asyncio.run(run_mounted_assertions())
 
     def test_replay_commands_list_search_and_reset(self) -> None:
         app = RenewedProductApp()
@@ -3110,7 +3188,7 @@ def _visual_shell_scenarios() -> tuple[VisualScenario, ...]:
         (
             "fake-default",
             RenewedProductApp,
-            ("Renewed Raygent session", "Raygent - streaming"),
+            ("Demo workspace", "Raygent - streaming"),
             False,
         ),
         (

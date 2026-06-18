@@ -39,6 +39,7 @@ from raygent_tui.product import (
     SessionInfoEvent,
     SetModelProfileCommand,
     SubmitPromptCommand,
+    StatusStripSegment,
     TaskOutputInspectCommand,
     ToolFinishedEvent,
     TranscriptSearchCommand,
@@ -46,6 +47,8 @@ from raygent_tui.product import (
     UserMessageEvent,
     artifact_catalog_rows,
     build_shell_state,
+    build_status_strip_segments,
+    build_status_strip_text,
     catalog_group_rows,
     command_completion_rows,
     command_help_lines,
@@ -243,6 +246,9 @@ class ProductContractTests(unittest.TestCase):
         ):
             self.assertIn(selector, css)
 
+        self.assertIn("height: 1;", css)
+        self.assertIn("text-wrap: nowrap;", css)
+
         self.assertLess(
             css.index(".prompt-panel-detail"),
             css.index(".prompt-panel-selected"),
@@ -277,6 +283,97 @@ class ProductContractTests(unittest.TestCase):
             self.assertIn(declaration, css)
         for forbidden in ("font-size:", "vw", "vh", "@media"):
             self.assertNotIn(forbidden, css)
+
+    def test_status_strip_helpers_are_exported_and_bounded(self) -> None:
+        state = build_shell_state(
+            (
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    repo="/Users/example/repo-with-a-long-name",
+                    provider_profile="deepseek",
+                    model="deepseek-chat",
+                    capabilities=(
+                        "prompt.submit",
+                        "turn.abort",
+                        "permission.decide",
+                    ),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                    repo="/Users/example/repo-with-a-long-name",
+                    provider_profile="deepseek",
+                    model="deepseek-chat",
+                    metadata=(("context_profile", "large"),),
+                ),
+                PermissionRequestEvent(
+                    event_id="permission-request",
+                    seq=3,
+                    request_id="permission:write",
+                    tool_name="write_file",
+                    reason="needs write permission",
+                    session_id="sdk-live",
+                ),
+                GoalStatusEvent(
+                    event_id="goal-status",
+                    seq=4,
+                    goal_id="goal-1",
+                    session_id="sdk-live",
+                    status="active",
+                    tokens_used=42,
+                    token_budget=100,
+                ),
+            )
+        )
+
+        segments = build_status_strip_segments(
+            state,
+            mode_label="live sdk",
+            live_attached=True,
+            pending_permission_count=1,
+        )
+        line = build_status_strip_text(
+            state,
+            mode_label="live sdk",
+            live_attached=True,
+            pending_permission_count=1,
+        )
+
+        self.assertTrue(
+            all(isinstance(segment, StatusStripSegment) for segment in segments)
+        )
+        self.assertNotIn("\n", line)
+        self.assertIn("Raygent", line)
+        self.assertIn("live", line)
+        self.assertIn("model deepseek:deepseek-chat", line)
+        self.assertIn("repo repo-with-a-long-name", line)
+        self.assertIn("permission 1", line)
+        self.assertIn("usage 42/100", line)
+        self.assertIn("caps prompt+abort+permission", line)
+        self.assertNotIn("/Users/example", line)
+
+        windows_state = build_shell_state(
+            (
+                GatewayReadyEvent(
+                    event_id="gateway-windows",
+                    seq=1,
+                    session_id="sdk-windows",
+                    repo=r"C:\Users\example\repo-name",
+                ),
+            )
+        )
+        windows_line = build_status_strip_text(
+            windows_state,
+            mode_label="live sdk",
+            live_attached=True,
+        )
+
+        self.assertIn("repo repo-name", windows_line)
+        self.assertNotIn(r"C:\Users\example", windows_line)
 
     def test_product_command_registry_drives_help_resolution_and_completion(self) -> None:
         definitions = {definition.name: definition for definition in PRODUCT_COMMAND_REGISTRY}
