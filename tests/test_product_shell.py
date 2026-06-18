@@ -4174,7 +4174,10 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
                 for class_name in hook.classes
             }
 
-            self.assertEqual(composer.placeholder, "Replay command or /search <query>")
+            self.assertEqual(
+                composer.placeholder,
+                "raygent> Replay command or /search <query>",
+            )
             self.assertEqual(
                 tuple(button.id for button in actions),
                 ("composer-submit", "composer-clear"),
@@ -4854,7 +4857,7 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(
                 composer.placeholder,
-                "Message Raygent or type / for commands",
+                "raygent> Message Raygent or type / for commands",
             )
             self.assertTrue(context.has_class("composer-live"))
             self.assertTrue(context.has_class("composer-permission-waiting"))

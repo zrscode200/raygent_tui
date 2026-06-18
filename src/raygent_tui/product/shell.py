@@ -249,8 +249,10 @@ class ConversationScroll(VerticalScroll):
 
 
 class RenewedProductApp(App[None]):
-    CSS = raygent_product_css()
-    FALLBACKS = RAYGENT_DARK_THEME.fallbacks
+    THEME = RAYGENT_DARK_THEME
+    CSS = raygent_product_css(THEME)
+    FALLBACKS = THEME.fallbacks
+    SKIN = THEME.skin
     COMPACT_WIDTH = 80
     USER_PREVIEW_HEAD_LINES = 2
     USER_PREVIEW_TAIL_LINES = 1
@@ -339,7 +341,7 @@ class RenewedProductApp(App[None]):
                             markup=False,
                         )
                         yield SelectableRow(
-                            "Close panel | /panel close",
+                            f"{self.SKIN.close_panel_label} | /panel close",
                             object_id="",
                             action_command="/panel close",
                             classes="prompt-panel-close muted",
@@ -358,7 +360,10 @@ class RenewedProductApp(App[None]):
                                     markup=False,
                                 )
                             if decision_panel.choices:
-                                yield Static("Choices", classes="section-title")
+                                yield Static(
+                                    self.SKIN.choices_label,
+                                    classes="section-title",
+                                )
                                 for choice in decision_panel.choices:
                                     command = choice.command if choice.enabled else None
                                     suffix = (
@@ -399,7 +404,10 @@ class RenewedProductApp(App[None]):
                                         ),
                                     )
                             else:
-                                yield Static("No commands for this overlay.", classes="muted")
+                                yield Static(
+                                    self.SKIN.no_commands_label,
+                                    classes="muted",
+                                )
                         elif self.state.selected_detail is not None:
                             yield Static(self.state.inspector_title, classes="section-title")
                             permission_modality = self._permission_modality_text()
@@ -411,7 +419,10 @@ class RenewedProductApp(App[None]):
                                 )
                             action_rows = self._prompt_panel_action_rows()
                             if action_rows:
-                                yield Static("Actions", classes="section-title")
+                                yield Static(
+                                    self.SKIN.actions_label,
+                                    classes="section-title",
+                                )
                                 for row in action_rows:
                                     command = self._action_row_command(row)
                                     suffix = (
@@ -477,7 +488,7 @@ class RenewedProductApp(App[None]):
                                 yield Static("No safe matches.", classes="muted")
                 if not self.follow_live:
                     yield SelectableRow(
-                        "Jump to live | resume latest conversation",
+                        f"{self.SKIN.jump_live_label} | resume latest conversation",
                         object_id="",
                         action_command="/jump-live",
                         classes="conversation-jump-live",
@@ -511,13 +522,13 @@ class RenewedProductApp(App[None]):
                         )
                 with Horizontal(id="composer-actions"):
                     yield Button(
-                        "Send",
+                        self.SKIN.send_label,
                         id="composer-submit",
                         classes="composer-action composer-action-primary",
                         compact=True,
                     )
                     yield Button(
-                        "Clear",
+                        self.SKIN.clear_label,
                         id="composer-clear",
                         classes="composer-action composer-action-secondary",
                         compact=True,
@@ -1146,7 +1157,9 @@ class RenewedProductApp(App[None]):
             max_length=self.FALLBACKS.palette_detail_max,
         )
         marker = "selected" if choice.selected else choice.tone
-        return f"{choice.label} | {detail} | {marker} | {suffix}"
+        return self.SKIN.inline_separator.join(
+            (choice.label, detail, marker, suffix)
+        )
 
     def _decision_choice_class(self, choice: DecisionPanelChoice) -> str:
         tone = choice.tone if choice.enabled else "disabled"
@@ -1175,14 +1188,14 @@ class RenewedProductApp(App[None]):
 
     def _conversation_role_label(self, row: TranscriptRow) -> str:
         if row.role == "user":
-            return "You - prompt preview"
+            return self.SKIN.user_preview_label
         if row.status == "streaming" or row.streaming:
-            return "Raygent - streaming response"
+            return self.SKIN.response_streaming_label
         if row.status == "failed":
-            return "Raygent - failed response"
+            return self.SKIN.response_failed_label
         if row.status == "cancelled":
-            return "Raygent - cancelled response"
-        return "Raygent response"
+            return self.SKIN.response_cancelled_label
+        return self.SKIN.response_label
 
     def _user_preview_text(self, row: TranscriptRow) -> str:
         role = self._compact_label(
@@ -1220,11 +1233,17 @@ class RenewedProductApp(App[None]):
 
     def _assistant_status_marker(self, row: TranscriptRow) -> str | None:
         if row.status == "failed":
-            return "Turn boundary | needs attention"
+            return self.SKIN.inline_separator.join(
+                (self.SKIN.turn_boundary_label, self.SKIN.turn_attention_label)
+            )
         if row.status == "cancelled":
-            return "Turn boundary | interrupted"
+            return self.SKIN.inline_separator.join(
+                (self.SKIN.turn_boundary_label, self.SKIN.turn_interrupted_label)
+            )
         if row.status == "streaming" or row.streaming:
-            return "Turn boundary | streaming"
+            return self.SKIN.inline_separator.join(
+                (self.SKIN.turn_boundary_label, self.SKIN.turn_streaming_label)
+            )
         return None
 
     def _conversation_message_classes(self, row: TranscriptRow) -> str:
@@ -1268,12 +1287,15 @@ class RenewedProductApp(App[None]):
     def _turn_trail_text(self, trail: TurnTrailRow) -> str:
         unit = "step" if trail.item_count == 1 else "steps"
         flow = self._turn_trail_flow_label(trail)
-        lines = [f"{flow} | {trail.item_count} {unit}"]
+        lines = [
+            self.SKIN.inline_separator.join((flow, f"{trail.item_count} {unit}"))
+        ]
         for item in trail.items[: self.TURN_FLOW_ITEM_LIMIT]:
             lines.append(self._turn_trail_item_text(item))
         omitted = trail.item_count - self.TURN_FLOW_ITEM_LIMIT
         if omitted > 0:
-            lines.append(f"More agent-loop rows omitted: {omitted}")
+            agent_loop = self.SKIN.agent_loop_label.casefold()
+            lines.append(f"More {agent_loop} rows omitted: {omitted}")
         boundary = self._turn_trail_boundary_text(trail)
         if boundary:
             lines.append(boundary)
@@ -1312,12 +1334,12 @@ class RenewedProductApp(App[None]):
             item.source == "permission" and item.tone == "waiting"
             for item in trail.items
         ):
-            return "Permission waiting"
+            return self.SKIN.permission_waiting_label
         if any(item.tone == "error" for item in trail.items):
-            return "Needs attention"
+            return self.SKIN.turn_attention_label.title()
         if any(item.source == "tool" for item in trail.items):
-            return "Agent loop"
-        return "Reasoning preview"
+            return self.SKIN.agent_loop_label
+        return self.SKIN.reasoning_preview_label
 
     def _turn_trail_item_text(self, item: object) -> str:
         source = str(getattr(item, "source", "") or "activity")
@@ -1325,7 +1347,7 @@ class RenewedProductApp(App[None]):
         detail = str(getattr(item, "detail", "") or "").strip()
         line_kind = self._turn_trail_item_kind(source)
         safe_label = self._compact_label(
-            label,
+            self._skin_tool_label(label) if source == "tool" else label,
             max_length=self.FALLBACKS.trail_summary_max,
         )
         if detail:
@@ -1333,39 +1355,62 @@ class RenewedProductApp(App[None]):
                 detail,
                 max_length=self.FALLBACKS.detail_line_max,
             )
-            return f"{line_kind} | {safe_label} | {safe_detail}"
-        return f"{line_kind} | {safe_label}"
+            return self.SKIN.inline_separator.join(
+                (line_kind, safe_label, safe_detail)
+            )
+        return self.SKIN.inline_separator.join((line_kind, safe_label))
 
     def _turn_trail_item_kind(self, source: str) -> str:
         if source == "tool":
-            return "Tool progress"
+            return self.SKIN.tool_progress_label
         if source == "permission":
-            return "Permission decision"
+            return self.SKIN.permission_decision_label
         if source == "kernel_event":
-            return "Reasoning preview"
+            return self.SKIN.reasoning_preview_label
         if source == "artifact":
-            return "Artifact summary"
+            return self.SKIN.artifact_summary_label
         if source in {"task", "worker"}:
-            return "Runtime progress"
-        return "Agent loop"
+            return self.SKIN.runtime_progress_label
+        return self.SKIN.agent_loop_label
+
+    def _skin_tool_label(self, label: str) -> str:
+        prefix = "tool:"
+        if label.casefold().startswith(prefix):
+            suffix = label[len(prefix):].strip()
+            return f"{self.SKIN.tool_prefix}: {suffix}"
+        return label
 
     def _turn_trail_boundary_text(self, trail: TurnTrailRow) -> str:
         tones = {item.tone for item in trail.items}
         sources = {item.source for item in trail.items}
         status = self._turn_trail_status(trail)
         if "permission" in sources and "waiting" in tones:
-            return "Turn boundary | waiting for permission"
+            return self.SKIN.inline_separator.join(
+                (self.SKIN.turn_boundary_label, "waiting for permission")
+            )
         if status == "streaming":
-            return "Turn boundary | streaming"
+            return self.SKIN.inline_separator.join(
+                (self.SKIN.turn_boundary_label, self.SKIN.turn_streaming_label)
+            )
         if status == "cancelled":
-            return "Turn boundary | interrupted"
+            return self.SKIN.inline_separator.join(
+                (self.SKIN.turn_boundary_label, self.SKIN.turn_interrupted_label)
+            )
         if status == "failed" or "error" in tones:
-            return "Turn boundary | needs attention"
+            return self.SKIN.inline_separator.join(
+                (self.SKIN.turn_boundary_label, self.SKIN.turn_attention_label)
+            )
         if status == "complete":
-            return "Turn boundary | complete"
+            return self.SKIN.inline_separator.join(
+                (self.SKIN.turn_boundary_label, self.SKIN.turn_complete_label)
+            )
         if trail.item_count:
-            return "Turn boundary | activity observed"
-        return "Turn boundary | conversation"
+            return self.SKIN.inline_separator.join(
+                (self.SKIN.turn_boundary_label, self.SKIN.turn_activity_label)
+            )
+        return self.SKIN.inline_separator.join(
+            (self.SKIN.turn_boundary_label, "conversation")
+        )
 
     def _turn_trail_status(self, trail: TurnTrailRow) -> str:
         rows_by_key = {row.object_key: row for row in self.state.transcript}
@@ -1431,8 +1476,8 @@ class RenewedProductApp(App[None]):
 
     def _empty_conversation_text(self) -> str:
         if self.search_result.active:
-            return "No conversation messages match this safe search."
-        return "Raygent is ready. Start from the composer."
+            return self.SKIN.empty_search_label
+        return self.SKIN.empty_ready_label
 
     def _empty_conversation_class(self) -> str:
         return "empty-search" if self.search_result.active else "empty-ready"
@@ -1566,7 +1611,7 @@ class RenewedProductApp(App[None]):
         )
 
     def _palette_row_text(self, row: CommandPaletteRow, suffix: str) -> str:
-        return self.FALLBACKS.separator.join(
+        return self.SKIN.inline_separator.join(
             (
                 self._compact_label(
                     row.label,
@@ -1584,7 +1629,7 @@ class RenewedProductApp(App[None]):
         )
 
     def _action_row_text(self, row: ActionRow, suffix: str) -> str:
-        return self.FALLBACKS.separator.join(
+        return self.SKIN.inline_separator.join(
             (
                 self._compact_label(
                     row.label,
@@ -1602,7 +1647,7 @@ class RenewedProductApp(App[None]):
         )
 
     def _search_match_text(self, match: SearchMatch) -> str:
-        return self.FALLBACKS.separator.join(
+        return self.SKIN.inline_separator.join(
             (
                 f"{match.kind}: "
                 f"{self._compact_label(match.object_id, max_length=28)}",
@@ -1717,7 +1762,7 @@ class RenewedProductApp(App[None]):
 
     def _command_completion_text(self, row: CommandCompletionRow) -> str:
         status = row.completion_text if row.enabled else self.FALLBACKS.unavailable_label
-        return self.FALLBACKS.separator.join(
+        return self.SKIN.inline_separator.join(
             (
                 self._compact_label(row.label, max_length=self.FALLBACKS.palette_label_max),
                 self._compact_label(row.detail, max_length=self.FALLBACKS.palette_detail_max),
@@ -1749,8 +1794,14 @@ class RenewedProductApp(App[None]):
 
     def _composer_placeholder(self) -> str:
         if self.command_runner is not None:
-            return "Message Raygent or type / for commands"
-        return "Replay command or /search <query>"
+            return (
+                f"{self.SKIN.prompt_symbol} {self.SKIN.live_prompt_label} "
+                "or type / for commands"
+            )
+        return (
+            f"{self.SKIN.prompt_symbol} {self.SKIN.replay_prompt_label} "
+            "or /search <query>"
+        )
 
     def _model_command_result(self, target: str) -> ReplayShellCommandResult:
         rows = model_provider_profile_rows(

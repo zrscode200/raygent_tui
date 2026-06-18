@@ -53,6 +53,73 @@ class RaygentThemeColors:
 
 
 @dataclass(frozen=True, slots=True)
+class RaygentSkinColors:
+    """Terminal skin colors for status, completion, prompt, and turn flow."""
+
+    status_background: str
+    status_text: str
+    status_strong: str
+    status_dim: str
+    status_good: str
+    status_warn: str
+    status_bad: str
+    status_critical: str
+    prompt_text: str
+    prompt_rule: str
+    response_border: str
+    completion_background: str
+    completion_current_background: str
+    completion_meta_background: str
+    completion_meta_current_background: str
+    tool_accent: str
+    reasoning_accent: str
+    selection_background: str
+
+
+@dataclass(frozen=True, slots=True)
+class RaygentTerminalSkin:
+    """Raygent-owned terminal vocabulary inspired by rich agent CLIs."""
+
+    name: str
+    description: str
+    prompt_symbol: str
+    live_prompt_label: str
+    replay_prompt_label: str
+    user_preview_label: str
+    response_label: str
+    response_streaming_label: str
+    response_failed_label: str
+    response_cancelled_label: str
+    empty_ready_label: str
+    empty_search_label: str
+    send_label: str
+    clear_label: str
+    close_panel_label: str
+    choices_label: str
+    actions_label: str
+    no_commands_label: str
+    jump_live_label: str
+    inline_separator: str
+    tool_prefix: str
+    tool_progress_label: str
+    permission_decision_label: str
+    permission_waiting_label: str
+    reasoning_preview_label: str
+    artifact_summary_label: str
+    runtime_progress_label: str
+    agent_loop_label: str
+    turn_boundary_label: str
+    turn_streaming_label: str
+    turn_complete_label: str
+    turn_interrupted_label: str
+    turn_attention_label: str
+    turn_activity_label: str
+    spinner_waiting_words: tuple[str, ...]
+    spinner_thinking_words: tuple[str, ...]
+    colors: RaygentSkinColors
+
+
+@dataclass(frozen=True, slots=True)
 class RaygentTerminalFallbackPolicy:
     """Terminal-safe text and truncation policy for the product shell."""
 
@@ -72,11 +139,200 @@ class RaygentTerminalFallbackPolicy:
     search_excerpt_max: int
 
 
+RAYGENT_FOCUS_SKIN = RaygentTerminalSkin(
+    name="raygent-focus",
+    description="Dark focused terminal with green, amber, and cyan accents",
+    prompt_symbol="raygent>",
+    live_prompt_label="Message Raygent",
+    replay_prompt_label="Replay command",
+    user_preview_label="You - prompt preview",
+    response_label="Raygent response",
+    response_streaming_label="Raygent - streaming response",
+    response_failed_label="Raygent - failed response",
+    response_cancelled_label="Raygent - cancelled response",
+    empty_ready_label="Raygent is ready. Start from the composer.",
+    empty_search_label="No conversation messages match this safe search.",
+    send_label="Send",
+    clear_label="Clear",
+    close_panel_label="Close panel",
+    choices_label="Choices",
+    actions_label="Actions",
+    no_commands_label="No commands for this overlay.",
+    jump_live_label="Jump to live",
+    inline_separator=" | ",
+    tool_prefix="tool",
+    tool_progress_label="Tool progress",
+    permission_decision_label="Permission decision",
+    permission_waiting_label="Permission waiting",
+    reasoning_preview_label="Reasoning preview",
+    artifact_summary_label="Artifact summary",
+    runtime_progress_label="Runtime progress",
+    agent_loop_label="Agent loop",
+    turn_boundary_label="Turn boundary",
+    turn_streaming_label="streaming",
+    turn_complete_label="complete",
+    turn_interrupted_label="interrupted",
+    turn_attention_label="needs attention",
+    turn_activity_label="activity observed",
+    spinner_waiting_words=("waiting", "observing", "streaming"),
+    spinner_thinking_words=("reasoning", "checking", "planning"),
+    colors=RaygentSkinColors(
+        status_background="#181c20",
+        status_text="#c5ced3",
+        status_strong="#8bd49c",
+        status_dim="#8f9aa3",
+        status_good="#70d28b",
+        status_warn="#d6ad5d",
+        status_bad="#ff9b72",
+        status_critical="#ff7a7a",
+        prompt_text="#edf1f2",
+        prompt_rule="#4fb7a5",
+        response_border="#4a5d58",
+        completion_background="#151a1e",
+        completion_current_background="#223138",
+        completion_meta_background="#11161a",
+        completion_meta_current_background="#26343a",
+        tool_accent="#d1a45f",
+        reasoning_accent="#8f9aa3",
+        selection_background="#223138",
+    ),
+)
+
+
+RAYGENT_DAY_SKIN = RaygentTerminalSkin(
+    name="raygent-day",
+    description="Light terminal palette with ink text and balanced accents",
+    prompt_symbol="raygent>",
+    live_prompt_label="Message Raygent",
+    replay_prompt_label="Replay command",
+    user_preview_label="You - prompt preview",
+    response_label="Raygent response",
+    response_streaming_label="Raygent - streaming response",
+    response_failed_label="Raygent - failed response",
+    response_cancelled_label="Raygent - cancelled response",
+    empty_ready_label="Raygent is ready. Start from the composer.",
+    empty_search_label="No conversation messages match this safe search.",
+    send_label="Send",
+    clear_label="Clear",
+    close_panel_label="Close panel",
+    choices_label="Choices",
+    actions_label="Actions",
+    no_commands_label="No commands for this overlay.",
+    jump_live_label="Jump to live",
+    inline_separator=" | ",
+    tool_prefix="tool",
+    tool_progress_label="Tool progress",
+    permission_decision_label="Permission decision",
+    permission_waiting_label="Permission waiting",
+    reasoning_preview_label="Reasoning preview",
+    artifact_summary_label="Artifact summary",
+    runtime_progress_label="Runtime progress",
+    agent_loop_label="Agent loop",
+    turn_boundary_label="Turn boundary",
+    turn_streaming_label="streaming",
+    turn_complete_label="complete",
+    turn_interrupted_label="interrupted",
+    turn_attention_label="needs attention",
+    turn_activity_label="activity observed",
+    spinner_waiting_words=("waiting", "observing", "streaming"),
+    spinner_thinking_words=("reasoning", "checking", "planning"),
+    colors=RaygentSkinColors(
+        status_background="#eef4f1",
+        status_text="#22302c",
+        status_strong="#0f766e",
+        status_dim="#5a6964",
+        status_good="#15803d",
+        status_warn="#a16207",
+        status_bad="#b45309",
+        status_critical="#b91c1c",
+        prompt_text="#111827",
+        prompt_rule="#60a5a0",
+        response_border="#0f766e",
+        completion_background="#f7faf9",
+        completion_current_background="#d9ede7",
+        completion_meta_background="#eef4f1",
+        completion_meta_current_background="#cce2dc",
+        tool_accent="#b45309",
+        reasoning_accent="#64748b",
+        selection_background="#d9ede7",
+    ),
+)
+
+
+RAYGENT_CONTRAST_SKIN = RaygentTerminalSkin(
+    name="raygent-contrast",
+    description="Reduced-color high-contrast terminal palette",
+    prompt_symbol="raygent>",
+    live_prompt_label="Message Raygent",
+    replay_prompt_label="Replay command",
+    user_preview_label="You - prompt preview",
+    response_label="Raygent response",
+    response_streaming_label="Raygent - streaming response",
+    response_failed_label="Raygent - failed response",
+    response_cancelled_label="Raygent - cancelled response",
+    empty_ready_label="Raygent is ready. Start from the composer.",
+    empty_search_label="No conversation messages match this safe search.",
+    send_label="Send",
+    clear_label="Clear",
+    close_panel_label="Close panel",
+    choices_label="Choices",
+    actions_label="Actions",
+    no_commands_label="No commands for this overlay.",
+    jump_live_label="Jump to live",
+    inline_separator=" | ",
+    tool_prefix="tool",
+    tool_progress_label="Tool progress",
+    permission_decision_label="Permission decision",
+    permission_waiting_label="Permission waiting",
+    reasoning_preview_label="Reasoning preview",
+    artifact_summary_label="Artifact summary",
+    runtime_progress_label="Runtime progress",
+    agent_loop_label="Agent loop",
+    turn_boundary_label="Turn boundary",
+    turn_streaming_label="streaming",
+    turn_complete_label="complete",
+    turn_interrupted_label="interrupted",
+    turn_attention_label="needs attention",
+    turn_activity_label="activity observed",
+    spinner_waiting_words=("waiting", "observing", "streaming"),
+    spinner_thinking_words=("reasoning", "checking", "planning"),
+    colors=RaygentSkinColors(
+        status_background="#000000",
+        status_text="#ffffff",
+        status_strong="#00ffd7",
+        status_dim="#b7b7b7",
+        status_good="#00ff87",
+        status_warn="#ffff5f",
+        status_bad="#ffaf00",
+        status_critical="#ff5f5f",
+        prompt_text="#ffffff",
+        prompt_rule="#00ffd7",
+        response_border="#ffffff",
+        completion_background="#000000",
+        completion_current_background="#303030",
+        completion_meta_background="#101010",
+        completion_meta_current_background="#444444",
+        tool_accent="#ffff5f",
+        reasoning_accent="#b7b7b7",
+        selection_background="#303030",
+    ),
+)
+
+
+RAYGENT_BUILTIN_SKINS = (
+    RAYGENT_FOCUS_SKIN,
+    RAYGENT_DAY_SKIN,
+    RAYGENT_CONTRAST_SKIN,
+)
+RAYGENT_DEFAULT_SKIN = RAYGENT_FOCUS_SKIN
+
+
 @dataclass(frozen=True, slots=True)
 class RaygentProductTheme:
     name: str
     colors: RaygentThemeColors
     fallbacks: RaygentTerminalFallbackPolicy
+    skin: RaygentTerminalSkin = RAYGENT_DEFAULT_SKIN
 
 
 RAYGENT_DARK_THEME = RaygentProductTheme(
@@ -142,6 +398,7 @@ RAYGENT_DARK_THEME = RaygentProductTheme(
         detail_line_max=118,
         search_excerpt_max=72,
     ),
+    skin=RAYGENT_DEFAULT_SKIN,
 )
 
 
@@ -149,6 +406,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     """Return Textual CSS for the renewed product shell."""
 
     c = theme.colors
+    s = theme.skin.colors
     return f"""
     Screen {{
         background: {c.surface_canvas};
@@ -227,8 +485,9 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         width: 100%;
         min-width: 0;
         padding: 0 1;
-        background: {c.surface_rule};
-        border-bottom: solid {c.border_accent};
+        background: {s.status_background};
+        color: {s.status_text};
+        border-bottom: solid {s.prompt_rule};
         overflow: hidden hidden;
         text-wrap: nowrap;
         text-overflow: ellipsis;
@@ -335,8 +594,8 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         width: 100%;
         min-width: 0;
         padding: 0 2;
-        border-top: solid {c.border_subtle};
-        background: {c.surface_detail};
+        border-top: solid {s.prompt_rule};
+        background: {s.completion_background};
         overflow-x: hidden;
         overflow-y: auto;
     }}
@@ -356,11 +615,11 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     }}
 
     .command-completion:hover {{
-        background: {c.hover_bg};
+        background: {s.completion_current_background};
     }}
 
     .command-completion:focus {{
-        background: {c.focus_bg};
+        background: {s.completion_meta_current_background};
         text-style: bold;
     }}
 
@@ -384,7 +643,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     }}
 
     .composer-action-primary {{
-        background: {c.border_accent};
+        background: {s.prompt_rule};
         color: {c.surface_canvas};
         text-style: bold;
     }}
@@ -408,9 +667,9 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         width: 100%;
         min-width: 0;
         margin: 0;
-        border: solid {c.border_subtle};
+        border: solid {s.prompt_rule};
         background: {c.surface_canvas};
-        color: {c.text_primary};
+        color: {s.prompt_text};
     }}
 
     .terminal-compact #composer {{
@@ -483,7 +742,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     }}
 
     .message-response-box {{
-        border: solid {c.border_subtle};
+        border: solid {s.response_border};
     }}
 
     .message-streaming {{
@@ -555,11 +814,11 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     }}
 
     .turn-flow-tool {{
-        border-left: solid {c.role_assistant};
+        border-left: solid {s.tool_accent};
     }}
 
     .turn-flow-reasoning {{
-        color: {c.text_muted};
+        color: {s.reasoning_accent};
     }}
 
     .turn-flow-streaming {{
@@ -868,9 +1127,16 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
 
 
 __all__ = [
+    "RAYGENT_BUILTIN_SKINS",
     "RAYGENT_DARK_THEME",
+    "RAYGENT_DAY_SKIN",
+    "RAYGENT_DEFAULT_SKIN",
+    "RAYGENT_CONTRAST_SKIN",
+    "RAYGENT_FOCUS_SKIN",
     "RaygentProductTheme",
+    "RaygentSkinColors",
     "RaygentTerminalFallbackPolicy",
+    "RaygentTerminalSkin",
     "RaygentThemeColors",
     "raygent_product_css",
 ]

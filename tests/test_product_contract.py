@@ -28,9 +28,14 @@ from raygent_tui.product import (
     PermissionResultEvent,
     PRODUCT_COMMAND_REGISTRY,
     ProductCommandDefinition,
+    RAYGENT_BUILTIN_SKINS,
     RAYGENT_DARK_THEME,
+    RAYGENT_DEFAULT_SKIN,
     ModelProviderProfileRow,
     ProductObjectKey,
+    RaygentProductTheme,
+    RaygentSkinColors,
+    RaygentTerminalSkin,
     RaygentThemeColors,
     RaygentTerminalFallbackPolicy,
     RefreshLiveCommand,
@@ -79,10 +84,14 @@ class ProductContractTests(unittest.TestCase):
     def test_raygent_theme_tokens_are_frozen_semantic_and_balanced(self) -> None:
         colors = RAYGENT_DARK_THEME.colors
         fallbacks = RAYGENT_DARK_THEME.fallbacks
+        skin = RAYGENT_DARK_THEME.skin
         token_names = {field.name for field in fields(RaygentThemeColors)}
 
         self.assertEqual(RAYGENT_DARK_THEME.name, "raygent-dark")
         self.assertIsInstance(fallbacks, RaygentTerminalFallbackPolicy)
+        self.assertIsInstance(skin, RaygentTerminalSkin)
+        self.assertIsInstance(skin.colors, RaygentSkinColors)
+        self.assertEqual(skin, RAYGENT_DEFAULT_SKIN)
         self.assertTrue(all(getattr(colors, name) for name in token_names))
         self.assertTrue(
             {
@@ -148,11 +157,61 @@ class ProductContractTests(unittest.TestCase):
         self.assertTrue(fallbacks.separator.isascii())
         self.assertTrue(fallbacks.unavailable_label.isascii())
         self.assertGreater(fallbacks.palette_detail_max, fallbacks.palette_label_max)
+        self.assertEqual(skin.prompt_symbol, "raygent>")
+        self.assertEqual(skin.inline_separator, " | ")
+        self.assertEqual(
+            RaygentProductTheme(
+                name="custom-theme",
+                colors=colors,
+                fallbacks=fallbacks,
+            ).skin,
+            RAYGENT_DEFAULT_SKIN,
+        )
+        self.assertTrue(skin.prompt_symbol.isascii())
+        self.assertTrue(skin.response_label.isascii())
+        self.assertTrue(skin.tool_prefix.isascii())
+        self.assertTrue(all(word.isascii() for word in skin.spinner_waiting_words))
+        self.assertTrue(all(word.isascii() for word in skin.spinner_thinking_words))
+        self.assertNotIn("Hermes", skin.response_label)
 
         with self.assertRaises(FrozenInstanceError):
             colors.text_primary = "#ffffff"  # type: ignore[misc]
         with self.assertRaises(FrozenInstanceError):
             fallbacks.ellipsis = "x"  # type: ignore[misc]
+        with self.assertRaises(FrozenInstanceError):
+            skin.response_label = "Other"  # type: ignore[misc]
+
+    def test_raygent_builtin_skins_are_distinct_and_terminal_safe(self) -> None:
+        skins = RAYGENT_BUILTIN_SKINS
+
+        self.assertGreaterEqual(len(skins), 3)
+        self.assertEqual(
+            {skin.name for skin in skins},
+            {"raygent-focus", "raygent-day", "raygent-contrast"},
+        )
+        self.assertTrue(all(isinstance(skin, RaygentTerminalSkin) for skin in skins))
+        self.assertEqual(len({skin.colors.status_background for skin in skins}), 3)
+        self.assertEqual(len({skin.colors.prompt_rule for skin in skins}), 3)
+        self.assertEqual(len({skin.colors.completion_background for skin in skins}), 3)
+        self.assertEqual(
+            len(
+                {
+                    RAYGENT_DEFAULT_SKIN.colors.status_good,
+                    RAYGENT_DEFAULT_SKIN.colors.status_warn,
+                    RAYGENT_DEFAULT_SKIN.colors.status_bad,
+                    RAYGENT_DEFAULT_SKIN.colors.prompt_rule,
+                }
+            ),
+            4,
+        )
+        for skin in skins:
+            self.assertTrue(skin.name.startswith("raygent-"))
+            self.assertNotIn(skin.name, {"default", "ares", "mono", "slate"})
+            self.assertTrue(skin.prompt_symbol.isascii())
+            self.assertTrue(skin.tool_prefix.isascii())
+            self.assertTrue(skin.inline_separator.isascii())
+            self.assertNotIn("Hermes", skin.description)
+            self.assertNotIn("Hermes", skin.response_label)
 
     def test_raygent_theme_css_preserves_shell_vocabulary(self) -> None:
         css = raygent_product_css()
@@ -297,6 +356,11 @@ class ProductContractTests(unittest.TestCase):
 
         self.assertIn(RAYGENT_DARK_THEME.colors.border_accent, css)
         self.assertIn(RAYGENT_DARK_THEME.colors.overlay_active, css)
+        self.assertIn(RAYGENT_DEFAULT_SKIN.colors.status_background, css)
+        self.assertIn(RAYGENT_DEFAULT_SKIN.colors.prompt_rule, css)
+        self.assertIn(RAYGENT_DEFAULT_SKIN.colors.response_border, css)
+        self.assertIn(RAYGENT_DEFAULT_SKIN.colors.completion_background, css)
+        self.assertIn(RAYGENT_DEFAULT_SKIN.colors.reasoning_accent, css)
         for declaration in (
             "min-width: 0",
             "max-width: 100%",

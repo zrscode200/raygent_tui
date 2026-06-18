@@ -260,15 +260,20 @@ RTUIR-019 defines the Raygent TUI visual-system contract for this renewed
 shell. `RaygentThemeColors`, `RaygentProductTheme`, and
 `RaygentTerminalFallbackPolicy` provide frozen semantic tokens for surfaces,
 roles, statuses, composer context, overlay groups, palette rows, focus,
-selection, and terminal-safe fallback text. `raygent_product_css(...)` generates
-the shell CSS from those tokens, including message, turn-trail, composer,
-overlay, prompt-panel, compact, and roomy terminal hooks. Long shell chrome,
-palette/search labels, message role labels, and turn-trail summaries are
-bounded with ASCII fallback strings, while message bodies and exact inspector
-facts/details remain visible for operator copyability. This is a product visual
-layer only: it does not add provider clients, credential reads, network calls,
-new gateway commands, runtime lifecycle ownership, permission-policy changes,
-Raygent SDK behavior changes, Raygent source edits, terminal probing, or a
+selection, and terminal-safe fallback text. RTUIR-022F extends that contract
+with `RaygentTerminalSkin`, `RaygentSkinColors`, `RAYGENT_DEFAULT_SKIN`, and
+`RAYGENT_BUILTIN_SKINS`: product-owned prompt symbols, response labels, status
+strip colors, completion menu colors, spinner words, tool prefixes, and
+built-in Raygent palettes. `raygent_product_css(...)` generates the shell CSS
+from those tokens, including message, turn-trail, composer, overlay,
+prompt-panel, completion, status-strip, compact, and roomy terminal hooks.
+Long shell chrome, palette/search labels, message role labels, and turn-trail
+summaries are bounded with ASCII fallback strings, while message bodies and
+exact inspector facts/details remain visible for operator copyability. This is
+a product visual layer only: it does not add provider clients, credential
+reads, network calls, new gateway commands, runtime lifecycle ownership,
+permission-policy changes, Raygent SDK behavior changes, Raygent source edits,
+terminal probing, user-loaded skin files, Hermes branding/glyphs, or a
 required Nerd Font/private-use glyph dependency.
 RTUIR-020 hardens that renewed shell with product-grade mounted visual QA and
 polish. Tests now mount fake, replay/search, selected replay artifact, and
@@ -334,6 +339,14 @@ markers. Long lines and markdown-table-like content are bounded for terminal
 fit. The TUI still does not expose hidden reasoning, raw tool output, raw
 artifact/task-output bodies, provider clients, credentials, or new Raygent
 runtime authority.
+RTUIR-022F adds the Raygent-owned skin vocabulary behind that terminal feel.
+The default prompt placeholder now includes the ASCII `raygent>` prompt symbol,
+assistant/user labels and turn-flow labels come from `RaygentTerminalSkin`,
+completion/status/prompt/response colors come from `RaygentSkinColors`, and
+the product exports three built-in Raygent skins: focused dark, day/light, and
+high-contrast. This translates Hermes' data-driven skin shape without copying
+Hermes branding, glyphs, YAML/user-skin loading, provider stack, gateway, tool
+emoji system, or runtime authority.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -616,10 +629,13 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     message/trail/composer/overlay/prompt-panel states share one visual contract,
     compact and roomy terminal hooks constrain layout, ASCII-safe fallbacks
     bound shell chrome and long labels, and exact inspector facts/details stay
-    copyable. This does not add command routing, provider/client construction,
-    credential reads, network calls, permission-policy changes, runtime
-    lifecycle ownership, Raygent SDK behavior changes, Raygent source edits,
-    terminal probing, or required special glyphs/fonts.
+    copyable. RTUIR-022F adds a Raygent-owned terminal skin vocabulary for
+    prompt symbols, response labels, status/completion colors, spinner words,
+    tool prefixes, and built-in palettes. This does not add command routing,
+    provider/client construction, credential reads, network calls,
+    permission-policy changes, runtime lifecycle ownership, Raygent SDK
+    behavior changes, Raygent source edits, terminal probing, user skin loading,
+    Hermes branding/glyph copying, or required special glyphs/fonts.
 20. Harden the renewed shell with product-grade visual QA and polish. Done for
     RTUIR-020: mounted fake/replay/live-like fixtures cover desktop and narrow
     Textual sizes; long streaming conversations preserve role rhythm, turn

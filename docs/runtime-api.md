@@ -252,19 +252,23 @@ body rendering, or Raygent source behavior.
 
 RTUIR-019 adds the Raygent TUI visual-system layer for the renewed shell.
 `RaygentThemeColors`, `RaygentProductTheme`, and
-`RaygentTerminalFallbackPolicy` are frozen product contracts, and
-`raygent_product_css(...)` derives `RenewedProductApp.CSS` from those semantic
-tokens instead of scattered inline styling. The contract covers message,
-turn-trail, composer, overlay, palette, prompt-panel, selected, focus,
-compact, and roomy terminal states. Terminal fallback behavior is explicit and
-portable: control labels and fallback strings are ASCII-safe, long chrome and
-row labels are bounded, message bodies and exact inspector facts/details remain
-visible, and the shell does not require Nerd Font/private-use glyphs or runtime
-terminal probing. This is presentation behavior only; it does not change
-command routing, provider/client construction, credential handling,
-network/model calls, permission policy, runtime lifecycle semantics, attached
-Raygent SDK behavior, Raygent source, daemon/socket transport, raw body
-rendering, or hidden reasoning exposure.
+`RaygentTerminalFallbackPolicy` are frozen product contracts. RTUIR-022F adds
+`RaygentTerminalSkin`, `RaygentSkinColors`, `RAYGENT_DEFAULT_SKIN`, and
+`RAYGENT_BUILTIN_SKINS` for product-owned prompt symbols, response labels,
+status strip colors, completion menu colors, spinner words, tool prefixes, and
+built-in Raygent palettes. `raygent_product_css(...)` derives
+`RenewedProductApp.CSS` from those semantic tokens instead of scattered inline
+styling. The contract covers message, turn-trail, composer, overlay, palette,
+prompt-panel, selected, focus, completion, status-strip, compact, and roomy
+terminal states. Terminal fallback behavior is explicit and portable: control
+labels and fallback strings are ASCII-safe, long chrome and row labels are
+bounded, message bodies and exact inspector facts/details remain visible, and
+the shell does not require Nerd Font/private-use glyphs or runtime terminal
+probing. This is presentation behavior only; it does not change command
+routing, provider/client construction, credential handling, network/model
+calls, permission policy, runtime lifecycle semantics, attached Raygent SDK
+behavior, Raygent source, daemon/socket transport, raw body rendering, hidden
+reasoning exposure, user-loaded skin files, or Hermes branding/glyphs.
 
 RTUIR-020 adds the product-grade mounted visual QA and polish contract on top
 of that visual system. The shell is mounted through deterministic Textual tests
@@ -322,6 +326,14 @@ content are bounded for terminal fit. The TUI does not create a hidden
 reasoning channel, expose raw tool output, read artifact/task-output bodies,
 construct provider clients, handle credentials, mutate Raygent runtime state,
 or change permission policy.
+RTUIR-022F adds the Raygent skin vocabulary used by that terminal rhythm. The
+default shell uses the ASCII `raygent>` prompt symbol, visible user/assistant
+labels and turn-flow labels are owned by `RaygentTerminalSkin`, and
+status/completion/prompt/response colors are owned by `RaygentSkinColors`.
+Three built-in Raygent skins are exported as product data: focused dark,
+day/light, and high-contrast. This translates Hermes' data-driven skin shape
+without copying Hermes branding, glyphs, YAML/user-skin loading, provider
+stack, gateway behavior, tool emoji system, or runtime authority.
 
 Session handoff controls are also product-shell affordances. `Open Replay`
 calls `/open selected`, which returns a copyable replay command only when the
@@ -1040,6 +1052,10 @@ Raygent runtime authority.
 RTUIR-022A starts the Hermes function/feel translation by making the composer a
 multiline TextArea prompt stack with explicit Send/Clear actions, preserving
 the existing product command runner and runtime boundaries.
+RTUIR-022F adds the Raygent-owned skin vocabulary for prompt symbols,
+response labels, status/completion colors, spinner words, tool prefixes, and
+built-in palettes while preserving ASCII-safe defaults and Raygent runtime
+boundaries.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
