@@ -2619,6 +2619,35 @@ class ProductShellCommandRunnerTests(unittest.IsolatedAsyncioTestCase):
             ("hello", "fake response"),
         )
 
+    async def test_live_app_help_and_unknown_slash_commands_stay_local(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(events=(), gateway=gateway, mode_label="live")
+
+        help_result = await app.execute_composer_command("/help")
+        unknown_result = await app.execute_composer_command("/nonsense")
+        staged_result = await app.execute_composer_command("/tools")
+
+        self.assertEqual(help_result.status, "ok")
+        self.assertEqual(help_result.command, "help")
+        self.assertIn("/task-output inspect", help_result.detail)
+        self.assertEqual(unknown_result.status, "error")
+        self.assertEqual(unknown_result.command, "unknown")
+        self.assertIn("unknown command: /nonsense", unknown_result.detail)
+        self.assertIn("/help", unknown_result.detail)
+        self.assertEqual(staged_result.status, "error")
+        self.assertEqual(staged_result.command, "tools")
+        self.assertIn("Raygent owns tool execution", staged_result.detail)
+        self.assertEqual(gateway.commands, [])
+
+    async def test_replay_app_live_only_registry_command_reports_boundary(self) -> None:
+        app = RenewedProductApp()
+
+        result = await app.execute_composer_command("/refresh")
+
+        self.assertEqual(result.status, "error")
+        self.assertEqual(result.command, "refresh")
+        self.assertIn("requires an attached live Raygent session", result.detail)
+
     async def test_live_app_composer_aborts_through_gateway(self) -> None:
         gateway = FakeCommandGateway()
         app = RenewedProductApp(events=(), gateway=gateway, mode_label="live")
@@ -3589,6 +3618,49 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(composer.text, "")
             self.assertEqual(len(gateway.commands), 1)
+
+    async def test_command_completion_rows_seed_composer_without_execution(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=_live_visual_events(),
+            gateway=gateway,
+            mode_label="live",
+        )
+
+        async with app.run_test() as pilot:
+            composer = app.query_one("#composer", TextArea)
+
+            composer.load_text("ordinary prose")
+            await pilot.pause()
+            self.assertTrue(
+                app.query_one("#command-completions").has_class(
+                    "command-completions-hidden"
+                )
+            )
+            self.assertEqual(tuple(app.query(".command-completion")), ())
+
+            composer.load_text("/mo")
+            await pilot.pause()
+
+            completion_panel = app.query_one("#command-completions")
+            completion_rows = tuple(
+                row for row in app.query(SelectableRow)
+                if row.has_class("command-completion")
+            )
+            model_row = next(row for row in completion_rows if "/model" in str(row.render()))
+
+            clicked = await pilot.click(model_row)
+            await pilot.pause()
+
+            self.assertTrue(clicked)
+            self.assertEqual(completion_panel.id, "command-completions")
+            self.assertFalse(
+                app.query_one("#command-completions").has_class(
+                    "command-completions-hidden"
+                )
+            )
+            self.assertEqual(app.query_one("#composer", TextArea).text, "/model ")
+            self.assertEqual(gateway.commands, [])
 
     async def test_terminal_shell_uses_fallback_layout_classes(self) -> None:
         app = RenewedProductApp()

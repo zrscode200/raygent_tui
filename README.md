@@ -295,6 +295,14 @@ single-line composer posture with a multiline TextArea prompt stack. The
 visible `Send` button submits through the existing product command runner,
 `Clear` resets only the local composer, and ordinary text or newlines do not
 trigger app-wide actions.
+RTUIR-022B adds a central product command registry for the renewed shell.
+`/help` and `/commands` render bounded local help from that registry, staged
+Hermes-style commands such as `/tools` and `/skills` are visible but disabled
+with Raygent-boundary reasons, and unknown slash-looking input stays a local
+product error instead of being submitted to live Raygent as a prompt. When the
+composer starts with `/`, the prompt stack can show mouse-selectable completion
+rows that seed composer text without executing commands or adding app-wide
+hotkeys.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -302,10 +310,11 @@ ignored by the fake-gateway shell.
 session. It constructs `LiveSDKLaunchConfig`, creates the session through the
 existing SDK attach helper, feeds an initial `ProductLiveGateway` snapshot into
 the shell, and routes composer prompts plus `/refresh`, `/abort`, `/allow`,
-`/deny`, `/model`, `/objects`, `/matches`, `/select`, `/search`,
-`/transcript search <query>`, `/task-output inspect <task-id|selected>`,
+`/deny`, `/help`, `/commands`, `/model`, `/objects`, `/matches`, `/select`,
+`/search`, `/transcript search <query>`, `/task-output inspect <task-id|selected>`,
 `/resume`, `/reset`, and `/goal` through the live product layer. `/resume`
-remains a local non-executing handoff command and is not forwarded to Raygent:
+remains a local non-executing handoff command, and unknown slash commands are
+not forwarded to Raygent:
 
 ```sh
 .venv/bin/python -m raygent_tui live-sdk --provider my_provider:build_provider --model demo-model --prompt "Inspect this project" --cwd .

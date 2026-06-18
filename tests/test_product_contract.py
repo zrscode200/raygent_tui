@@ -11,6 +11,7 @@ from raygent_tui.product import (
     ArtifactAvailableEvent,
     ArtifactCatalogRow,
     CatalogGroupRow,
+    CommandCompletionRow,
     CommandPaletteRow,
     DecisionChoice,
     ExportSummaryCommand,
@@ -23,6 +24,8 @@ from raygent_tui.product import (
     PermissionDecisionCommand,
     PermissionRequestEvent,
     PermissionResultEvent,
+    PRODUCT_COMMAND_REGISTRY,
+    ProductCommandDefinition,
     RAYGENT_DARK_THEME,
     ModelProviderProfileRow,
     ProductObjectKey,
@@ -44,6 +47,8 @@ from raygent_tui.product import (
     artifact_catalog_rows,
     build_shell_state,
     catalog_group_rows,
+    command_completion_rows,
+    command_help_lines,
     command_to_dict,
     command_palette_rows,
     default_fake_events,
@@ -53,6 +58,7 @@ from raygent_tui.product import (
     model_provider_profile_rows,
     product_object_key,
     raygent_product_css,
+    resolve_command_definition,
     select_shell_object,
     session_continuity_rows,
     transcript_events,
@@ -150,6 +156,7 @@ class ProductContractTests(unittest.TestCase):
             "#composer-dock",
             "#composer-context",
             "#overlay-hooks",
+            "#command-completions",
             "#composer-actions",
             "#composer-submit",
             "#composer-clear",
@@ -157,12 +164,14 @@ class ProductContractTests(unittest.TestCase):
             ".terminal-compact #status-rule",
             ".terminal-compact #conversation",
             ".terminal-compact #prompt-panel",
+            ".terminal-compact #command-completions",
             ".terminal-compact #overlay-hooks",
             ".terminal-compact #composer-actions",
             ".terminal-compact #composer",
             ".terminal-compact .overlay-hook",
             ".terminal-compact .composer-action",
             ".terminal-compact .palette-command",
+            ".terminal-compact .command-completion",
             ".terminal-compact .context-action",
             ".terminal-roomy #conversation",
             ".terminal-roomy #prompt-panel",
@@ -193,6 +202,11 @@ class ProductContractTests(unittest.TestCase):
             ".composer-action-primary",
             ".composer-action-secondary",
             ".composer-input",
+            ".command-completions-hidden",
+            ".command-completion",
+            ".command-completion:hover",
+            ".command-completion:focus",
+            ".command-completion.disabled",
             ".conversation-surface",
             ".conversation-paused",
             ".conversation-jump-live",
@@ -263,6 +277,32 @@ class ProductContractTests(unittest.TestCase):
             self.assertIn(declaration, css)
         for forbidden in ("font-size:", "vw", "vh", "@media"):
             self.assertNotIn(forbidden, css)
+
+    def test_product_command_registry_drives_help_resolution_and_completion(self) -> None:
+        definitions = {definition.name: definition for definition in PRODUCT_COMMAND_REGISTRY}
+
+        self.assertIsInstance(definitions["help"], ProductCommandDefinition)
+        self.assertIsInstance(command_completion_rows("/mo")[0], CommandCompletionRow)
+        self.assertEqual(
+            resolve_command_definition("/transcript search needle"),
+            definitions["transcript search"],
+        )
+        self.assertEqual(resolve_command_definition("/commands"), definitions["commands"])
+        self.assertEqual(definitions["tools"].availability, "staged")
+        self.assertFalse(definitions["tools"].enabled)
+
+        help_text = "\n".join(command_help_lines())
+        self.assertIn("/help", help_text)
+        self.assertIn("/task-output inspect <task-id|selected>", help_text)
+        self.assertIn("/tools", help_text)
+        self.assertIn("Raygent owns tool execution", help_text)
+
+        model_completion = command_completion_rows("/mo")
+        self.assertEqual(tuple(row.completion_text for row in model_completion), ("/model ",))
+        staged_completion = command_completion_rows("/too")
+        self.assertEqual(tuple(row.completion_text for row in staged_completion), ("/tools",))
+        self.assertFalse(staged_completion[0].enabled)
+        self.assertEqual(command_completion_rows("ordinary prose"), ())
 
     def test_event_serialization_keeps_event_type_channel_and_payload(self) -> None:
         event = GatewayReadyEvent(

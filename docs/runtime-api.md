@@ -151,6 +151,9 @@ workspace. The shell can render:
 - prompt-local `Send` and `Clear` buttons in `#composer-actions`; `Send`
   submits the current multiline composer text through the existing command
   runner, and `Clear` resets only the local composer;
+- a product-owned command registry that drives `/help`, `/commands`,
+  slash-command completion rows, staged/disabled command descriptions, and
+  unknown-command suggestions;
 - selectable overlay hook chips for model, session, search, artifact,
   permission, and selected-object command-palette groups;
 - generated visual-system styling from frozen semantic tokens for roles,
@@ -175,6 +178,16 @@ commands. Disabled controls explain missing context, such as no selected
 pending permission request. Search remains a rendered-state filter, and reset
 clears selection/search while preserving the active live or replay workspace
 identity.
+
+RTUIR-022B centralizes the shell command surface in a product registry.
+`/help` and `/commands` render categorized local help from that registry in
+fake, replay, and live shells. Staged commands such as `/tools`, `/skills`,
+`/usage`, `/compress`, `/new`, `/retry`, `/undo`, and `/doctor` are visible as
+disabled entries with Raygent-boundary reasons instead of executable claims.
+Unknown slash-looking input returns a local suggestion/error result and is not
+submitted to an attached Raygent session as a prompt. Slash completion rows are
+prompt-adjacent and mouse-selectable; selecting one seeds composer text without
+executing the command.
 
 RTUIR-016 removes the old peer-dashboard silhouette from the renewed Textual
 default view. It does not add provider clients, credential reads, network
@@ -272,6 +285,10 @@ RTUIR-022A replaces the single-line composer posture with a bounded multiline
 TextArea prompt stack. Ordinary letters and newlines remain composer text until
 the operator uses the prompt-local submit affordance; no app-owned global
 shortcut is added.
+RTUIR-022B adds the registry-backed command/help/completion layer on top of
+that prompt stack. It keeps command discovery local to the product shell and
+does not add provider clients, credential reads, Raygent source changes,
+runtime lifecycle authority, or permission-policy changes.
 
 Session handoff controls are also product-shell affordances. `Open Replay`
 calls `/open selected`, which returns a copyable replay command only when the

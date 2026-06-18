@@ -11,6 +11,14 @@ from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.widgets import Button, Static, TextArea
 
+from raygent_tui.product.command_registry import (
+    CommandCompletionRow,
+    command_completion_rows,
+    command_help_text,
+    resolve_command_definition,
+    staged_command_detail,
+    unknown_command_detail,
+)
 from raygent_tui.product.commands import (
     AbortTurnCommand,
     GoalAction,
@@ -214,6 +222,7 @@ class SelectableRow(Static):
         object_id: str,
         action_command: str | None = None,
         overlay_group: str | None = None,
+        completion_text: str | None = None,
         classes: str | None = None,
     ) -> None:
         row_classes = "selectable" if classes is None else f"selectable {classes}"
@@ -221,6 +230,7 @@ class SelectableRow(Static):
         self.selection_object_id = object_id
         self.action_command = action_command
         self.overlay_group = overlay_group
+        self.completion_text = completion_text
 
 
 class ConversationScroll(VerticalScroll):
@@ -273,6 +283,7 @@ class RenewedProductApp(App[None]):
         self.active_overlay_group: str | None = None
         self.preferred_provider_profile = preferred_provider_profile
         self.follow_live = True
+        self.composer_text = ""
 
     def compose(self) -> ComposeResult:
         with Container(id="terminal-frame", classes=self._terminal_frame_classes()):
@@ -442,6 +453,19 @@ class RenewedProductApp(App[None]):
                             overlay_group=group_id,
                             classes=classes,
                         )
+                with VerticalScroll(
+                    id="command-completions",
+                    classes=self._command_completion_panel_class(),
+                ):
+                    for row in self._command_completion_rows():
+                        yield SelectableRow(
+                            self._command_completion_text(row),
+                            object_id="",
+                            completion_text=(
+                                row.completion_text if row.enabled else None
+                            ),
+                            classes=f"command-completion {row.tone}",
+                        )
                 with Horizontal(id="composer-actions"):
                     yield Button(
                         "Send",
@@ -456,7 +480,7 @@ class RenewedProductApp(App[None]):
                         compact=True,
                     )
                 yield TextArea(
-                    "",
+                    self.composer_text,
                     placeholder=self._composer_placeholder(),
                     soft_wrap=True,
                     show_line_numbers=False,
@@ -527,6 +551,9 @@ class RenewedProductApp(App[None]):
             return self._jump_to_live_command_result()
         if raw in {"/panel close", "panel close", "/close-panel", "close panel"}:
             return self._close_prompt_panel_command_result()
+        registry_result = self._registry_command_result(raw)
+        if registry_result is not None:
+            return registry_result
         if raw in {"/sessions", "sessions"}:
             return ReplayShellCommandResult(
                 command="sessions",
@@ -813,6 +840,15 @@ class RenewedProductApp(App[None]):
             )
             detail = f"permission denied: {request_id}"
             command = "deny"
+        elif raw.startswith("/"):
+            registry_result = self._registry_command_result(raw)
+            if registry_result is not None:
+                return registry_result
+            return _live_command_error(
+                "unknown",
+                unknown_command_detail(raw),
+                self.state,
+            )
         else:
             await self.command_runner.submit_prompt(raw)
             detail = "prompt submitted"
@@ -838,7 +874,12 @@ class RenewedProductApp(App[None]):
             return _live_command_error("action", f"action unavailable: {action.label}", self.state)
         return await self.execute_composer_command(action.command)
 
-    def on_click(self, event: events.Click) -> None:
+    async def on_click(self, event: events.Click) -> None:
+        completion_text = getattr(event.widget, "completion_text", None)
+        if completion_text:
+            await self._set_composer_text(completion_text)
+            event.stop()
+            return
         action_command = getattr(event.widget, "action_command", None)
         if action_command:
             self.run_worker(self.execute_composer_command(action_command))
@@ -858,12 +899,25 @@ class RenewedProductApp(App[None]):
         if event.button.id == "composer-submit":
             composer = self.query_one("#composer", TextArea)
             await self.execute_composer_command(composer.text)
+            self.composer_text = ""
             composer.clear()
+            await self._sync_command_completion_panel()
             event.stop()
             return
         if event.button.id == "composer-clear":
-            self.query_one("#composer", TextArea).clear()
+            composer = self.query_one("#composer", TextArea)
+            self.composer_text = ""
+            composer.clear()
+            await self._sync_command_completion_panel()
             event.stop()
+
+    async def on_text_area_changed(self, event: object) -> None:
+        text_area = getattr(event, "text_area", None)
+        if getattr(text_area, "id", None) != "composer":
+            return
+        text = str(getattr(text_area, "text", ""))
+        self.composer_text = text
+        await self._sync_command_completion_panel()
 
     def _status_text(self) -> str:
         session_count = len(self.state.sessions)
@@ -1344,6 +1398,96 @@ class RenewedProductApp(App[None]):
         if raw == "/resume" or raw.startswith("/resume ") or raw.startswith("resume "):
             return self.execute_replay_command(raw)
         return None
+
+    def _registry_command_result(self, raw: str) -> ReplayShellCommandResult | None:
+        definition = resolve_command_definition(raw)
+        if definition is None:
+            if raw.startswith("/"):
+                return ReplayShellCommandResult(
+                    command="unknown",
+                    status="error",
+                    detail=unknown_command_detail(raw),
+                    state=self.state,
+                )
+            return None
+        if definition.name in {"help", "commands"}:
+            return ReplayShellCommandResult(
+                command=definition.name,
+                status="ok",
+                detail=command_help_text(),
+                state=self.state,
+            )
+        if definition.availability == "staged":
+            return ReplayShellCommandResult(
+                command=definition.name,
+                status="error",
+                detail=staged_command_detail(definition),
+                state=self.state,
+            )
+        if definition.scope == "live" and self.command_runner is None:
+            return ReplayShellCommandResult(
+                command=definition.name,
+                status="error",
+                detail=(
+                    f"{definition.usage} requires an attached live Raygent "
+                    "session."
+                ),
+                state=self.state,
+            )
+        return None
+
+    def _command_completion_rows(self) -> tuple[CommandCompletionRow, ...]:
+        if self._prompt_panel_active():
+            return ()
+        return command_completion_rows(self.composer_text)
+
+    def _command_completion_panel_class(self) -> str:
+        if self._command_completion_rows():
+            return "command-completions-surface"
+        return "command-completions-surface command-completions-hidden"
+
+    async def _sync_command_completion_panel(self) -> None:
+        if not self.is_mounted:
+            return
+        try:
+            panel = self.query_one("#command-completions", VerticalScroll)
+        except NoMatches:
+            return
+        rows = self._command_completion_rows()
+        panel.set_class(not rows, "command-completions-hidden")
+        await panel.remove_children()
+        if rows:
+            await panel.mount(
+                *(
+                    SelectableRow(
+                        self._command_completion_text(row),
+                        object_id="",
+                        completion_text=row.completion_text if row.enabled else None,
+                        classes=f"command-completion {row.tone}",
+                    )
+                    for row in rows
+                )
+            )
+
+    def _command_completion_text(self, row: CommandCompletionRow) -> str:
+        status = row.completion_text if row.enabled else self.FALLBACKS.unavailable_label
+        return self.FALLBACKS.separator.join(
+            (
+                self._compact_label(row.label, max_length=self.FALLBACKS.palette_label_max),
+                self._compact_label(row.detail, max_length=self.FALLBACKS.palette_detail_max),
+                self._compact_label(status, max_length=self.FALLBACKS.command_label_max),
+            )
+        )
+
+    async def _set_composer_text(self, text: str) -> None:
+        self.composer_text = text
+        try:
+            composer = self.query_one("#composer", TextArea)
+        except NoMatches:
+            return
+        composer.load_text(text)
+        composer.focus()
+        await self._sync_command_completion_panel()
 
     def _workspace_label(self) -> str:
         label = self.mode_label.casefold()

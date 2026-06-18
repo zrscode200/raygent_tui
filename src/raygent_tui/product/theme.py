@@ -193,6 +193,11 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         height: 1;
     }}
 
+    .terminal-compact #command-completions {{
+        max-height: 4;
+        padding: 0 1;
+    }}
+
     .terminal-compact .overlay-hook {{
         max-width: 10;
         padding: 0;
@@ -204,6 +209,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     }}
 
     .terminal-compact .palette-command,
+    .terminal-compact .command-completion,
     .terminal-compact .context-action {{
         padding: 0 1;
     }}
@@ -322,6 +328,45 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         background: {c.selection_bg};
         color: {c.text_primary};
         text-style: bold;
+    }}
+
+    #command-completions {{
+        max-height: 6;
+        width: 100%;
+        min-width: 0;
+        padding: 0 2;
+        border-top: solid {c.border_subtle};
+        background: {c.surface_detail};
+        overflow-x: hidden;
+        overflow-y: auto;
+    }}
+
+    .command-completions-hidden {{
+        display: none;
+    }}
+
+    .command-completion {{
+        width: 100%;
+        min-width: 0;
+        padding: 0 1;
+        border-left: solid {c.palette_border};
+        color: {c.text_secondary};
+        text-wrap: wrap;
+        text-overflow: fold;
+    }}
+
+    .command-completion:hover {{
+        background: {c.hover_bg};
+    }}
+
+    .command-completion:focus {{
+        background: {c.focus_bg};
+        text-style: bold;
+    }}
+
+    .command-completion.disabled {{
+        color: {c.palette_disabled};
+        text-style: dim;
     }}
 
     #composer-actions {{
