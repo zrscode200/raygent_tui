@@ -305,6 +305,12 @@ RTUIR-022B adds the registry-backed command/help/completion layer on top of
 that prompt stack. It keeps command discovery local to the product shell and
 does not add provider clients, credential reads, Raygent source changes,
 runtime lifecycle authority, or permission-policy changes.
+RTUIR-022C adds the single-line status strip for Raygent-native session
+context. It keeps live/replay mode, workspace/session identity, repo/cwd leaf
+labels, provider/model or preferred provider, permission waits, supplied
+usage/context facts, and attached capability summaries visible in bounded form
+without restoring header/footer chrome, expanding raw paths, inventing usage
+counts, or mutating Raygent runtime state.
 RTUIR-022D turns those prompt-adjacent decision moments into a product read
 model. Model selection renders as a bounded model-picker panel over
 metadata-only provider profile rows and local `/model` preference commands.
@@ -1050,12 +1056,15 @@ turn flow, and RTUIR-022D decision panels render model, permission, approval,
 setup, and staged slash-confirm moments next to the prompt without changing
 Raygent runtime authority.
 RTUIR-022A starts the Hermes function/feel translation by making the composer a
-multiline TextArea prompt stack with explicit Send/Clear actions, preserving
-the existing product command runner and runtime boundaries.
-RTUIR-022F adds the Raygent-owned skin vocabulary for prompt symbols,
-response labels, status/completion colors, spinner words, tool prefixes, and
-built-in palettes while preserving ASCII-safe defaults and Raygent runtime
-boundaries.
+multiline TextArea prompt stack with explicit Send/Clear actions. RTUIR-022B
+through RTUIR-022F complete that translation with local command registry/help/
+completion, a one-line status strip, prompt-adjacent decision panels,
+Hermes-inspired streaming transcript rhythm, and Raygent-owned terminal skin
+vocabulary. This is a product-behavior translation only: Raygent TUI does not
+copy Hermes code, branding, glyphs, provider stack, gateway, skills system, or
+hotkey model, and it does not add provider clients, credential reads,
+network/model calls, permission-policy changes, Raygent source edits, daemon
+ownership, raw body rendering, or hidden reasoning exposure.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:

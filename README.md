@@ -659,3 +659,13 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     authority expansion, runtime lifecycle ownership, permission-policy
     changes, Raygent source edits, raw body rendering, or hidden reasoning
     exposure.
+22. Translate Hermes function and feel into Raygent-native terminal behavior.
+    Done for RTUIR-022: the shell now has a multiline prompt stack, local
+    command registry/help/completion, one-line live/replay status strip,
+    prompt-adjacent decision panels, rich streaming transcript rhythm, and a
+    Raygent-owned terminal skin vocabulary. This translates the product
+    behavior, not Hermes code, branding, glyphs, provider stack, gateway,
+    skills system, or hotkey model, and it does not add provider/client
+    construction, credential reads, network/model calls, permission-policy
+    changes, Raygent source edits, daemon ownership, raw body rendering, or
+    hidden reasoning exposure.
