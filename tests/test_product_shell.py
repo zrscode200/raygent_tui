@@ -4056,6 +4056,38 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("/allow selected", str(modality.render()))
             self.assertIn("/deny selected", str(modality.render()))
 
+    async def test_prompt_panel_permission_actions_are_inert_without_live_runner(self) -> None:
+        app = RenewedProductApp(events=_live_visual_events())
+        self.assertTrue(app.select_object("permission:write-1"))
+
+        async with app.run_test():
+            modality = app.query_one(".permission-modality", Static)
+            action_rows = tuple(
+                row
+                for row in app.query(SelectableRow)
+                if row.has_class("context-action")
+            )
+            rendered_actions = "\n".join(str(row.render()) for row in action_rows)
+
+            self.assertIn("open a live shell", str(modality.render()))
+            self.assertNotIn("/allow selected", str(modality.render()))
+            self.assertNotIn("/deny selected", str(modality.render()))
+            self.assertIn("Allow Selected", rendered_actions)
+            self.assertTrue(
+                all(
+                    row.action_command is None
+                    for row in action_rows
+                    if "Selected" in str(row.render())
+                )
+            )
+            self.assertTrue(
+                all(
+                    row.has_class("disabled")
+                    for row in action_rows
+                    if "Selected" in str(row.render())
+                )
+            )
+
     async def test_panel_close_command_is_local_in_live_shell(self) -> None:
         gateway = FakeCommandGateway()
         app = RenewedProductApp(

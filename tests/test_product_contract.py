@@ -219,6 +219,15 @@ class ProductContractTests(unittest.TestCase):
         ):
             self.assertIn(selector, css)
 
+        self.assertLess(
+            css.index(".prompt-panel-detail"),
+            css.index(".prompt-panel-selected"),
+        )
+        self.assertLess(
+            css.index(".prompt-panel-detail"),
+            css.index(".prompt-panel-permission"),
+        )
+
         for old_literal in (
             "#111318",
             "#1d2430",

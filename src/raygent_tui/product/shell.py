@@ -359,18 +359,17 @@ class RenewedProductApp(App[None]):
                             if action_rows:
                                 yield Static("Actions", classes="section-title")
                                 for row in action_rows:
-                                    command = row.command if row.enabled else None
+                                    command = self._action_row_command(row)
                                     suffix = (
-                                        row.command
-                                        if row.enabled
-                                        else self.FALLBACKS.unavailable_label
+                                        command if command else self.FALLBACKS.unavailable_label
                                     )
                                     yield SelectableRow(
                                         self._action_row_text(row, suffix),
                                         object_id=row.object_key,
                                         action_command=command,
                                         classes=(
-                                            f"context-action {row.tone} "
+                                            "context-action "
+                                            f"{self._action_row_tone(row, command)} "
                                             f"{self._selection_class(row.object_key)}"
                                         ),
                                     )
@@ -990,6 +989,21 @@ class RenewedProductApp(App[None]):
             row for row in self.state.actions if row not in selected_rows
         )
         return (*selected_rows, *general_rows[:3])
+
+    def _action_row_command(self, row: ActionRow) -> str | None:
+        if not row.enabled:
+            return None
+        if (
+            row.action_id in {"action.permission.allow", "action.permission.deny"}
+            and self.command_runner is None
+        ):
+            return None
+        return row.command
+
+    def _action_row_tone(self, row: ActionRow, command: str | None) -> str:
+        if row.enabled and command:
+            return row.tone
+        return "disabled"
 
     def _conversation_message_text(self, row: TranscriptRow) -> str:
         body = row.text or "(empty message)"

@@ -490,16 +490,16 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         border-left: solid {c.overlay_search};
     }}
 
+    .prompt-panel-detail {{
+        border-left: solid {c.surface_detail};
+    }}
+
     .prompt-panel-selected {{
         border-left: solid {c.composer_selected};
     }}
 
     .prompt-panel-permission {{
         border-left: solid {c.composer_permission};
-    }}
-
-    .prompt-panel-detail {{
-        border-left: solid {c.surface_detail};
     }}
 
     .permission-modality {{
