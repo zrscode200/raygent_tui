@@ -438,6 +438,24 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         text-style: bold;
     }}
 
+    .turn-flow {{
+        color: {c.text_secondary};
+    }}
+
+    .turn-flow-waiting {{
+        color: {c.composer_permission};
+        border-left: solid {c.composer_permission};
+    }}
+
+    .turn-flow-error {{
+        color: {c.error};
+        border-left: solid {c.error};
+    }}
+
+    .turn-flow-success {{
+        color: {c.success};
+    }}
+
     .muted {{
         color: {c.text_muted};
     }}
@@ -482,6 +500,18 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
 
     .prompt-panel-detail {{
         border-left: solid {c.surface_detail};
+    }}
+
+    .permission-modality {{
+        width: 100%;
+        min-width: 0;
+        margin-bottom: 1;
+        padding: 0 1;
+        background: {c.surface_detail};
+        color: {c.composer_permission};
+        border-left: solid {c.composer_permission};
+        text-wrap: wrap;
+        text-overflow: fold;
     }}
 
     .composer-live {{

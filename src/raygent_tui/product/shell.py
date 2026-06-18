@@ -294,10 +294,7 @@ class RenewedProductApp(App[None]):
                             yield SelectableRow(
                                 self._turn_trail_text(trail),
                                 object_id=trail.object_key,
-                                classes=(
-                                    "turn-trail "
-                                    f"{self._selection_class(trail.object_key)}"
-                                ),
+                                classes=self._turn_trail_classes(trail),
                             )
                 else:
                     yield Static(
@@ -351,6 +348,13 @@ class RenewedProductApp(App[None]):
                                 yield Static("No commands for this overlay.", classes="muted")
                         elif self.state.selected_detail is not None:
                             yield Static(self.state.inspector_title, classes="section-title")
+                            permission_modality = self._permission_modality_text()
+                            if permission_modality is not None:
+                                yield Static(
+                                    permission_modality,
+                                    classes="permission-modality",
+                                    markup=False,
+                                )
                             action_rows = self._prompt_panel_action_rows()
                             if action_rows:
                                 yield Static("Actions", classes="section-title")
@@ -1040,7 +1044,52 @@ class RenewedProductApp(App[None]):
             trail.summary,
             max_length=self.FALLBACKS.trail_summary_max,
         )
-        return f"{trail.item_count} {unit}: {summary}"
+        flow = self._turn_trail_flow_label(trail)
+        return f"{flow} | {trail.item_count} {unit}: {summary}"
+
+    def _turn_trail_classes(self, trail: TurnTrailRow) -> str:
+        tones = {item.tone for item in trail.items}
+        sources = {item.source for item in trail.items}
+        classes = [
+            "turn-trail",
+            "turn-flow",
+            self._selection_class(trail.object_key),
+        ]
+        if "permission" in sources and "waiting" in tones:
+            classes.append("turn-flow-waiting")
+        if "error" in tones:
+            classes.append("turn-flow-error")
+        elif "success" in tones:
+            classes.append("turn-flow-success")
+        return " ".join(class_name for class_name in classes if class_name)
+
+    def _turn_trail_flow_label(self, trail: TurnTrailRow) -> str:
+        if any(
+            item.source == "permission" and item.tone == "waiting"
+            for item in trail.items
+        ):
+            return "Permission waiting"
+        if any(item.tone == "error" for item in trail.items):
+            return "Needs attention"
+        if any(item.source == "tool" for item in trail.items):
+            return "Agent work"
+        return "Turn activity"
+
+    def _permission_modality_text(self) -> str | None:
+        detail = self.state.selected_detail
+        if detail is None or detail.kind != "permission":
+            return None
+        if "state: pending" not in detail.lines:
+            return None
+        if self.command_runner is None:
+            return (
+                "Permission waiting | open a live shell to decide; bounded "
+                "request details remain below"
+            )
+        return (
+            "Permission waiting | choose an action below or type "
+            "/allow selected or /deny selected"
+        )
 
     def _empty_conversation_text(self) -> str:
         if self.search_result.active:

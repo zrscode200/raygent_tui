@@ -3438,6 +3438,21 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
                     if max_scroll_y:
                         self.assertEqual(conversation.scroll_y, max_scroll_y)
 
+    async def test_turn_flow_renders_permission_wait_under_assistant_answer(self) -> None:
+        app = RenewedProductApp(events=_live_visual_events(), mode_label="live")
+
+        async with app.run_test(size=(120, 36)):
+            rendered = _rendered_static_text(app)
+            [trail] = tuple(app.query(".turn-flow"))
+
+            self.assertIsInstance(trail, SelectableRow)
+            self.assertTrue(trail.has_class("turn-trail"))
+            self.assertTrue(trail.has_class("turn-flow-waiting"))
+            self.assertIn("Permission waiting", str(trail.render()))
+            self.assertIn("2 steps: tool: write_file, permission: write_file", rendered)
+            self.assertEqual(tuple(app.query("#activity")), ())
+            self.assertEqual(tuple(app.query("#inspector")), ())
+
     async def test_paused_follow_live_shows_jump_affordance_and_resumes(self) -> None:
         app = RenewedProductApp(
             events=_long_streaming_visual_events(),
@@ -4022,16 +4037,24 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(search_panel.has_class("prompt-panel-search"))
             self.assertIn("Search panel: artifact", str(search_title.render()))
 
-        permission_app = RenewedProductApp(events=_live_visual_events())
+        permission_app = RenewedProductApp(
+            events=_live_visual_events(),
+            gateway=FakeCommandGateway(),
+            mode_label="live",
+        )
         self.assertTrue(permission_app.select_object("permission:write-1"))
 
         async with permission_app.run_test():
             permission_panel = permission_app.query_one("#prompt-panel")
             permission_title = permission_app.query_one(".prompt-panel-title", Static)
+            modality = permission_app.query_one(".permission-modality", Static)
 
             self.assertTrue(permission_panel.has_class("prompt-panel-permission"))
             self.assertTrue(permission_panel.has_class("prompt-panel-detail"))
             self.assertIn("Permission detail", str(permission_title.render()))
+            self.assertIn("Permission waiting", str(modality.render()))
+            self.assertIn("/allow selected", str(modality.render()))
+            self.assertIn("/deny selected", str(modality.render()))
 
     async def test_panel_close_command_is_local_in_live_shell(self) -> None:
         gateway = FakeCommandGateway()

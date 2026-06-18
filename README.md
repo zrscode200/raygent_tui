@@ -278,6 +278,16 @@ screenshots or pixel checks, and it still does not add terminal probing,
 provider clients, credential reads, network calls, new runtime authority,
 permission-policy changes, Raygent source edits, or raw hidden-content
 rendering.
+RTUIR-021 resets the remaining terminal layout silhouette toward a
+scrollback-first Hermes-style shell. The app-owned header/footer/hotkey chrome,
+old `#workspace`, persistent `#secondary-shelf`, and peer activity/inspector
+regions stay absent. Turn trails now render as `.turn-flow` rows under the
+assistant answer with source/tone-driven labels such as `Agent work` or
+`Permission waiting`, and selected pending permissions surface a
+prompt-adjacent `.permission-modality` banner plus existing `/allow selected`
+and `/deny selected` action rows. Panel close, search, jump-live, selected
+actions, and permission decisions remain local/product-visible command
+results rather than injected Raygent transcript messages.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -574,3 +584,13 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     credential reads, network calls, command/gateway authority expansion,
     runtime lifecycle ownership, permission-policy changes, Raygent source
     edits, raw body rendering, or hidden reasoning exposure.
+21. Reset the terminal layout away from the v1 control-plane silhouette. In
+    progress for RTUIR-021: default header/footer/hotkey chrome, old
+    `#workspace`, persistent `#secondary-shelf`, and peer dashboard regions
+    stay absent; prompt-adjacent panels own temporary details; turn trails read
+    as assistant turn flow; pending permissions render prompt-adjacent modality
+    and existing explicit action rows. This does not add provider/client
+    construction, credential reads, network/model calls, command/gateway
+    authority expansion, runtime lifecycle ownership, permission-policy
+    changes, Raygent source edits, raw body rendering, or hidden reasoning
+    exposure.

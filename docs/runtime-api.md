@@ -253,6 +253,19 @@ clients, credential reads, network/model calls, runtime authority changes,
 permission-policy changes, Raygent source edits, raw body rendering, or hidden
 reasoning exposure.
 
+RTUIR-021 resets the terminal layout away from the v1 control-plane silhouette.
+The product shell has no default Textual header/footer, app-owned global
+hotkey, old `#workspace`, persistent `#secondary-shelf`, or peer
+activity/inspector regions. Prompt-adjacent panels own temporary overlay,
+search, selected-object, and permission details. Turn-trail rows now also carry
+`.turn-flow` state classes and copy such as `Agent work`, `Needs attention`,
+or `Permission waiting` under the relevant assistant answer, derived only from
+existing safe item source/tone facts. A selected pending permission renders a
+`.permission-modality` prompt-panel banner with the existing explicit
+`/allow selected` and `/deny selected` action rows. Panel close, search,
+jump-live, selected actions, and permission decisions remain local/product
+command results instead of Raygent transcript messages.
+
 Session handoff controls are also product-shell affordances. `Open Replay`
 calls `/open selected`, which returns a copyable replay command only when the
 selected session already carries a safe transcript path in metadata. `Resume
@@ -961,6 +974,11 @@ streaming conversations preserve conversation-first hierarchy and follow-live
 behavior; jump-to-live is local UI state; compact/roomy density is
 viewport-driven and resize-safe; compact overlays remain bounded, focusable,
 clickable, and ASCII-safe; and old peer dashboard regions stay absent.
+RTUIR-021 then removes the remaining v1 layout silhouette: header/footer and
+global hotkey chrome stay absent, the old workspace and persistent secondary
+shelf stay gone, prompt panels are transient, turn trails read as assistant
+turn flow, and pending permissions render prompt-adjacent modality with
+explicit local action rows.
 
 The removed cockpit is not a compatibility target. The renewed surface should
 still keep these lessons:
