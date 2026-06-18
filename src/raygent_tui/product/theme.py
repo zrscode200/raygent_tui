@@ -177,7 +177,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     }}
 
     .terminal-compact #prompt-panel {{
-        max-height: 6;
+        max-height: 8;
         padding: 0 1;
     }}
 
@@ -204,7 +204,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     }}
 
     .terminal-roomy #prompt-panel {{
-        max-height: 10;
+        max-height: 12;
     }}
 
     #status-rule {{
@@ -229,7 +229,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     }}
 
     #prompt-panel {{
-        max-height: 8;
+        max-height: 10;
         width: 100%;
         min-width: 0;
         padding: 0 2;
@@ -243,7 +243,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     #composer-dock {{
         height: auto;
         min-height: 5;
-        max-height: 16;
+        max-height: 18;
         width: 100%;
         min-width: 0;
         margin: 0 1 1 1;
@@ -444,6 +444,44 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
 
     .prompt-panel-surface {{
         background: {c.surface_shelf};
+    }}
+
+    .prompt-panel-transient {{
+        border-left: solid {c.border_accent};
+    }}
+
+    .prompt-panel-title {{
+        color: {c.role_assistant};
+        text-style: bold;
+    }}
+
+    .prompt-panel-close {{
+        width: 100%;
+        min-width: 0;
+        margin-bottom: 1;
+        border-left: solid {c.border_subtle};
+        text-wrap: nowrap;
+        text-overflow: ellipsis;
+    }}
+
+    .prompt-panel-overlay {{
+        border-left: solid {c.overlay_active};
+    }}
+
+    .prompt-panel-search {{
+        border-left: solid {c.overlay_search};
+    }}
+
+    .prompt-panel-selected {{
+        border-left: solid {c.composer_selected};
+    }}
+
+    .prompt-panel-permission {{
+        border-left: solid {c.composer_permission};
+    }}
+
+    .prompt-panel-detail {{
+        border-left: solid {c.surface_detail};
     }}
 
     .composer-live {{

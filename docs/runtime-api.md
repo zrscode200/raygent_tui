@@ -143,7 +143,8 @@ workspace. The shell can render:
   including visible streaming, complete, failed, and cancelled assistant
   treatment;
 - prompt-adjacent panels for explicitly opened selected-object details,
-  selected-context actions, safe search matches, and command-palette rows;
+  selected-context actions, safe search matches, and command-palette rows, with
+  local panel title/context styling plus a clickable `/panel close` affordance;
 - a composer dock around the existing `#composer` input with short live/replay
   placeholders and context for live mode, replay mode, active search, selected
   objects, and pending permissions;

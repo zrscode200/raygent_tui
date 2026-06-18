@@ -105,11 +105,11 @@ conversation-first Textual surface. The default mounted shape is a compact
 status rule, dominant selectable conversation scrollback, and a composer dock
 around the existing `#composer` input. Selected details, search matches, and
 overlay commands stay hidden until explicitly opened, then render in a
-prompt-adjacent panel above the composer. Message rows carry visible
-user/Raygent streaming, complete, failed, and cancelled rhythm. The composer
-dock adds short live/replay placeholders, context-aware status, and overlay
-hook chips for model, session, search, artifact, permission, and
-selected-object groups.
+prompt-adjacent panel above the composer with a local title, context class, and
+clickable `/panel close` affordance. Message rows carry visible user/Raygent
+streaming, complete, failed, and cancelled rhythm. The composer dock adds short
+live/replay placeholders, context-aware status, and overlay hook chips for
+model, session, search, artifact, permission, and selected-object groups.
 RTUIR-002A made the app frame reusable with explicit product events or prebuilt
 shell state; RTUIR-002B feeds safe replay-discovery events into that frame.
 RTUIR-002C adds an internal command-runner seam for fake-gateway prompt submit

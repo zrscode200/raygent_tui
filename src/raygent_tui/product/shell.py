@@ -314,15 +314,18 @@ class RenewedProductApp(App[None]):
                         id="prompt-panel",
                         classes=self._prompt_panel_class(),
                     ):
+                        yield Static(
+                            self._prompt_panel_title(),
+                            classes="prompt-panel-title section-title",
+                            markup=False,
+                        )
+                        yield SelectableRow(
+                            "Close panel | /panel close",
+                            object_id="",
+                            action_command="/panel close",
+                            classes="prompt-panel-close muted",
+                        )
                         if self.active_overlay_group is not None:
-                            yield Static(
-                                (
-                                    "Command Palette: "
-                                    f"{self._overlay_group_title(self.active_overlay_group)}"
-                                ),
-                                classes="section-title",
-                                markup=False,
-                            )
                             palette_rows = self._command_palette_rows()
                             if palette_rows:
                                 for row in palette_rows:
@@ -501,6 +504,8 @@ class RenewedProductApp(App[None]):
         raw = text.strip()
         if raw in {"/jump-live", "jump-live", "jump live"}:
             return self._jump_to_live_command_result()
+        if raw in {"/panel close", "panel close", "/close-panel", "close panel"}:
+            return self._close_prompt_panel_command_result()
         if raw in {"/sessions", "sessions"}:
             return ReplayShellCommandResult(
                 command="sessions",
@@ -871,7 +876,40 @@ class RenewedProductApp(App[None]):
         )
 
     def _prompt_panel_class(self) -> str:
-        return "prompt-panel-surface"
+        context, modifier = self._prompt_panel_context()
+        classes = ["prompt-panel-surface", "prompt-panel-transient"]
+        if context:
+            classes.append(f"prompt-panel-{context}")
+        if context in {"permission", "selected"}:
+            classes.append("prompt-panel-detail")
+        if context == "overlay" and modifier:
+            classes.append(f"prompt-panel-{modifier}")
+        return " ".join(classes)
+
+    def _prompt_panel_context(self) -> tuple[str, str]:
+        if self.active_overlay_group is not None:
+            return ("overlay", self.active_overlay_group)
+        if self.state.selected_detail is None:
+            if self.search_result.active:
+                return ("search", "search")
+            return ("", "")
+        if self.state.selected_detail.kind == "permission":
+            return ("permission", "permission")
+        return ("selected", self.state.selected_detail.kind)
+
+    def _prompt_panel_title(self) -> str:
+        if self.active_overlay_group is not None:
+            return f"{self._overlay_group_title(self.active_overlay_group)} panel"
+        if self.state.selected_detail is None:
+            if self.search_result.active:
+                return (
+                    f"Search panel: {self.search_result.query} "
+                    f"({self.search_result.match_count} match(es))"
+                )
+            return "Prompt panel"
+        if self.state.selected_detail.kind == "permission":
+            return f"Permission detail: {self.state.inspector_title}"
+        return f"Selected detail: {self.state.inspector_title}"
 
     def _terminal_frame_classes(self, *, width: int | None = None) -> str:
         density = (
@@ -1200,6 +1238,8 @@ class RenewedProductApp(App[None]):
             return self._model_command_result(target)
         if raw in {"/jump-live", "jump-live", "jump live"}:
             return self._jump_to_live_command_result()
+        if raw in {"/panel close", "panel close", "/close-panel", "close panel"}:
+            return self._close_prompt_panel_command_result()
         if raw in {"/sessions", "sessions", "/artifacts", "artifacts"}:
             return self.execute_replay_command(raw)
         if raw in {"/objects", "objects"}:
@@ -1328,6 +1368,24 @@ class RenewedProductApp(App[None]):
             command="jump-live",
             status="ok",
             detail="conversation follow-live resumed",
+            state=self.state,
+        )
+
+    def _close_prompt_panel_command_result(self) -> ReplayShellCommandResult:
+        changed = (
+            self.active_overlay_group is not None
+            or self.search_result.active
+            or self.state.selected_detail is not None
+        )
+        self.active_overlay_group = None
+        self.search_query = ""
+        self.base_state = select_shell_object(self.base_state, None)
+        self._apply_search()
+        self._refresh_shell(scroll_to_live=False)
+        return ReplayShellCommandResult(
+            command="panel.close",
+            status="ok",
+            detail="prompt panel closed" if changed else "prompt panel already closed",
             state=self.state,
         )
 

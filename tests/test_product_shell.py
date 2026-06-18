@@ -3101,7 +3101,7 @@ def _visual_shell_scenarios() -> tuple[VisualScenario, ...]:
             _live_permission_palette_visual_app,
             (
                 "Live Raygent",
-                "Command Palette: Permissions",
+                "Permissions panel",
                 "/allow permission:write-1",
             ),
             True,
@@ -3956,7 +3956,7 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(active_hook.has_class("overlay-hook-selected"))
             rendered = "\n".join(str(widget.render()) for widget in app.query(Static))
-            self.assertIn("Command Palette: Artifacts", rendered)
+            self.assertIn("Artifacts panel", rendered)
             self.assertIn("/artifacts", rendered)
             self.assertIn("/export selected", rendered)
             palette_rows = tuple(
@@ -3984,6 +3984,78 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(app.active_overlay_group)
             self.assertEqual(app.search_query, "artifact")
             self.assertEqual(app.state.selected_object_id, artifact_detail.object_key)
+
+    async def test_prompt_panel_has_context_identity_and_close_row(self) -> None:
+        app = RenewedProductApp(search_query="artifact")
+        artifact_detail = object_detail_for_id(app.base_state, "artifact-001")
+        self.assertIsNotNone(artifact_detail)
+        self.assertTrue(app.select_object("artifact-001"))
+        self.assertTrue(app.select_overlay_group("artifacts"))
+
+        async with app.run_test() as pilot:
+            panel = app.query_one("#prompt-panel")
+            title = app.query_one(".prompt-panel-title", Static)
+            close = app.query_one(".prompt-panel-close", SelectableRow)
+
+            self.assertTrue(panel.has_class("prompt-panel-transient"))
+            self.assertTrue(panel.has_class("prompt-panel-overlay"))
+            self.assertTrue(panel.has_class("prompt-panel-artifacts"))
+            self.assertIn("Artifacts panel", str(title.render()))
+            self.assertEqual(close.action_command, "/panel close")
+
+            clicked = await pilot.click(close)
+            await pilot.pause()
+
+            self.assertTrue(clicked)
+            self.assertIsNone(app.active_overlay_group)
+            self.assertEqual(app.search_query, "")
+            self.assertIsNone(app.state.selected_object_id)
+            self.assertEqual(tuple(app.query("#prompt-panel")), ())
+
+    async def test_prompt_panel_search_and_permission_contexts_are_distinct(self) -> None:
+        search_app = RenewedProductApp(search_query="artifact")
+
+        async with search_app.run_test():
+            search_panel = search_app.query_one("#prompt-panel")
+            search_title = search_app.query_one(".prompt-panel-title", Static)
+
+            self.assertTrue(search_panel.has_class("prompt-panel-search"))
+            self.assertIn("Search panel: artifact", str(search_title.render()))
+
+        permission_app = RenewedProductApp(events=_live_visual_events())
+        self.assertTrue(permission_app.select_object("permission:write-1"))
+
+        async with permission_app.run_test():
+            permission_panel = permission_app.query_one("#prompt-panel")
+            permission_title = permission_app.query_one(".prompt-panel-title", Static)
+
+            self.assertTrue(permission_panel.has_class("prompt-panel-permission"))
+            self.assertTrue(permission_panel.has_class("prompt-panel-detail"))
+            self.assertIn("Permission detail", str(permission_title.render()))
+
+    async def test_panel_close_command_is_local_in_live_shell(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=_live_visual_events(),
+            gateway=gateway,
+            mode_label="live",
+            search_query="write",
+        )
+        self.assertTrue(app.select_object("permission:write-1"))
+        self.assertTrue(app.select_overlay_group("permissions"))
+
+        async with app.run_test() as pilot:
+            result = await app.execute_composer_command("/panel close")
+            await pilot.pause()
+
+            self.assertEqual(result.command, "panel.close")
+            self.assertEqual(result.status, "ok")
+            self.assertEqual(result.detail, "prompt panel closed")
+            self.assertIsNone(app.active_overlay_group)
+            self.assertEqual(app.search_query, "")
+            self.assertIsNone(app.state.selected_object_id)
+            self.assertEqual(gateway.commands, [])
+            self.assertEqual(tuple(app.query("#prompt-panel")), ())
 
     def test_command_palette_rows_group_safe_commands(self) -> None:
         state = select_shell_object(build_shell_state(default_fake_events()), "artifact-001")
