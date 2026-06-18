@@ -58,9 +58,11 @@ The repo keeps the useful Raygent-facing foundation:
 - session continuity rows and recovery descriptor surfacing that make live,
   replayable, recoverable, and descriptor-backed session facts visible without
   running Raygent recovery or owning runtime lifecycle truth;
-- turn-trail rows that attach supplied per-turn tool, permission, artifact,
+- rich turn-flow rows that attach supplied per-turn tool, permission, artifact,
   kernel-event, and task-output summaries to assistant progress as selectable
-  collapsed details without guessing lineage or rendering raw payload bodies;
+  safe agent-loop details, with response boxes, bounded user previews, and
+  turn-boundary markers without guessing lineage or rendering raw payload
+  bodies;
 - composer overlay command-palette rows for model, session, search, artifact,
   permission, and selected-object operations, routed through existing local
   command/action paths;
@@ -107,11 +109,15 @@ around a multiline `#composer` TextArea. Selected details, search matches, and
 overlay commands stay hidden until explicitly opened, then render in a
 prompt-adjacent panel above the composer with a local title, context class, and
 clickable `/panel close` affordance. Message rows carry visible user/Raygent
-streaming, complete, failed, and cancelled rhythm. The composer dock adds short
-live/replay placeholders, context-aware status, overlay hook chips for model,
-session, search, artifact, permission, and selected-object groups, plus
-prompt-local `Send` and `Clear` buttons so multiline text stays composer text
-until the operator explicitly submits it.
+streaming, complete, failed, and cancelled rhythm. Submitted user messages
+render as bounded prompt previews, assistant messages render as response boxes,
+and supplied turn activity renders as safe agent-loop rows with tool progress,
+reasoning-preview summaries from public kernel/activity facts, and explicit
+turn-boundary markers. The composer dock adds short live/replay placeholders,
+context-aware status, overlay hook chips for model, session, search, artifact,
+permission, and selected-object groups, plus prompt-local `Send` and `Clear`
+buttons so multiline text stays composer text until the operator explicitly
+submits it.
 RTUIR-002A made the app frame reusable with explicit product events or prebuilt
 shell state; RTUIR-002B feeds safe replay-discovery events into that frame.
 RTUIR-002C adds an internal command-runner seam for fake-gateway prompt submit
@@ -320,6 +326,14 @@ requests and staged slash-confirm/clarify-style commands render as visible
 non-executing panels until Raygent exposes a stable decision seam. Setup and
 secret warnings are copy-only hints around local `.env` or process-env setup;
 the TUI does not read, write, collect, or display secret values.
+RTUIR-022E adds Hermes-inspired streaming transcript richness. The renewed
+shell now renders submitted user previews, assistant response boxes, safe
+agent-loop/reasoning-preview rows from already admitted public summaries, tool
+progress rows with duration when supplied, and turn-boundary/interrupted
+markers. Long lines and markdown-table-like content are bounded for terminal
+fit. The TUI still does not expose hidden reasoning, raw tool output, raw
+artifact/task-output bodies, provider clients, credentials, or new Raygent
+runtime authority.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 

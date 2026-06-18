@@ -143,7 +143,8 @@ workspace. The shell can render:
   attached capability summary;
 - a dominant selectable conversation surface for user and Raygent messages,
   including visible streaming, complete, failed, and cancelled assistant
-  treatment;
+  treatment, bounded submitted-user previews, response boxes, safe agent-loop
+  rows, and explicit turn-boundary markers;
 - prompt-adjacent panels for explicitly opened selected-object details,
   selected-context actions, safe search matches, and command-palette rows, with
   local panel title/context styling plus a clickable `/panel close` affordance;
@@ -210,15 +211,17 @@ presentation affordances; RTUIR-018 turns them into local shell behavior.
 RTUIR-017 adds progressive turn trails to that conversation-first shell.
 `TranscriptRow` and `ActivityRow` preserve supplied session/turn attachment
 facts, and `ProductShellState.turn_trails` derives exported `TurnTrailItem` /
-`TurnTrailRow` summaries from already admitted product rows. The shell renders
-a collapsed `.turn-trail` summary under the latest assistant message for a
-turn, and selecting that row opens a synthetic `ObjectDetail` in the
-prompt-adjacent panel with bounded session id, turn id, message count, item
-count, and safe item source/label/detail lines. Trails group only by supplied
-session id and turn id; unscoped activity remains ordinary activity and is not
-guessed into assistant lineage. Turn trails do not expose hidden reasoning, raw
-tool payloads, raw artifact/task-output bodies, new Raygent store reads, or
-runtime authority.
+`TurnTrailRow` summaries from already admitted product rows. RTUIR-022E renders
+those rows as safe multiline agent-loop blocks under the latest assistant
+message for a turn: supplied tool progress, permission waits, public
+kernel/activity summaries, and turn-boundary status are visible without
+opening a dashboard panel. Selecting the row opens a synthetic `ObjectDetail`
+in the prompt-adjacent panel with bounded session id, turn id, message count,
+item count, and safe item source/label/detail lines. Trails group only by
+supplied session id and turn id; unscoped activity remains ordinary activity
+and is not guessed into assistant lineage. Turn trails do not expose hidden
+reasoning, raw tool payloads, raw artifact/task-output bodies, new Raygent
+store reads, or runtime authority.
 
 RTUIR-018 makes the composer overlay hooks operational without turning them
 into a second runtime controller. `CommandPaletteRow` and
@@ -308,6 +311,17 @@ requests, staged slash confirmations, and clarify-style choices are visible
 non-executing panels until a Raygent-owned decision seam exists. Setup/secret
 warnings can point to local `.env` or process-env configuration, but the TUI
 does not read, write, store, collect, or display secret values.
+RTUIR-022E adds the Hermes-inspired streaming transcript rhythm. Submitted user
+messages render as bounded prompt previews, assistant messages render as
+response boxes with streaming/complete/failed/cancelled labels, and turn-flow
+rows render safe agent-loop/reasoning-preview summaries from public facts only.
+Tool progress rows can show supplied name, input/output summary, status tone,
+and duration. Turn-boundary markers show complete, streaming, waiting,
+needs-attention, or interrupted states. Long lines and markdown-table-like
+content are bounded for terminal fit. The TUI does not create a hidden
+reasoning channel, expose raw tool output, read artifact/task-output bodies,
+construct provider clients, handle credentials, mutate Raygent runtime state,
+or change permission policy.
 
 Session handoff controls are also product-shell affordances. `Open Replay`
 calls `/open selected`, which returns a copyable replay command only when the

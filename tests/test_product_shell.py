@@ -3543,7 +3543,8 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("Streaming answer 17", str(streaming_rows[0].render()))
                     self.assertIn("Completed answer 00", str(rows[1].render()))
                     self.assertIn("Streaming answer 17", rendered)
-                    self.assertIn("1 step: tool: inspect_context", rendered)
+                    self.assertIn("Agent loop | 1 step", rendered)
+                    self.assertIn("Tool progress | tool: inspect_context", rendered)
                     self.assertEqual(tuple(app.query("#activity")), ())
                     self.assertEqual(tuple(app.query("#sessions")), ())
                     self.assertEqual(tuple(app.query("#inspector")), ())
@@ -3562,7 +3563,9 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(trail.has_class("turn-trail"))
             self.assertTrue(trail.has_class("turn-flow-waiting"))
             self.assertIn("Permission waiting", str(trail.render()))
-            self.assertIn("2 steps: tool: write_file, permission: write_file", rendered)
+            self.assertIn("Permission waiting | 2 steps", rendered)
+            self.assertIn("Tool progress | tool: write_file", rendered)
+            self.assertIn("Permission decision | permission: write_file", rendered)
             self.assertEqual(tuple(app.query("#activity")), ())
             self.assertEqual(tuple(app.query("#inspector")), ())
 
@@ -3890,14 +3893,164 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(len(rows), 5)
             self.assertTrue(rows[0].has_class("message-user"))
+            self.assertTrue(rows[0].has_class("message-user-preview"))
             self.assertTrue(rows[1].has_class("message-streaming"))
+            self.assertTrue(rows[1].has_class("message-response-box"))
             self.assertTrue(rows[2].has_class("message-complete"))
             self.assertTrue(rows[3].has_class("message-failed"))
+            self.assertTrue(rows[3].has_class("message-interrupted"))
             self.assertTrue(rows[4].has_class("message-cancelled"))
+            self.assertTrue(rows[4].has_class("message-interrupted"))
             self.assertIn("You", rendered)
             self.assertIn("Raygent - streaming", rendered)
             self.assertIn("Raygent - failed", rendered)
             self.assertIn("Raygent - cancelled", rendered)
+
+    async def test_streaming_transcript_renders_rich_turn_flow(self) -> None:
+        prompt = "\n".join(
+            (
+                "Investigate the runtime output.",
+                "Focus on the transcript.",
+                "Keep the tool output bounded.",
+                "Avoid raw artifacts.",
+                "Keep details public.",
+                "Prefer safe summaries.",
+                "Do not leak paths.",
+                "Report a concise result.",
+            )
+        )
+        app = RenewedProductApp(
+            events=(
+                UserMessageEvent(
+                    event_id="user-preview",
+                    seq=1,
+                    message_id="user-preview",
+                    text=prompt,
+                    session_id="session-1",
+                    turn_id="turn-rich",
+                ),
+                AssistantDeltaEvent(
+                    event_id="assistant-stream",
+                    seq=2,
+                    message_id="assistant-stream",
+                    text="checking the transcript table",
+                    session_id="session-1",
+                    turn_id="turn-rich",
+                ),
+                KernelEventObservedEvent(
+                    event_id="kernel-reasoning",
+                    seq=3,
+                    kernel_event_id="kernel-reasoning",
+                    session_id="session-1",
+                    event_type="agent.iteration",
+                    source="observability",
+                    summary="planned safe transcript inspection",
+                    turn_id="turn-rich",
+                ),
+                ToolStartedEvent(
+                    event_id="tool-start",
+                    seq=4,
+                    tool_call_id="tool-rich",
+                    name="read_file",
+                    session_id="session-1",
+                    turn_id="turn-rich",
+                    input_summary="README.md " + ("very long input summary " * 10),
+                ),
+                ToolFinishedEvent(
+                    event_id="tool-finish",
+                    seq=5,
+                    tool_call_id="tool-rich",
+                    name="read_file",
+                    session_id="session-1",
+                    turn_id="turn-rich",
+                    output_summary="read 20 safe summary lines",
+                    duration_ms=240,
+                ),
+                AssistantResultEvent(
+                    event_id="assistant-done",
+                    seq=6,
+                    message_id="assistant-done",
+                    text="done",
+                    session_id="session-1",
+                    turn_id="turn-rich",
+                ),
+            )
+        )
+
+        async with app.run_test(size=(100, 32)):
+            user_row = next(
+                row for row in app.query(SelectableRow)
+                if row.has_class("message-user-preview")
+            )
+            response_rows = tuple(
+                row for row in app.query(SelectableRow)
+                if row.has_class("message-response-box")
+            )
+            trail = app.query_one(".turn-flow", SelectableRow)
+            rendered = "\n".join(
+                str(row.render()) for row in (*response_rows, trail)
+            )
+
+            self.assertIn("You - prompt preview", str(user_row.render()))
+            self.assertIn("... (+5 more lines)", str(user_row.render()))
+            self.assertTrue(response_rows)
+            self.assertTrue(
+                all(row.has_class("message-response-box") for row in response_rows)
+            )
+            self.assertTrue(trail.has_class("turn-flow-tool"))
+            self.assertTrue(trail.has_class("turn-flow-reasoning"))
+            self.assertIn("Reasoning preview", rendered)
+            self.assertIn("planned safe transcript inspection", rendered)
+            self.assertIn("Tool progress | tool: read_file | README.md", rendered)
+            self.assertIn("chars clipped", rendered)
+            self.assertIn("read 20 safe summary lines in 240ms", rendered)
+            self.assertIn("Turn boundary | complete", rendered)
+
+    async def test_cancelled_response_renders_interrupted_turn_marker(self) -> None:
+        app = RenewedProductApp(
+            events=(
+                UserMessageEvent(
+                    event_id="user-cancel",
+                    seq=1,
+                    message_id="user-cancel",
+                    text="stop the current turn",
+                    session_id="session-1",
+                    turn_id="turn-cancel",
+                ),
+                ToolFinishedEvent(
+                    event_id="tool-cancel",
+                    seq=2,
+                    tool_call_id="tool-cancel",
+                    name="write_file",
+                    session_id="session-1",
+                    turn_id="turn-cancel",
+                    status="cancelled",
+                    output_summary="cancelled before writing",
+                ),
+                AssistantResultEvent(
+                    event_id="assistant-cancel",
+                    seq=3,
+                    message_id="assistant-cancel",
+                    text="cancelled safely",
+                    session_id="session-1",
+                    turn_id="turn-cancel",
+                    status="cancelled",
+                ),
+            )
+        )
+
+        async with app.run_test(size=(100, 28)):
+            response = next(
+                row for row in app.query(SelectableRow)
+                if row.has_class("message-response-box")
+            )
+            trail = app.query_one(".turn-flow", SelectableRow)
+            rendered = f"{response.render()}\n{trail.render()}"
+
+            self.assertTrue(response.has_class("message-interrupted"))
+            self.assertTrue(trail.has_class("turn-flow-interrupted"))
+            self.assertIn("Turn boundary | interrupted", rendered)
+            self.assertIn("Tool progress | tool: write_file", rendered)
 
     async def test_assistant_messages_render_collapsed_turn_trails(self) -> None:
         app = RenewedProductApp(

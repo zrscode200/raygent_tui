@@ -252,6 +252,11 @@ class RenewedProductApp(App[None]):
     CSS = raygent_product_css()
     FALLBACKS = RAYGENT_DARK_THEME.fallbacks
     COMPACT_WIDTH = 80
+    USER_PREVIEW_HEAD_LINES = 2
+    USER_PREVIEW_TAIL_LINES = 1
+    MESSAGE_PREVIEW_MAX_LINES = 6
+    MESSAGE_PREVIEW_MAX_WIDTH = 240
+    TURN_FLOW_ITEM_LIMIT = 6
 
     def __init__(
         self,
@@ -1164,31 +1169,81 @@ class RenewedProductApp(App[None]):
         return "disabled"
 
     def _conversation_message_text(self, row: TranscriptRow) -> str:
-        body = row.text or "(empty message)"
+        if row.role == "user":
+            return self._user_preview_text(row)
+        return self._assistant_response_text(row)
+
+    def _conversation_role_label(self, row: TranscriptRow) -> str:
+        if row.role == "user":
+            return "You - prompt preview"
+        if row.status == "streaming" or row.streaming:
+            return "Raygent - streaming response"
+        if row.status == "failed":
+            return "Raygent - failed response"
+        if row.status == "cancelled":
+            return "Raygent - cancelled response"
+        return "Raygent response"
+
+    def _user_preview_text(self, row: TranscriptRow) -> str:
         role = self._compact_label(
             self._conversation_role_label(row),
             max_length=self.FALLBACKS.message_role_label_max,
         )
+        body = "\n".join(
+            self._bounded_text_lines(
+                row.text or "(empty message)",
+                max_lines=self.MESSAGE_PREVIEW_MAX_LINES,
+                max_line_length=self.MESSAGE_PREVIEW_MAX_WIDTH,
+                head_lines=self.USER_PREVIEW_HEAD_LINES,
+                tail_lines=self.USER_PREVIEW_TAIL_LINES,
+            )
+        )
         return f"{role}\n{body}"
 
-    def _conversation_role_label(self, row: TranscriptRow) -> str:
-        if row.role == "user":
-            return "You"
-        if row.status == "streaming" or row.streaming:
-            return "Raygent - streaming"
+    def _assistant_response_text(self, row: TranscriptRow) -> str:
+        role = self._compact_label(
+            self._conversation_role_label(row),
+            max_length=self.FALLBACKS.message_role_label_max,
+        )
+        lines = [role]
+        marker = self._assistant_status_marker(row)
+        if marker is not None:
+            lines.append(marker)
+        lines.extend(
+            self._bounded_text_lines(
+                row.text or "(empty response)",
+                max_lines=self.MESSAGE_PREVIEW_MAX_LINES,
+                max_line_length=self.MESSAGE_PREVIEW_MAX_WIDTH,
+            )
+        )
+        return "\n".join(lines)
+
+    def _assistant_status_marker(self, row: TranscriptRow) -> str | None:
         if row.status == "failed":
-            return "Raygent - failed"
+            return "Turn boundary | needs attention"
         if row.status == "cancelled":
-            return "Raygent - cancelled"
-        return "Raygent"
+            return "Turn boundary | interrupted"
+        if row.status == "streaming" or row.streaming:
+            return "Turn boundary | streaming"
+        return None
 
     def _conversation_message_classes(self, row: TranscriptRow) -> str:
         status_class = (
             "message-streaming" if row.streaming else f"message-{row.status}"
         )
+        rich_class = (
+            "message-user-preview"
+            if row.role == "user"
+            else "message-response-box"
+        )
+        interrupted_class = (
+            "message-interrupted"
+            if row.status in {"failed", "cancelled"}
+            else ""
+        )
         return (
             "conversation-message message-row "
-            f"message-{row.role} {status_class} "
+            f"message-{row.role} {status_class} {rich_class} {interrupted_class} "
             f"{self._selection_class(row.object_key)}"
         )
 
@@ -1212,21 +1267,38 @@ class RenewedProductApp(App[None]):
 
     def _turn_trail_text(self, trail: TurnTrailRow) -> str:
         unit = "step" if trail.item_count == 1 else "steps"
-        summary = self._compact_label(
-            trail.summary,
-            max_length=self.FALLBACKS.trail_summary_max,
-        )
         flow = self._turn_trail_flow_label(trail)
-        return f"{flow} | {trail.item_count} {unit}: {summary}"
+        lines = [f"{flow} | {trail.item_count} {unit}"]
+        for item in trail.items[: self.TURN_FLOW_ITEM_LIMIT]:
+            lines.append(self._turn_trail_item_text(item))
+        omitted = trail.item_count - self.TURN_FLOW_ITEM_LIMIT
+        if omitted > 0:
+            lines.append(f"More agent-loop rows omitted: {omitted}")
+        boundary = self._turn_trail_boundary_text(trail)
+        if boundary:
+            lines.append(boundary)
+        return "\n".join(lines)
 
     def _turn_trail_classes(self, trail: TurnTrailRow) -> str:
         tones = {item.tone for item in trail.items}
         sources = {item.source for item in trail.items}
+        status = self._turn_trail_status(trail)
         classes = [
             "turn-trail",
             "turn-flow",
             self._selection_class(trail.object_key),
         ]
+        if "tool" in sources:
+            classes.append("turn-flow-tool")
+        if any(
+            source not in {"tool", "permission", "artifact"}
+            for source in sources
+        ):
+            classes.append("turn-flow-reasoning")
+        if status in {"failed", "cancelled"}:
+            classes.append("turn-flow-interrupted")
+        if status == "streaming":
+            classes.append("turn-flow-streaming")
         if "permission" in sources and "waiting" in tones:
             classes.append("turn-flow-waiting")
         if "error" in tones:
@@ -1244,8 +1316,102 @@ class RenewedProductApp(App[None]):
         if any(item.tone == "error" for item in trail.items):
             return "Needs attention"
         if any(item.source == "tool" for item in trail.items):
-            return "Agent work"
-        return "Turn activity"
+            return "Agent loop"
+        return "Reasoning preview"
+
+    def _turn_trail_item_text(self, item: object) -> str:
+        source = str(getattr(item, "source", "") or "activity")
+        label = str(getattr(item, "label", "") or getattr(item, "object_id", ""))
+        detail = str(getattr(item, "detail", "") or "").strip()
+        line_kind = self._turn_trail_item_kind(source)
+        safe_label = self._compact_label(
+            label,
+            max_length=self.FALLBACKS.trail_summary_max,
+        )
+        if detail:
+            safe_detail = self._safe_inline_text(
+                detail,
+                max_length=self.FALLBACKS.detail_line_max,
+            )
+            return f"{line_kind} | {safe_label} | {safe_detail}"
+        return f"{line_kind} | {safe_label}"
+
+    def _turn_trail_item_kind(self, source: str) -> str:
+        if source == "tool":
+            return "Tool progress"
+        if source == "permission":
+            return "Permission decision"
+        if source == "kernel_event":
+            return "Reasoning preview"
+        if source == "artifact":
+            return "Artifact summary"
+        if source in {"task", "worker"}:
+            return "Runtime progress"
+        return "Agent loop"
+
+    def _turn_trail_boundary_text(self, trail: TurnTrailRow) -> str:
+        tones = {item.tone for item in trail.items}
+        sources = {item.source for item in trail.items}
+        status = self._turn_trail_status(trail)
+        if "permission" in sources and "waiting" in tones:
+            return "Turn boundary | waiting for permission"
+        if status == "streaming":
+            return "Turn boundary | streaming"
+        if status == "cancelled":
+            return "Turn boundary | interrupted"
+        if status == "failed" or "error" in tones:
+            return "Turn boundary | needs attention"
+        if status == "complete":
+            return "Turn boundary | complete"
+        if trail.item_count:
+            return "Turn boundary | activity observed"
+        return "Turn boundary | conversation"
+
+    def _turn_trail_status(self, trail: TurnTrailRow) -> str:
+        rows_by_key = {row.object_key: row for row in self.state.transcript}
+        for object_key in reversed(trail.message_object_keys):
+            row = rows_by_key.get(object_key)
+            if row is not None and row.role == "assistant":
+                if row.streaming:
+                    return "streaming"
+                return row.status
+        return "unknown"
+
+    def _bounded_text_lines(
+        self,
+        text: str,
+        *,
+        max_lines: int,
+        max_line_length: int,
+        head_lines: int | None = None,
+        tail_lines: int = 0,
+    ) -> tuple[str, ...]:
+        normalized = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+        lines = normalized.split("\n") or [""]
+        chosen: list[str]
+        if len(lines) <= max_lines:
+            chosen = list(lines)
+        else:
+            head_count = max(1, head_lines or max_lines - 1)
+            tail_count = max(0, min(tail_lines, max_lines - head_count - 1))
+            head = lines[:head_count]
+            tail = lines[-tail_count:] if tail_count else []
+            omitted = len(lines) - len(head) - len(tail)
+            chosen = [*head, f"... (+{omitted} more lines)", *tail]
+        return tuple(
+            self._safe_inline_text(line, max_length=max_line_length)
+            for line in chosen
+        )
+
+    def _safe_inline_text(self, text: str, *, max_length: int) -> str:
+        value = " ".join(str(text or "").splitlines())
+        if not value.strip():
+            return self.FALLBACKS.empty_label
+        if len(value) <= max_length:
+            return value
+        keep = max(8, max_length - 32)
+        clipped = len(value) - keep
+        return f"{value[:keep].rstrip()}{self.FALLBACKS.ellipsis} ({clipped} chars clipped)"
 
     def _permission_modality_text(self) -> str | None:
         detail = self.state.selected_detail

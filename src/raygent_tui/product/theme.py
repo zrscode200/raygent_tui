@@ -473,9 +473,17 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         border-left: solid {c.role_user};
     }}
 
+    .message-user-preview {{
+        color: {c.text_primary};
+    }}
+
     .message-assistant {{
         background: {c.surface_message_assistant};
         border-left: solid {c.role_assistant};
+    }}
+
+    .message-response-box {{
+        border: solid {c.border_subtle};
     }}
 
     .message-streaming {{
@@ -499,6 +507,10 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         background: {c.surface_message_assistant};
         color: {c.status_cancelled};
         border-left: solid {c.disabled};
+    }}
+
+    .message-interrupted {{
+        border-left: solid {c.warning};
     }}
 
     .conversation-empty {{
@@ -542,9 +554,27 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         color: {c.text_secondary};
     }}
 
+    .turn-flow-tool {{
+        border-left: solid {c.role_assistant};
+    }}
+
+    .turn-flow-reasoning {{
+        color: {c.text_muted};
+    }}
+
+    .turn-flow-streaming {{
+        color: {c.status_streaming};
+        border-left: solid {c.status_streaming};
+    }}
+
     .turn-flow-waiting {{
         color: {c.composer_permission};
         border-left: solid {c.composer_permission};
+    }}
+
+    .turn-flow-interrupted {{
+        color: {c.warning};
+        border-left: solid {c.warning};
     }}
 
     .turn-flow-error {{
