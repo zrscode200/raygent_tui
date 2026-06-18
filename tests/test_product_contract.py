@@ -144,21 +144,22 @@ class ProductContractTests(unittest.TestCase):
 
         for selector in (
             "#status-rule",
+            "#terminal-frame",
             "#conversation",
-            "#secondary-shelf",
+            "#prompt-panel",
             "#composer-dock",
             "#composer-context",
             "#overlay-hooks",
             ".terminal-shell",
             ".terminal-compact #status-rule",
             ".terminal-compact #conversation",
-            ".terminal-compact #secondary-shelf",
+            ".terminal-compact #prompt-panel",
             ".terminal-compact #overlay-hooks",
             ".terminal-compact .overlay-hook",
             ".terminal-compact .palette-command",
             ".terminal-compact .context-action",
             ".terminal-roomy #conversation",
-            ".terminal-roomy #secondary-shelf",
+            ".terminal-roomy #prompt-panel",
             ".overlay-hook",
             ".overlay-model",
             ".overlay-session",
@@ -168,7 +169,7 @@ class ProductContractTests(unittest.TestCase):
             ".overlay-selected",
             ".overlay-hook-active",
             ".overlay-hook-selected",
-            ".secondary-surface",
+            ".prompt-panel-surface",
             ".composer-live",
             ".composer-replay",
             ".composer-search-active",
@@ -202,7 +203,6 @@ class ProductContractTests(unittest.TestCase):
             ".inspector-summary",
             ".inspector-detail",
             ".search-match",
-            ".hidden-secondary",
         ):
             self.assertIn(selector, css)
 

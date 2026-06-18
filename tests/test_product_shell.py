@@ -3340,7 +3340,7 @@ def _rendered_static_text(app: RenewedProductApp) -> str:
 
 class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
     async def test_visual_fixture_matrix_mounts_core_frame_across_viewports(self) -> None:
-        for name, app_factory, expected_text, secondary_active in (
+        for name, app_factory, expected_text, prompt_panel_active in (
             _visual_shell_scenarios()
         ):
             for size in ((120, 36), (64, 18)):
@@ -3349,8 +3349,8 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
 
                     async with app.run_test(size=size):
                         rendered = _rendered_static_text(app)
-                        workspace = app.query_one("#workspace")
-                        secondary = app.query_one("#secondary-shelf")
+                        terminal_frame = app.query_one("#terminal-frame")
+                        prompt_panels = tuple(app.query("#prompt-panel"))
                         hooks = tuple(app.query(".overlay-hook"))
                         conversation_rows = tuple(
                             row
@@ -3360,24 +3360,32 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
 
                         self.assertEqual(app.query_one("#status-rule").id, "status-rule")
                         self.assertEqual(app.query_one("#conversation").id, "conversation")
-                        self.assertEqual(secondary.id, "secondary-shelf")
                         self.assertEqual(app.query_one("#composer-dock").id, "composer-dock")
                         self.assertEqual(app.query_one("#overlay-hooks").id, "overlay-hooks")
                         self.assertEqual(app.query_one("#composer").id, "composer")
-                        self.assertTrue(workspace.has_class("terminal-shell"))
+                        self.assertTrue(terminal_frame.has_class("terminal-shell"))
                         compact_expected = size[0] <= app.COMPACT_WIDTH
                         self.assertEqual(
-                            workspace.has_class("terminal-compact"),
+                            terminal_frame.has_class("terminal-compact"),
                             compact_expected,
                         )
                         self.assertEqual(
-                            workspace.has_class("terminal-roomy"),
+                            terminal_frame.has_class("terminal-roomy"),
                             not compact_expected,
                         )
                         self.assertEqual(len(hooks), 6)
                         self.assertTrue(all(str(hook.render()).isascii() for hook in hooks))
                         self.assertTrue(conversation_rows)
-                        self.assertEqual(secondary.has_class("hidden-secondary"), not secondary_active)
+                        self.assertEqual(
+                            len(prompt_panels),
+                            1 if prompt_panel_active else 0,
+                        )
+                        if prompt_panel_active:
+                            self.assertTrue(
+                                prompt_panels[0].has_class("prompt-panel-surface")
+                            )
+                        self.assertEqual(tuple(app.query("#workspace")), ())
+                        self.assertEqual(tuple(app.query("#secondary-shelf")), ())
                         self.assertEqual(tuple(app.query("#sessions")), ())
                         self.assertEqual(tuple(app.query("#activity")), ())
                         self.assertEqual(tuple(app.query("#inspector")), ())
@@ -3483,9 +3491,12 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test():
             self.assertEqual(RenewedProductApp.CSS, raygent_product_css())
             self.assertEqual(app.query_one("#status-rule").id, "status-rule")
+            self.assertEqual(app.query_one("#terminal-frame").id, "terminal-frame")
             self.assertEqual(app.query_one("#conversation").id, "conversation")
-            self.assertEqual(app.query_one("#secondary-shelf").id, "secondary-shelf")
             self.assertEqual(app.query_one("#composer").id, "composer")
+            self.assertEqual(tuple(app.query("#workspace")), ())
+            self.assertEqual(tuple(app.query("#secondary-shelf")), ())
+            self.assertEqual(tuple(app.query("#prompt-panel")), ())
             self.assertEqual(tuple(app.query("#sessions")), ())
             self.assertEqual(tuple(app.query("#activity")), ())
             self.assertEqual(tuple(app.query("#inspector")), ())
@@ -3532,12 +3543,14 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         app = RenewedProductApp()
 
         async with app.run_test(size=(120, 36)):
-            workspace = app.query_one("#workspace")
+            terminal_frame = app.query_one("#terminal-frame")
             hooks = tuple(app.query(".overlay-hook"))
             hook_text = tuple(str(hook.render()) for hook in hooks)
 
-            self.assertTrue(workspace.has_class("terminal-shell"))
-            self.assertTrue(workspace.has_class("terminal-roomy"))
+            self.assertTrue(terminal_frame.has_class("terminal-shell"))
+            self.assertTrue(terminal_frame.has_class("terminal-roomy"))
+            self.assertEqual(tuple(app.query("#workspace")), ())
+            self.assertEqual(tuple(app.query("#secondary-shelf")), ())
             self.assertEqual(app.FALLBACKS, RAYGENT_DARK_THEME.fallbacks)
             self.assertTrue(all(text.isascii() for text in hook_text))
             self.assertTrue(
@@ -3552,7 +3565,8 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(app.select_overlay_group("model"))
 
         async with app.run_test(size=(64, 18)) as pilot:
-            workspace = app.query_one("#workspace")
+            terminal_frame = app.query_one("#terminal-frame")
+            prompt_panel = app.query_one("#prompt-panel")
             hooks = tuple(app.query(".overlay-hook"))
             palette_rows = tuple(
                 row for row in app.query(SelectableRow)
@@ -3564,8 +3578,11 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             )
             rendered = _rendered_static_text(app)
 
-            self.assertTrue(workspace.has_class("terminal-compact"))
-            self.assertFalse(workspace.has_class("terminal-roomy"))
+            self.assertTrue(terminal_frame.has_class("terminal-compact"))
+            self.assertFalse(terminal_frame.has_class("terminal-roomy"))
+            self.assertTrue(prompt_panel.has_class("prompt-panel-surface"))
+            self.assertEqual(tuple(app.query("#workspace")), ())
+            self.assertEqual(tuple(app.query("#secondary-shelf")), ())
             self.assertEqual(len(hooks), 6)
             self.assertTrue(all(isinstance(hook, SelectableRow) for hook in hooks))
             self.assertTrue(all(hook.can_focus for hook in hooks))
@@ -3599,28 +3616,28 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         app = RenewedProductApp()
 
         async with app.run_test(size=(120, 36)) as pilot:
-            workspace = app.query_one("#workspace")
+            terminal_frame = app.query_one("#terminal-frame")
             composer = app.query_one("#composer", Input)
             composer.value = "draft prompt"
 
-            self.assertTrue(workspace.has_class("terminal-roomy"))
-            self.assertFalse(workspace.has_class("terminal-compact"))
+            self.assertTrue(terminal_frame.has_class("terminal-roomy"))
+            self.assertFalse(terminal_frame.has_class("terminal-compact"))
 
             await pilot.resize_terminal(64, 18)
             await pilot.pause()
 
             self.assertIs(app.query_one("#composer", Input), composer)
             self.assertEqual(composer.value, "draft prompt")
-            self.assertTrue(workspace.has_class("terminal-compact"))
-            self.assertFalse(workspace.has_class("terminal-roomy"))
+            self.assertTrue(terminal_frame.has_class("terminal-compact"))
+            self.assertFalse(terminal_frame.has_class("terminal-roomy"))
 
             await pilot.resize_terminal(120, 36)
             await pilot.pause()
 
             self.assertIs(app.query_one("#composer", Input), composer)
             self.assertEqual(composer.value, "draft prompt")
-            self.assertTrue(workspace.has_class("terminal-roomy"))
-            self.assertFalse(workspace.has_class("terminal-compact"))
+            self.assertTrue(terminal_frame.has_class("terminal-roomy"))
+            self.assertFalse(terminal_frame.has_class("terminal-compact"))
 
     async def test_conversation_role_rhythm_uses_selectable_status_rows(self) -> None:
         app = RenewedProductApp(
@@ -4515,7 +4532,7 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(gateway.commands[0], RefreshLiveCommand)
             self.assertEqual(app.state.status, "refreshed")
 
-    async def test_selected_secondary_actions_remain_clickable(self) -> None:
+    async def test_selected_prompt_panel_actions_remain_clickable(self) -> None:
         gateway = FakeCommandGateway()
         app = RenewedProductApp(
             events=(

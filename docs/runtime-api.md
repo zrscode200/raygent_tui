@@ -142,8 +142,8 @@ workspace. The shell can render:
 - a dominant selectable conversation surface for user and Raygent messages,
   including visible streaming, complete, failed, and cancelled assistant
   treatment;
-- a hidden/quiet secondary shelf for selected-object details, selected-context
-  actions, and safe search matches;
+- prompt-adjacent panels for explicitly opened selected-object details,
+  selected-context actions, safe search matches, and command-palette rows;
 - a composer dock around the existing `#composer` input with short live/replay
   placeholders and context for live mode, replay mode, active search, selected
   objects, and pending permissions;
@@ -184,12 +184,13 @@ RTUIR-017 adds progressive turn trails to that conversation-first shell.
 facts, and `ProductShellState.turn_trails` derives exported `TurnTrailItem` /
 `TurnTrailRow` summaries from already admitted product rows. The shell renders
 a collapsed `.turn-trail` summary under the latest assistant message for a
-turn, and selecting that row opens a synthetic `ObjectDetail` in the secondary
-shelf with bounded session id, turn id, message count, item count, and safe item
-source/label/detail lines. Trails group only by supplied session id and turn id;
-unscoped activity remains ordinary activity and is not guessed into assistant
-lineage. Turn trails do not expose hidden reasoning, raw tool payloads, raw
-artifact/task-output bodies, new Raygent store reads, or runtime authority.
+turn, and selecting that row opens a synthetic `ObjectDetail` in the
+prompt-adjacent panel with bounded session id, turn id, message count, item
+count, and safe item source/label/detail lines. Trails group only by supplied
+session id and turn id; unscoped activity remains ordinary activity and is not
+guessed into assistant lineage. Turn trails do not expose hidden reasoning, raw
+tool payloads, raw artifact/task-output bodies, new Raygent store reads, or
+runtime authority.
 
 RTUIR-018 makes the composer overlay hooks operational without turning them
 into a second runtime controller. `CommandPaletteRow` and
@@ -223,7 +224,7 @@ RTUIR-019 adds the Raygent TUI visual-system layer for the renewed shell.
 `RaygentTerminalFallbackPolicy` are frozen product contracts, and
 `raygent_product_css(...)` derives `RenewedProductApp.CSS` from those semantic
 tokens instead of scattered inline styling. The contract covers message,
-turn-trail, composer, overlay, palette, secondary-shelf, selected, focus,
+turn-trail, composer, overlay, palette, prompt-panel, selected, focus,
 compact, and roomy terminal states. Terminal fallback behavior is explicit and
 portable: control labels and fallback strings are ASCII-safe, long chrome and
 row labels are bounded, message bodies and exact inspector facts/details remain
@@ -934,9 +935,10 @@ summaries for sessions, tasks, and artifacts.
 RTUIR-015 adds session continuity and recovery handoff rows over descriptor and
 recovery facts.
 RTUIR-016 removes the old control-plane silhouette from the default Textual
-surface: compact status, dominant selectable conversation, quiet secondary
-shelf, composer dock, short placeholders, visible message status rhythm, and
-inert overlay hook chips.
+surface, and RTUIR-021 hardens that reset around a terminal frame: compact
+status, dominant selectable conversation scrollback, composer dock, short
+placeholders, visible message status rhythm, overlay hook chips, and
+prompt-adjacent panels for explicitly opened details.
 RTUIR-017 adds turn trails under assistant messages, using supplied session/turn
 ids to attach safe tool, permission, artifact, kernel-event, and task-output
 summaries to the current answer without reviving a peer dashboard panel.
@@ -946,7 +948,7 @@ and selected-object operations; model/provider choices remain metadata-only
 local preferences; and direct session/search/artifact/permission rows stay
 bounded and routed through existing local command/action paths.
 RTUIR-019 defines the renewed visual-system contract: semantic theme tokens
-generate shell CSS; message/trail/composer/overlay/secondary states share one
+generate shell CSS; message/trail/composer/overlay/prompt-panel states share one
 token vocabulary; compact/roomy terminal hooks constrain layout; ASCII-safe
 fallback policy bounds shell chrome and long labels; exact inspector
 facts/details stay copyable; and no special glyph/font, terminal probing,

@@ -155,7 +155,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         color: {c.text_primary};
     }}
 
-    #workspace {{
+    #terminal-frame {{
         height: 1fr;
         width: 100%;
         min-width: 0;
@@ -176,7 +176,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         padding: 0 1;
     }}
 
-    .terminal-compact #secondary-shelf {{
+    .terminal-compact #prompt-panel {{
         max-height: 6;
         padding: 0 1;
     }}
@@ -203,7 +203,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         padding: 1 2;
     }}
 
-    .terminal-roomy #secondary-shelf {{
+    .terminal-roomy #prompt-panel {{
         max-height: 10;
     }}
 
@@ -228,7 +228,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         overflow-y: auto;
     }}
 
-    #secondary-shelf {{
+    #prompt-panel {{
         max-height: 8;
         width: 100%;
         min-width: 0;
@@ -241,8 +241,9 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
     }}
 
     #composer-dock {{
-        height: 5;
-        max-height: 6;
+        height: auto;
+        min-height: 5;
+        max-height: 16;
         width: 100%;
         min-width: 0;
         margin: 0 1 1 1;
@@ -441,7 +442,7 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         color: {c.text_muted};
     }}
 
-    .secondary-surface {{
+    .prompt-panel-surface {{
         background: {c.surface_shelf};
     }}
 
@@ -596,9 +597,6 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         text-overflow: fold;
     }}
 
-    .hidden-secondary {{
-        display: none;
-    }}
     """
 
 

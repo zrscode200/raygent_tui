@@ -101,13 +101,15 @@ selected replay session by id:
 ```
 
 This shell renders the RTUIR-001B product contract through the renewed
-conversation-first Textual surface. As of RTUIR-016, the default mounted shape
-is a compact status rule, dominant selectable conversation, quiet secondary
-shelf for selected details/search/actions, and a composer dock around the
-existing `#composer` input. Message rows carry visible user/Raygent streaming,
-complete, failed, and cancelled rhythm. The composer dock adds short live/replay
-placeholders, context-aware status, and overlay hook chips for model, session,
-search, artifact, permission, and selected-object groups.
+conversation-first Textual surface. The default mounted shape is a compact
+status rule, dominant selectable conversation scrollback, and a composer dock
+around the existing `#composer` input. Selected details, search matches, and
+overlay commands stay hidden until explicitly opened, then render in a
+prompt-adjacent panel above the composer. Message rows carry visible
+user/Raygent streaming, complete, failed, and cancelled rhythm. The composer
+dock adds short live/replay placeholders, context-aware status, and overlay
+hook chips for model, session, search, artifact, permission, and
+selected-object groups.
 RTUIR-002A made the app frame reusable with explicit product events or prebuilt
 shell state; RTUIR-002B feeds safe replay-discovery events into that frame.
 RTUIR-002C adds an internal command-runner seam for fake-gateway prompt submit
@@ -228,12 +230,12 @@ RTUIR-017 adds turn trails for assistant progress. `TranscriptRow` and
 `ActivityRow` preserve supplied session/turn attachment facts, and exported
 `TurnTrailItem` / `TurnTrailRow` summaries group only by supplied session id
 and turn id. The shell renders collapsed `.turn-trail` summaries beneath the
-latest assistant message for a turn, and selecting one opens a secondary-shelf
-detail with bounded session, turn, message count, item count, and safe item
-source/label/detail lines. Unscoped activity remains ordinary activity rather
-than guessed assistant lineage. Trail details are product summaries only; they
-do not expose hidden reasoning, raw tool payloads, raw artifact/task-output
-bodies, Raygent store reads, or runtime authority.
+latest assistant message for a turn, and selecting one opens a prompt-adjacent
+detail panel with bounded session, turn, message count, item count, and safe
+item source/label/detail lines. Unscoped activity remains ordinary activity
+rather than guessed assistant lineage. Trail details are product summaries
+only; they do not expose hidden reasoning, raw tool payloads, raw
+artifact/task-output bodies, Raygent store reads, or runtime authority.
 RTUIR-018 turns the composer overlay chips into selectable command-palette
 groups. Palette rows expose safe labels, descriptions, command text,
 enabled/disabled state, and selected/current markers. Enabled rows route
@@ -252,7 +254,7 @@ shell. `RaygentThemeColors`, `RaygentProductTheme`, and
 roles, statuses, composer context, overlay groups, palette rows, focus,
 selection, and terminal-safe fallback text. `raygent_product_css(...)` generates
 the shell CSS from those tokens, including message, turn-trail, composer,
-overlay, secondary-shelf, compact, and roomy terminal hooks. Long shell chrome,
+overlay, prompt-panel, compact, and roomy terminal hooks. Long shell chrome,
 palette/search labels, message role labels, and turn-trail summaries are
 bounded with ASCII fallback strings, while message bodies and exact inspector
 facts/details remain visible for operator copyability. This is a product visual
@@ -267,11 +269,11 @@ Textual sizes. Long streaming conversations preserve the conversation-first
 hierarchy, visible Raygent/user rhythm, attached turn trails, and local
 follow-live behavior. `Jump to live` is a product-local affordance and command:
 it resumes local scroll-follow state without submitting prompts, dispatching a
-gateway command, or mutating Raygent runtime state. Compact/roomy workspace
-classes are selected from Textual viewport width; at 80 columns or narrower the
-shell uses compact overlay/palette density, focusable/clickable rows, ASCII
-fallback labels, and in-place resize updates that preserve composer input
-state. This QA layer uses mounted structure/state assertions rather than
+gateway command, or mutating Raygent runtime state. Compact/roomy terminal
+frame classes are selected from Textual viewport width; at 80 columns or
+narrower the shell uses compact overlay/palette density, focusable/clickable
+rows, ASCII fallback labels, and in-place resize updates that preserve composer
+input state. This QA layer uses mounted structure/state assertions rather than
 screenshots or pixel checks, and it still does not add terminal probing,
 provider clients, credential reads, network calls, new runtime authority,
 permission-policy changes, Raygent source edits, or raw hidden-content
@@ -530,16 +532,16 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     current sessions, tasks, and artifacts from in-memory product state without
     adding a TUI-owned store, raw search engine, or Raygent lifecycle authority.
 16. Remove the v1/control-plane silhouette and establish the conversation shell.
-    Done for RTUIR-016: the default shell uses a compact status rule, dominant
-    selectable conversation rows, quiet secondary shelf, and composer dock with
-    inert overlay hooks. This did not add Raygent source edits, provider/client
-    construction, credential reads, network calls, runtime lifecycle ownership,
-    raw body rendering, modal overlay behavior, daemon transport, or a stack
-    change.
+    Done for RTUIR-016 and hardened by RTUIR-021: the default shell uses a
+    compact status rule, dominant selectable conversation rows, a terminal
+    frame, a composer dock, and prompt-adjacent panels for opened details. This
+    did not add Raygent source edits, provider/client construction, credential
+    reads, network calls, runtime lifecycle ownership, raw body rendering,
+    modal overlay behavior, daemon transport, or a stack change.
 17. Attach progressive turn trails to assistant answers. Done for RTUIR-017:
     `TurnTrailItem` / `TurnTrailRow` preserve supplied turn attachment facts,
     collapsed `.turn-trail` summaries appear under assistant messages, and
-    selected trail details open in the secondary shelf with bounded safe item
+    selected trail details open in the prompt-adjacent panel with bounded safe item
     facts. This does not expose hidden reasoning, raw tool/artifact/task-output
     bodies, unscoped activity lineage guesses, Raygent store reads, runtime
     lifecycle authority, provider/network calls, daemon transport, or a stack
@@ -554,7 +556,7 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     transport, Raygent source edits, or a stack change.
 19. Define the renewed Raygent visual system and terminal fallback layer. Done
     for RTUIR-019: semantic theme tokens generate the product shell CSS,
-    message/trail/composer/overlay/secondary states share one visual contract,
+    message/trail/composer/overlay/prompt-panel states share one visual contract,
     compact and roomy terminal hooks constrain layout, ASCII-safe fallbacks
     bound shell chrome and long labels, and exact inspector facts/details stay
     copyable. This does not add command routing, provider/client construction,

@@ -275,7 +275,7 @@ class RenewedProductApp(App[None]):
         self.follow_live = True
 
     def compose(self) -> ComposeResult:
-        with Container(id="workspace", classes=self._workspace_classes()):
+        with Container(id="terminal-frame", classes=self._terminal_frame_classes()):
             yield Static(self._status_text(), id="status-rule", markup=False)
             with ConversationScroll(
                 id="conversation",
@@ -308,110 +308,113 @@ class RenewedProductApp(App[None]):
                         ),
                         markup=False,
                     )
-            with VerticalScroll(
-                id="secondary-shelf",
-                classes=self._secondary_shelf_class(),
-            ):
-                if self.active_overlay_group is not None:
-                    yield Static(
-                        (
-                            "Command Palette: "
-                            f"{self._overlay_group_title(self.active_overlay_group)}"
-                        ),
-                        classes="section-title",
-                        markup=False,
-                    )
-                    palette_rows = self._command_palette_rows()
-                    if palette_rows:
-                        for row in palette_rows:
-                            command = row.command if row.enabled and row.command else None
-                            suffix = (
-                                row.command
-                                if row.command
-                                else self.FALLBACKS.unavailable_label
-                            )
-                            yield SelectableRow(
-                                self._palette_row_text(row, suffix),
-                                object_id=row.object_key if command else "",
-                                action_command=command,
-                                classes=(
-                                    f"palette-command palette-{row.group_id} "
-                                    f"{row.tone} "
-                                    f"{'selected' if row.selected else ''}"
-                                ),
-                            )
-                    else:
-                        yield Static("No commands for this overlay.", classes="muted")
-                elif self.state.selected_detail is not None:
-                    yield Static(self.state.inspector_title, classes="section-title")
-                    action_rows = self._secondary_action_rows()
-                    if action_rows:
-                        yield Static("Actions", classes="section-title")
-                        for row in action_rows:
-                            command = row.command if row.enabled else None
-                            suffix = (
-                                row.command
-                                if row.enabled
-                                else self.FALLBACKS.unavailable_label
-                            )
-                            yield SelectableRow(
-                                self._action_row_text(row, suffix),
-                                object_id=row.object_key,
-                                action_command=command,
-                                classes=(
-                                    f"context-action {row.tone} "
-                                    f"{self._selection_class(row.object_key)}"
-                                ),
-                            )
-                    summary = self.state.inspector_summary
-                    if summary is not None:
-                        yield Static(
-                            self._compact_label(
-                                summary.summary,
-                                max_length=self.FALLBACKS.detail_line_max,
-                            ),
-                            classes="muted inspector-summary",
-                        )
-                        yield Static(
-                            self.FALLBACKS.separator.join(summary.facts[:3]),
-                            classes="muted inspector-summary",
-                        )
-                        if len(summary.facts) > 3:
-                            yield Static(
-                                self.FALLBACKS.separator.join(summary.facts[3:5]),
-                                classes="muted inspector-summary",
-                            )
-                    for line in self.state.inspector_lines[:4]:
-                        yield SelectableRow(
-                            line,
-                            object_id=self.state.selected_object_id or "",
-                            classes=(
-                                "muted inspector-detail "
-                                f"{self._selection_class(self.state.selected_object_id or '')}"
-                            ),
-                        )
-                elif self.search_result.active:
-                    yield Static(
-                        (
-                            f"Search: {self.search_result.query} "
-                            f"({self.search_result.match_count} match(es))"
-                        ),
-                        classes="section-title",
-                        markup=False,
-                    )
-                    if self.search_result.matches:
-                        for match in self.search_result.matches[:6]:
-                            yield SelectableRow(
-                                self._search_match_text(match),
-                                object_id=match.object_key,
-                                classes=(
-                                    "search-match "
-                                    f"{self._selection_class(match.object_key)}"
-                                ),
-                            )
-                    else:
-                        yield Static("No safe matches.", classes="muted")
             with Vertical(id="composer-dock"):
+                if self._prompt_panel_active():
+                    with VerticalScroll(
+                        id="prompt-panel",
+                        classes=self._prompt_panel_class(),
+                    ):
+                        if self.active_overlay_group is not None:
+                            yield Static(
+                                (
+                                    "Command Palette: "
+                                    f"{self._overlay_group_title(self.active_overlay_group)}"
+                                ),
+                                classes="section-title",
+                                markup=False,
+                            )
+                            palette_rows = self._command_palette_rows()
+                            if palette_rows:
+                                for row in palette_rows:
+                                    command = (
+                                        row.command if row.enabled and row.command else None
+                                    )
+                                    suffix = (
+                                        row.command
+                                        if row.command
+                                        else self.FALLBACKS.unavailable_label
+                                    )
+                                    yield SelectableRow(
+                                        self._palette_row_text(row, suffix),
+                                        object_id=row.object_key if command else "",
+                                        action_command=command,
+                                        classes=(
+                                            f"palette-command palette-{row.group_id} "
+                                            f"{row.tone} "
+                                            f"{'selected' if row.selected else ''}"
+                                        ),
+                                    )
+                            else:
+                                yield Static("No commands for this overlay.", classes="muted")
+                        elif self.state.selected_detail is not None:
+                            yield Static(self.state.inspector_title, classes="section-title")
+                            action_rows = self._prompt_panel_action_rows()
+                            if action_rows:
+                                yield Static("Actions", classes="section-title")
+                                for row in action_rows:
+                                    command = row.command if row.enabled else None
+                                    suffix = (
+                                        row.command
+                                        if row.enabled
+                                        else self.FALLBACKS.unavailable_label
+                                    )
+                                    yield SelectableRow(
+                                        self._action_row_text(row, suffix),
+                                        object_id=row.object_key,
+                                        action_command=command,
+                                        classes=(
+                                            f"context-action {row.tone} "
+                                            f"{self._selection_class(row.object_key)}"
+                                        ),
+                                    )
+                            summary = self.state.inspector_summary
+                            if summary is not None:
+                                yield Static(
+                                    self._compact_label(
+                                        summary.summary,
+                                        max_length=self.FALLBACKS.detail_line_max,
+                                    ),
+                                    classes="muted inspector-summary",
+                                )
+                                yield Static(
+                                    self.FALLBACKS.separator.join(summary.facts[:3]),
+                                    classes="muted inspector-summary",
+                                )
+                                if len(summary.facts) > 3:
+                                    yield Static(
+                                        self.FALLBACKS.separator.join(summary.facts[3:5]),
+                                        classes="muted inspector-summary",
+                                    )
+                            for line in self.state.inspector_lines[:4]:
+                                yield SelectableRow(
+                                    line,
+                                    object_id=self.state.selected_object_id or "",
+                                    classes=(
+                                        "muted inspector-detail "
+                                        f"{self._selection_class(self.state.selected_object_id or '')}"
+                                    ),
+                                )
+                        elif self.search_result.active:
+                            yield Static(
+                                (
+                                    f"Search: {self.search_result.query} "
+                                    f"({self.search_result.match_count} match(es))"
+                                ),
+                                classes="section-title",
+                                markup=False,
+                            )
+                            if self.search_result.matches:
+                                for match in self.search_result.matches[:6]:
+                                    yield SelectableRow(
+                                        self._search_match_text(match),
+                                        object_id=match.object_key,
+                                        classes=(
+                                            "search-match "
+                                            f"{self._selection_class(match.object_key)}"
+                                        ),
+                                    )
+                            else:
+                                yield Static("No safe matches.", classes="muted")
                 if not self.follow_live:
                     yield SelectableRow(
                         "Jump to live | resume latest conversation",
@@ -443,7 +446,7 @@ class RenewedProductApp(App[None]):
 
     def on_resize(self, event: events.Resize) -> None:
         if self.is_mounted:
-            self._sync_workspace_classes(width=event.size.width)
+            self._sync_terminal_frame_classes(width=event.size.width)
 
     def select_object(self, object_id: str | None) -> bool:
         self.base_state = select_shell_object(self.base_state, object_id)
@@ -860,16 +863,17 @@ class RenewedProductApp(App[None]):
         self.search_result = search_shell_state(self.base_state, self.search_query)
         self.state = self.search_result.state
 
-    def _secondary_shelf_class(self) -> str:
-        if (
+    def _prompt_panel_active(self) -> bool:
+        return (
             self.active_overlay_group is not None
             or self.search_result.active
             or self.state.selected_detail is not None
-        ):
-            return "secondary-surface"
-        return "secondary-surface hidden-secondary"
+        )
 
-    def _workspace_classes(self, *, width: int | None = None) -> str:
+    def _prompt_panel_class(self) -> str:
+        return "prompt-panel-surface"
+
+    def _terminal_frame_classes(self, *, width: int | None = None) -> str:
         density = (
             "terminal-compact"
             if self._compact_terminal_active(width=width)
@@ -877,9 +881,9 @@ class RenewedProductApp(App[None]):
         )
         return f"terminal-shell {density}"
 
-    def _sync_workspace_classes(self, *, width: int | None = None) -> None:
-        workspace = self.query_one("#workspace")
-        workspace.set_classes(self._workspace_classes(width=width))
+    def _sync_terminal_frame_classes(self, *, width: int | None = None) -> None:
+        terminal_frame = self.query_one("#terminal-frame")
+        terminal_frame.set_classes(self._terminal_frame_classes(width=width))
 
     def _compact_terminal_active(self, *, width: int | None = None) -> bool:
         effective_width = self.size.width if width is None else width
@@ -928,7 +932,7 @@ class RenewedProductApp(App[None]):
             allow_live_permission_commands=self.command_runner is not None,
         )
 
-    def _secondary_action_rows(self) -> tuple[ActionRow, ...]:
+    def _prompt_panel_action_rows(self) -> tuple[ActionRow, ...]:
         if self.state.selected_detail is None:
             return ()
         selected_rows = tuple(
