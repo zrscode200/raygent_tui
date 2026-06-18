@@ -287,11 +287,9 @@ activity/inspector regions. Prompt-adjacent panels own temporary overlay,
 search, selected-object, and permission details. Turn-trail rows now also carry
 `.turn-flow` state classes and copy such as `Agent work`, `Needs attention`,
 or `Permission waiting` under the relevant assistant answer, derived only from
-existing safe item source/tone facts. A selected pending permission renders a
-`.permission-modality` prompt-panel banner with the existing explicit
-`/allow selected` and `/deny selected` action rows. Panel close, search,
-jump-live, selected actions, and permission decisions remain local/product
-command results instead of Raygent transcript messages.
+existing safe item source/tone facts. Panel close, search, jump-live, selected
+actions, and permission decisions remain local/product command results instead
+of Raygent transcript messages.
 RTUIR-022A replaces the single-line composer posture with a bounded multiline
 TextArea prompt stack. Ordinary letters and newlines remain composer text until
 the operator uses the prompt-local submit affordance; no app-owned global
@@ -300,6 +298,16 @@ RTUIR-022B adds the registry-backed command/help/completion layer on top of
 that prompt stack. It keeps command discovery local to the product shell and
 does not add provider clients, credential reads, Raygent source changes,
 runtime lifecycle authority, or permission-policy changes.
+RTUIR-022D turns those prompt-adjacent decision moments into a product read
+model. Model selection renders as a bounded model-picker panel over
+metadata-only provider profile rows and local `/model` preference commands.
+Selected pending permissions render as decision panels with Allow/Deny rows
+that execute only through the existing attached live `/allow selected` and
+`/deny selected` command path; no-runner rows are disabled and inert. Approval
+requests, staged slash confirmations, and clarify-style choices are visible
+non-executing panels until a Raygent-owned decision seam exists. Setup/secret
+warnings can point to local `.env` or process-env configuration, but the TUI
+does not read, write, store, collect, or display secret values.
 
 Session handoff controls are also product-shell affordances. `Open Replay`
 calls `/open selected`, which returns a copyable replay command only when the
@@ -1012,8 +1020,9 @@ clickable, and ASCII-safe; and old peer dashboard regions stay absent.
 RTUIR-021 then removes the remaining v1 layout silhouette: header/footer and
 global hotkey chrome stay absent, the old workspace and persistent secondary
 shelf stay gone, prompt panels are transient, turn trails read as assistant
-turn flow, and pending permissions render prompt-adjacent modality with
-explicit local action rows.
+turn flow, and RTUIR-022D decision panels render model, permission, approval,
+setup, and staged slash-confirm moments next to the prompt without changing
+Raygent runtime authority.
 RTUIR-022A starts the Hermes function/feel translation by making the composer a
 multiline TextArea prompt stack with explicit Send/Clear actions, preserving
 the existing product command runner and runtime boundaries.

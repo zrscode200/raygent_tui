@@ -30,6 +30,11 @@ from raygent_tui.product.commands import (
     TaskOutputInspectCommand,
     TranscriptSearchCommand,
 )
+from raygent_tui.product.decision_panel import (
+    DecisionPanel,
+    DecisionPanelChoice,
+    decision_panel_for_context,
+)
 from raygent_tui.product.fake_gateway import default_fake_events
 from raygent_tui.product.events import ProductEvent
 from raygent_tui.product.shell_state import (
@@ -334,7 +339,39 @@ class RenewedProductApp(App[None]):
                             action_command="/panel close",
                             classes="prompt-panel-close muted",
                         )
-                        if self.active_overlay_group is not None:
+                        decision_panel = self._decision_panel()
+                        if decision_panel is not None:
+                            yield Static(
+                                decision_panel.summary,
+                                classes="decision-panel-summary",
+                                markup=False,
+                            )
+                            for line in decision_panel.detail_lines:
+                                yield Static(
+                                    line,
+                                    classes="decision-panel-detail",
+                                    markup=False,
+                                )
+                            if decision_panel.choices:
+                                yield Static("Choices", classes="section-title")
+                                for choice in decision_panel.choices:
+                                    command = choice.command if choice.enabled else None
+                                    suffix = (
+                                        command if command else self.FALLBACKS.unavailable_label
+                                    )
+                                    yield SelectableRow(
+                                        self._decision_choice_text(choice, suffix),
+                                        object_id=choice.command if command else "",
+                                        action_command=command,
+                                        classes=self._decision_choice_class(choice),
+                                    )
+                            if decision_panel.footer:
+                                yield Static(
+                                    decision_panel.footer,
+                                    classes="decision-panel-footer muted",
+                                    markup=False,
+                                )
+                        elif self.active_overlay_group is not None:
                             palette_rows = self._command_palette_rows()
                             if palette_rows:
                                 for row in palette_rows:
@@ -916,8 +953,16 @@ class RenewedProductApp(App[None]):
         text_area = getattr(event, "text_area", None)
         if getattr(text_area, "id", None) != "composer":
             return
+        previous_panel = self._decision_panel()
         text = str(getattr(text_area, "text", ""))
         self.composer_text = text
+        next_panel = self._decision_panel()
+        if (
+            (previous_panel.panel_id if previous_panel else None)
+            != (next_panel.panel_id if next_panel else None)
+        ):
+            self._refresh_shell(scroll_to_live=False)
+            return
         await self._sync_command_completion_panel()
 
     def _status_text(self) -> str:
@@ -950,6 +995,7 @@ class RenewedProductApp(App[None]):
             self.active_overlay_group is not None
             or self.search_result.active
             or self.state.selected_detail is not None
+            or self._decision_panel() is not None
         )
 
     def _prompt_panel_class(self) -> str:
@@ -961,9 +1007,18 @@ class RenewedProductApp(App[None]):
             classes.append("prompt-panel-detail")
         if context == "overlay" and modifier:
             classes.append(f"prompt-panel-{modifier}")
+        decision_panel = self._decision_panel()
+        if decision_panel is not None:
+            classes.append("decision-panel-surface")
+            classes.append(f"decision-panel-{decision_panel.kind}")
+            for panel_modifier in decision_panel.modifiers:
+                classes.append(f"decision-panel-{panel_modifier}")
         return " ".join(classes)
 
     def _prompt_panel_context(self) -> tuple[str, str]:
+        decision_panel = self._decision_panel()
+        if decision_panel is not None and self.active_overlay_group is None:
+            return (decision_panel.kind, decision_panel.kind)
         if self.active_overlay_group is not None:
             return ("overlay", self.active_overlay_group)
         if self.state.selected_detail is None:
@@ -975,6 +1030,9 @@ class RenewedProductApp(App[None]):
         return ("selected", self.state.selected_detail.kind)
 
     def _prompt_panel_title(self) -> str:
+        decision_panel = self._decision_panel()
+        if decision_panel is not None:
+            return decision_panel.title
         if self.active_overlay_group is not None:
             return f"{self._overlay_group_title(self.active_overlay_group)} panel"
         if self.state.selected_detail is None:
@@ -1063,6 +1121,32 @@ class RenewedProductApp(App[None]):
             row for row in self.state.actions if row not in selected_rows
         )
         return (*selected_rows, *general_rows[:3])
+
+    def _decision_panel(self) -> DecisionPanel | None:
+        return decision_panel_for_context(
+            self.state,
+            active_overlay_group=self.active_overlay_group,
+            preferred_provider_profile=self.preferred_provider_profile,
+            allow_live_permission_commands=self.command_runner is not None,
+            composer_text=self.composer_text,
+        )
+
+    def _decision_choice_text(
+        self,
+        choice: DecisionPanelChoice,
+        suffix: str,
+    ) -> str:
+        detail = self._compact_label(
+            choice.detail,
+            max_length=self.FALLBACKS.palette_detail_max,
+        )
+        marker = "selected" if choice.selected else choice.tone
+        return f"{choice.label} | {detail} | {marker} | {suffix}"
+
+    def _decision_choice_class(self, choice: DecisionPanelChoice) -> str:
+        tone = choice.tone if choice.enabled else "disabled"
+        selected = "selected" if choice.selected else ""
+        return f"decision-choice context-action {tone} {selected}"
 
     def _action_row_command(self, row: ActionRow) -> str | None:
         if not row.enabled:

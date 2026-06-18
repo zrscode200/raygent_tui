@@ -285,11 +285,10 @@ scrollback-first Hermes-style shell. The app-owned header/footer/hotkey chrome,
 old `#workspace`, persistent `#secondary-shelf`, and peer activity/inspector
 regions stay absent. Turn trails now render as `.turn-flow` rows under the
 assistant answer with source/tone-driven labels such as `Agent work` or
-`Permission waiting`, and selected pending permissions surface a
-prompt-adjacent `.permission-modality` banner plus existing `/allow selected`
-and `/deny selected` action rows. Panel close, search, jump-live, selected
-actions, and permission decisions remain local/product-visible command
-results rather than injected Raygent transcript messages.
+`Permission waiting`. Prompt-adjacent panels remain transient and local:
+panel close, search, jump-live, selected actions, and permission decisions
+remain product-visible command results rather than injected Raygent transcript
+messages.
 RTUIR-022A starts the Hermes function/feel translation by replacing the
 single-line composer posture with a multiline TextArea prompt stack. The
 visible `Send` button submits through the existing product command runner,
@@ -311,6 +310,16 @@ capabilities visible in bounded form. It derives only from product state and
 Raygent-supplied safe facts; it does not create provider clients, read
 credentials, invent usage counts, expand raw paths, or mutate Raygent runtime
 state.
+RTUIR-022D adds Hermes-style prompt-adjacent decision panels. The model overlay
+now renders as a model picker with current/preferred markers and local-only
+`/model <profile>` choices. Selected pending permissions render as bounded
+decision panels with visible Allow/Deny rows that use only the existing
+`/allow selected` and `/deny selected` paths when a live permission runner is
+attached; without that runner, the rows are disabled and explanatory. Approval
+requests and staged slash-confirm/clarify-style commands render as visible
+non-executing panels until Raygent exposes a stable decision seam. Setup and
+secret warnings are copy-only hints around local `.env` or process-env setup;
+the TUI does not read, write, collect, or display secret values.
 The `tui` transcript path is still accepted for command compatibility and
 ignored by the fake-gateway shell.
 
@@ -608,12 +617,14 @@ See [docs/runtime-api.md](docs/runtime-api.md) for the intended adapter boundary
     credential reads, network calls, command/gateway authority expansion,
     runtime lifecycle ownership, permission-policy changes, Raygent source
     edits, raw body rendering, or hidden reasoning exposure.
-21. Reset the terminal layout away from the v1 control-plane silhouette. In
-    progress for RTUIR-021: default header/footer/hotkey chrome, old
-    `#workspace`, persistent `#secondary-shelf`, and peer dashboard regions
-    stay absent; prompt-adjacent panels own temporary details; turn trails read
-    as assistant turn flow; pending permissions render prompt-adjacent modality
-    and existing explicit action rows. This does not add provider/client
+21. Reset the terminal layout away from the v1 control-plane silhouette. Done
+    for RTUIR-021: default header/footer/hotkey chrome, old `#workspace`,
+    persistent `#secondary-shelf`, and peer dashboard regions stay absent;
+    prompt-adjacent panels own temporary details, and turn trails read as
+    assistant turn flow. RTUIR-022D then upgrades decision moments into
+    Hermes-style prompt-adjacent panels for model choice, permission decisions,
+    approval requests, setup hints, and staged slash confirmations. This does
+    not add provider/client
     construction, credential reads, network/model calls, command/gateway
     authority expansion, runtime lifecycle ownership, permission-policy
     changes, Raygent source edits, raw body rendering, or hidden reasoning

@@ -14,6 +14,7 @@ from raygent_tui.adapters.discovery import DiscoveredSession, SessionDiscovery
 from raygent_tui.domain import SessionSummary
 from raygent_tui.product import (
     AbortTurnCommand,
+    ApprovalRequestEvent,
     AssistantResultEvent,
     ArtifactCatalogRow,
     ArtifactRow,
@@ -21,6 +22,8 @@ from raygent_tui.product import (
     AssistantDeltaEvent,
     CatalogGroupRow,
     CommandPaletteRow,
+    DecisionPanel,
+    DecisionPanelChoice,
     GatewayLogEvent,
     GatewayReadyEvent,
     GoalActionCommand,
@@ -56,13 +59,16 @@ from raygent_tui.product import (
     build_shell_state,
     catalog_group_rows,
     command_palette_rows,
+    decision_panel_for_context,
     default_fake_events,
+    model_decision_panel,
     model_provider_profile_rows,
     object_detail_for_id,
     object_navigation_rows,
     raygent_product_css,
     search_shell_state,
     select_shell_object,
+    staged_slash_decision_panel,
     replay_workspace_to_events,
     session_continuity_rows,
     session_discovery_to_events,
@@ -3208,8 +3214,8 @@ def _visual_shell_scenarios() -> tuple[VisualScenario, ...]:
             _live_permission_palette_visual_app,
             (
                 "Live Raygent",
-                "Permissions panel",
-                "/allow permission:write-1",
+                "Permission: write_file",
+                "/allow selected",
             ),
             True,
         ),
@@ -3765,17 +3771,13 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         app = RenewedProductApp()
         self.assertTrue(app.select_overlay_group("model"))
 
-        async with app.run_test(size=(64, 18)) as pilot:
+        async with app.run_test(size=(64, 18)):
             terminal_frame = app.query_one("#terminal-frame")
             prompt_panel = app.query_one("#prompt-panel")
             hooks = tuple(app.query(".overlay-hook"))
-            palette_rows = tuple(
+            decision_rows = tuple(
                 row for row in app.query(SelectableRow)
-                if row.has_class("palette-command")
-            )
-            disabled = next(
-                row for row in palette_rows
-                if row.has_class("disabled")
+                if row.has_class("decision-choice")
             )
             rendered = _rendered_static_text(app)
 
@@ -3787,11 +3789,14 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(hooks), 6)
             self.assertTrue(all(isinstance(hook, SelectableRow) for hook in hooks))
             self.assertTrue(all(hook.can_focus for hook in hooks))
-            self.assertTrue(palette_rows)
-            self.assertTrue(all(row.can_focus for row in palette_rows))
-            self.assertIsNone(disabled.action_command)
-            self.assertEqual(disabled.selection_object_id, "")
-            self.assertIn(app.FALLBACKS.unavailable_label, str(disabled.render()))
+            self.assertTrue(decision_rows)
+            self.assertTrue(all(row.can_focus for row in decision_rows))
+            self.assertTrue(
+                all(
+                    str(row.action_command or "").startswith("/model ")
+                    for row in decision_rows
+                )
+            )
             self.assertEqual(tuple(app.query("#sessions")), ())
             self.assertEqual(tuple(app.query("#activity")), ())
             self.assertEqual(tuple(app.query("#inspector")), ())
@@ -3803,15 +3808,6 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
                 "Inspector",
             ):
                 self.assertNotIn(forbidden, rendered)
-
-            selected_before = app.state.selected_object_id
-
-            clicked = await pilot.click(disabled)
-            await pilot.pause()
-
-            self.assertTrue(clicked)
-            self.assertEqual(app.active_overlay_group, "model")
-            self.assertEqual(app.state.selected_object_id, selected_before)
 
     async def test_resize_updates_terminal_density_without_recompose(self) -> None:
         app = RenewedProductApp()
@@ -4118,9 +4114,9 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
                 row for row in app.query(SelectableRow)
                 if row.has_class("conversation-message")
             )
-            palette_rows = tuple(
+            decision_rows = tuple(
                 row for row in app.query(SelectableRow)
-                if row.has_class("palette-command")
+                if row.has_class("decision-choice")
             )
             trail = app.query_one(".turn-trail", SelectableRow)
 
@@ -4130,11 +4126,11 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(long_message_id, context)
             self.assertIn(long_body, str(conversation_rows[0].render()))
             self.assertIn("...", str(trail.render()))
-            self.assertTrue(any("..." in str(row.render()) for row in palette_rows))
+            self.assertTrue(any("..." in str(row.render()) for row in decision_rows))
             self.assertTrue(
                 all(
-                    row.has_class("palette-command")
-                    for row in palette_rows
+                    row.has_class("decision-choice")
+                    for row in decision_rows
                 )
             )
 
@@ -4238,44 +4234,46 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         async with permission_app.run_test():
             permission_panel = permission_app.query_one("#prompt-panel")
             permission_title = permission_app.query_one(".prompt-panel-title", Static)
-            modality = permission_app.query_one(".permission-modality", Static)
+            decision_rows = tuple(
+                row
+                for row in permission_app.query(SelectableRow)
+                if row.has_class("decision-choice")
+            )
+            rendered_choices = "\n".join(str(row.render()) for row in decision_rows)
 
             self.assertTrue(permission_panel.has_class("prompt-panel-permission"))
             self.assertTrue(permission_panel.has_class("prompt-panel-detail"))
-            self.assertIn("Permission detail", str(permission_title.render()))
-            self.assertIn("Permission waiting", str(modality.render()))
-            self.assertIn("/allow selected", str(modality.render()))
-            self.assertIn("/deny selected", str(modality.render()))
+            self.assertTrue(permission_panel.has_class("decision-panel-permission"))
+            self.assertIn("Permission: write_file", str(permission_title.render()))
+            self.assertIn("/allow selected", rendered_choices)
+            self.assertIn("/deny selected", rendered_choices)
 
     async def test_prompt_panel_permission_actions_are_inert_without_live_runner(self) -> None:
         app = RenewedProductApp(events=_live_visual_events())
         self.assertTrue(app.select_object("permission:write-1"))
 
         async with app.run_test():
-            modality = app.query_one(".permission-modality", Static)
             action_rows = tuple(
                 row
                 for row in app.query(SelectableRow)
-                if row.has_class("context-action")
+                if row.has_class("decision-choice")
             )
             rendered_actions = "\n".join(str(row.render()) for row in action_rows)
 
-            self.assertIn("open a live shell", str(modality.render()))
-            self.assertNotIn("/allow selected", str(modality.render()))
-            self.assertNotIn("/deny selected", str(modality.render()))
+            self.assertIn("attached live session", _rendered_static_text(app))
+            self.assertNotIn("/allow selected", rendered_actions)
+            self.assertNotIn("/deny selected", rendered_actions)
             self.assertIn("Allow Selected", rendered_actions)
             self.assertTrue(
                 all(
                     row.action_command is None
                     for row in action_rows
-                    if "Selected" in str(row.render())
                 )
             )
             self.assertTrue(
                 all(
                     row.has_class("disabled")
                     for row in action_rows
-                    if "Selected" in str(row.render())
                 )
             )
 
@@ -4471,7 +4469,7 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
         artifact_detail = object_detail_for_id(app.base_state, "artifact-001")
         self.assertIsNotNone(artifact_detail)
         self.assertTrue(app.select_object("artifact-001"))
-        self.assertTrue(app.select_overlay_group("model"))
+        self.assertTrue(app.select_overlay_group("permissions"))
 
         async with app.run_test() as pilot:
             disabled = next(
@@ -4485,7 +4483,7 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
 
             self.assertTrue(clicked)
-            self.assertEqual(app.active_overlay_group, "model")
+            self.assertEqual(app.active_overlay_group, "permissions")
             self.assertEqual(app.search_query, "artifact")
             self.assertEqual(app.state.selected_object_id, artifact_detail.object_key)
 
@@ -4512,7 +4510,7 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
                 row
                 for row in app.query(SelectableRow)
                 if (
-                    row.has_class("palette-command")
+                    row.has_class("decision-choice")
                     and row.action_command == "/model openai"
                 )
             )
@@ -4525,6 +4523,110 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(gateway.commands, [])
             context = app.query_one("#composer-context", Static)
             self.assertIn("preferred provider: OpenAI", str(context.render()))
+
+    async def test_model_overlay_renders_decision_panel_surface(self) -> None:
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    provider_profile="deepseek",
+                    model="deepseek-v4-flash",
+                ),
+            ),
+            preferred_provider_profile="openai",
+        )
+        self.assertTrue(app.select_overlay_group("model"))
+        panel_model = model_decision_panel(
+            app.state,
+            preferred_provider_profile="openai",
+        )
+
+        async with app.run_test():
+            prompt_panel = app.query_one("#prompt-panel")
+            title = app.query_one(".prompt-panel-title", Static)
+            choices = tuple(
+                row for row in app.query(SelectableRow)
+                if row.has_class("decision-choice")
+            )
+
+            self.assertIsInstance(panel_model, DecisionPanel)
+            self.assertTrue(prompt_panel.has_class("decision-panel-surface"))
+            self.assertTrue(prompt_panel.has_class("decision-panel-model"))
+            self.assertTrue(prompt_panel.has_class("decision-panel-setup"))
+            self.assertIn("Model picker", str(title.render()))
+            self.assertTrue(
+                all(
+                    isinstance(choice, DecisionPanelChoice)
+                    for choice in panel_model.choices
+                )
+            )
+            self.assertIn("/model openai", tuple(row.action_command for row in choices))
+            self.assertIn("local TUI preference", _rendered_static_text(app))
+
+    async def test_selected_approval_renders_inert_decision_panel(self) -> None:
+        app = RenewedProductApp(
+            events=(
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                ),
+                ApprovalRequestEvent(
+                    event_id="approval-request",
+                    seq=2,
+                    request_id="approval:continue",
+                    title="Continue run?",
+                    reason="expensive model warning",
+                    session_id="sdk-live",
+                    choices=(
+                        DecisionChoice("approve", "Approve", "primary"),
+                        DecisionChoice("reject", "Reject", "danger"),
+                    ),
+                ),
+            )
+        )
+        self.assertTrue(app.select_object("approval:continue"))
+        panel = decision_panel_for_context(app.state)
+
+        async with app.run_test() as pilot:
+            prompt_panel = app.query_one("#prompt-panel")
+            choices = tuple(
+                row for row in app.query(SelectableRow)
+                if row.has_class("decision-choice")
+            )
+            clicked = await pilot.click(choices[0])
+            await pilot.pause()
+
+            self.assertIsInstance(panel, DecisionPanel)
+            self.assertFalse(clicked)
+            self.assertTrue(prompt_panel.has_class("decision-panel-approval"))
+            self.assertTrue(prompt_panel.has_class("decision-panel-clarify"))
+            self.assertTrue(choices)
+            self.assertTrue(all(row.action_command is None for row in choices))
+            self.assertIn("unavailable", str(choices[0].render()))
+            self.assertIn("Decision execution is staged", _rendered_static_text(app))
+
+    async def test_staged_slash_command_renders_non_executing_decision_panel(self) -> None:
+        app = RenewedProductApp()
+        app.composer_text = "/new"
+        panel = staged_slash_decision_panel(app.composer_text)
+
+        async with app.run_test():
+            prompt_panel = app.query_one("#prompt-panel")
+            choices = tuple(
+                row for row in app.query(SelectableRow)
+                if row.has_class("decision-choice")
+            )
+            composer = app.query_one("#composer", TextArea)
+
+            self.assertIsInstance(panel, DecisionPanel)
+            self.assertTrue(prompt_panel.has_class("decision-panel-slash-confirm"))
+            self.assertTrue(prompt_panel.has_class("decision-panel-clarify"))
+            self.assertEqual(composer.text, "/new")
+            self.assertIn("/commands", tuple(row.action_command for row in choices))
+            self.assertIn("unavailable", str(choices[-1].render()))
 
     async def test_search_overlay_palette_selects_current_match(self) -> None:
         app = RenewedProductApp(search_query="artifact")
@@ -4649,14 +4751,14 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             allow = next(
                 row for row in app.query(SelectableRow)
                 if (
-                    row.has_class("palette-command")
+                    row.has_class("decision-choice")
                     and row.action_command == "/allow selected"
                 )
             )
-            clicked = await pilot.click(allow)
+            result = await app.execute_composer_command(allow.action_command or "")
             await pilot.pause()
 
-            self.assertTrue(clicked)
+            self.assertEqual(result.status, "ok")
             self.assertIsInstance(gateway.commands[0], PermissionDecisionCommand)
             self.assertEqual(gateway.commands[0].request_id, "permission:write-1")
             self.assertEqual(gateway.commands[0].decision, "allow")

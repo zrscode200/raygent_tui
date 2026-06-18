@@ -602,6 +602,75 @@ def raygent_product_css(theme: RaygentProductTheme = RAYGENT_DARK_THEME) -> str:
         border-left: solid {c.composer_permission};
     }}
 
+    .decision-panel-surface {{
+        border-left: solid {c.composer_selected};
+    }}
+
+    .decision-panel-model {{
+        border-left: solid {c.overlay_model};
+    }}
+
+    .decision-panel-permission {{
+        border-left: solid {c.composer_permission};
+    }}
+
+    .decision-panel-approval,
+    .decision-panel-clarify,
+    .decision-panel-slash-confirm {{
+        border-left: solid {c.warning};
+    }}
+
+    .decision-panel-setup {{
+        border-left: solid {c.overlay_model};
+    }}
+
+    .decision-panel-summary,
+    .decision-panel-detail,
+    .decision-panel-footer {{
+        width: 100%;
+        min-width: 0;
+        padding: 0 1;
+        text-wrap: wrap;
+        text-overflow: fold;
+    }}
+
+    .decision-panel-summary {{
+        color: {c.text_primary};
+        text-style: bold;
+    }}
+
+    .decision-panel-detail {{
+        color: {c.text_secondary};
+    }}
+
+    .decision-choice {{
+        width: 100%;
+        min-width: 0;
+        padding: 0 1;
+        border-left: solid {c.border_subtle};
+        text-wrap: wrap;
+        text-overflow: fold;
+    }}
+
+    .decision-choice.primary {{
+        border-left: solid {c.success};
+        color: {c.success};
+    }}
+
+    .decision-choice.danger {{
+        border-left: solid {c.error};
+        color: {c.error};
+    }}
+
+    .decision-choice.disabled {{
+        color: {c.text_muted};
+        text-style: dim;
+    }}
+
+    .decision-choice.selected {{
+        background: {c.selection_bg};
+    }}
+
     .permission-modality {{
         width: 100%;
         min-width: 0;

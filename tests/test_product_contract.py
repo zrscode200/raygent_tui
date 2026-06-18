@@ -13,6 +13,8 @@ from raygent_tui.product import (
     CatalogGroupRow,
     CommandCompletionRow,
     CommandPaletteRow,
+    DecisionPanel,
+    DecisionPanelChoice,
     DecisionChoice,
     ExportSummaryCommand,
     FakeProductGateway,
@@ -54,16 +56,20 @@ from raygent_tui.product import (
     command_help_lines,
     command_to_dict,
     command_palette_rows,
+    decision_panel_for_context,
     default_fake_events,
     diagnostic_events,
     event_to_dict,
     is_transcript_event,
+    model_decision_panel,
     model_provider_profile_rows,
     product_object_key,
     raygent_product_css,
     resolve_command_definition,
     select_shell_object,
+    selected_decision_panel,
     session_continuity_rows,
+    staged_slash_decision_panel,
     transcript_events,
     turn_trail_rows,
 )
@@ -196,6 +202,21 @@ class ProductContractTests(unittest.TestCase):
             ".prompt-panel-selected",
             ".prompt-panel-permission",
             ".prompt-panel-detail",
+            ".decision-panel-surface",
+            ".decision-panel-model",
+            ".decision-panel-permission",
+            ".decision-panel-approval",
+            ".decision-panel-clarify",
+            ".decision-panel-slash-confirm",
+            ".decision-panel-setup",
+            ".decision-panel-summary",
+            ".decision-panel-detail",
+            ".decision-panel-footer",
+            ".decision-choice",
+            ".decision-choice.primary",
+            ".decision-choice.danger",
+            ".decision-choice.disabled",
+            ".decision-choice.selected",
             ".composer-live",
             ".composer-replay",
             ".composer-search-active",
@@ -374,6 +395,123 @@ class ProductContractTests(unittest.TestCase):
 
         self.assertIn("repo repo-name", windows_line)
         self.assertNotIn(r"C:\Users\example", windows_line)
+
+    def test_decision_panel_helpers_are_exported_and_boundary_safe(self) -> None:
+        state = build_shell_state(
+            (
+                GatewayReadyEvent(
+                    event_id="gateway-live",
+                    seq=1,
+                    session_id="sdk-live",
+                    provider_profile="deepseek",
+                    model="deepseek-chat",
+                    capabilities=("prompt.submit", "permission.decide"),
+                ),
+                SessionInfoEvent(
+                    event_id="session-live",
+                    seq=2,
+                    session_id="sdk-live",
+                    title="Raygent SDK Live",
+                ),
+                PermissionRequestEvent(
+                    event_id="permission-request",
+                    seq=3,
+                    request_id="permission:write",
+                    tool_name="write_file",
+                    reason="needs write permission",
+                    session_id="sdk-live",
+                    choices=(
+                        DecisionChoice("allow-once", "Allow once", "primary"),
+                        DecisionChoice("deny", "Deny", "danger"),
+                    ),
+                ),
+                ApprovalRequestEvent(
+                    event_id="approval-request",
+                    seq=4,
+                    request_id="approval:continue",
+                    title="Continue run?",
+                    reason="expensive model warning",
+                    session_id="sdk-live",
+                    choices=(
+                        DecisionChoice("approve", "Approve", "primary"),
+                        DecisionChoice("reject", "Reject", "danger"),
+                    ),
+                ),
+            )
+        )
+        permission_state = select_shell_object(state, "permission:write")
+        approval_state = select_shell_object(state, "approval:continue")
+        permission_detail = permission_state.selected_detail
+        approval_detail = approval_state.selected_detail
+        self.assertIsNotNone(permission_detail)
+        self.assertIsNotNone(approval_detail)
+        assert permission_detail is not None
+        assert approval_detail is not None
+
+        model_panel = model_decision_panel(state, preferred_provider_profile="openai")
+        permission_panel = selected_decision_panel(
+            permission_state,
+            permission_detail,
+            allow_live_permission_commands=True,
+        )
+        approval_panel = selected_decision_panel(
+            approval_state,
+            approval_detail,
+            allow_live_permission_commands=True,
+        )
+        staged_panel = staged_slash_decision_panel("/new")
+
+        self.assertIsInstance(model_panel, DecisionPanel)
+        self.assertTrue(
+            all(
+                isinstance(choice, DecisionPanelChoice)
+                for choice in model_panel.choices
+            )
+        )
+        self.assertEqual(model_panel.kind, "model")
+        self.assertIn("setup", model_panel.modifiers)
+        self.assertIn(
+            "/model openai",
+            tuple(choice.command for choice in model_panel.choices),
+        )
+        self.assertIsNotNone(permission_panel)
+        assert permission_panel is not None
+        self.assertEqual(permission_panel.kind, "permission")
+        self.assertIn(
+            "/allow selected",
+            tuple(choice.command for choice in permission_panel.choices),
+        )
+        self.assertIsNotNone(approval_panel)
+        assert approval_panel is not None
+        self.assertEqual(approval_panel.kind, "approval")
+        self.assertFalse(any(choice.enabled for choice in approval_panel.choices))
+        self.assertIn("clarify", approval_panel.modifiers)
+        self.assertIsNotNone(staged_panel)
+        assert staged_panel is not None
+        self.assertEqual(staged_panel.kind, "slash-confirm")
+        self.assertIn("clarify", staged_panel.modifiers)
+        self.assertIn("/commands", tuple(choice.command for choice in staged_panel.choices))
+
+        context_panel = decision_panel_for_context(
+            permission_state,
+            allow_live_permission_commands=True,
+        )
+        self.assertEqual(context_panel, permission_panel)
+        self.assertEqual(
+            decision_panel_for_context(
+                permission_state,
+                active_overlay_group="permissions",
+                allow_live_permission_commands=True,
+            ),
+            permission_panel,
+        )
+        self.assertIsNone(
+            decision_panel_for_context(
+                permission_state,
+                active_overlay_group="search",
+                allow_live_permission_commands=True,
+            )
+        )
 
     def test_product_command_registry_drives_help_resolution_and_completion(self) -> None:
         definitions = {definition.name: definition for definition in PRODUCT_COMMAND_REGISTRY}

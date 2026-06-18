@@ -65,6 +65,14 @@ from raygent_tui.product.events import (
     is_transcript_event,
     transcript_events,
 )
+from raygent_tui.product.decision_panel import (
+    DecisionPanel,
+    DecisionPanelChoice,
+    decision_panel_for_context,
+    model_decision_panel,
+    selected_decision_panel,
+    staged_slash_decision_panel,
+)
 from raygent_tui.product.fake_gateway import FakeProductGateway, default_fake_events
 from raygent_tui.product.live_gateway import (
     LiveGatewayCapabilities,
@@ -152,6 +160,8 @@ __all__ = [
     "CatalogGroupRow",
     "CommandCompletionRow",
     "CommandPaletteRow",
+    "DecisionPanel",
+    "DecisionPanelChoice",
     "DecisionChoice",
     "DiagnosticRow",
     "ErrorEvent",
@@ -231,6 +241,7 @@ __all__ = [
     "command_help_text",
     "command_palette_rows",
     "command_to_dict",
+    "decision_panel_for_context",
     "default_fake_events",
     "diagnostic_events",
     "discovered_session_to_events",
@@ -238,6 +249,7 @@ __all__ = [
     "export_summary_to_events",
     "inspector_summary_for_detail",
     "model_provider_profile_rows",
+    "model_decision_panel",
     "is_transcript_event",
     "kernel_event_to_product_event",
     "live_snapshot_to_events",
@@ -251,8 +263,10 @@ __all__ = [
     "resolve_command_definition",
     "search_shell_state",
     "select_shell_object",
+    "selected_decision_panel",
     "session_continuity_rows",
     "session_discovery_to_events",
+    "staged_slash_decision_panel",
     "staged_command_detail",
     "task_output_reference_to_event",
     "transcript_events",
