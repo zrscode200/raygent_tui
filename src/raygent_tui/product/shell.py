@@ -9,7 +9,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
-from textual.widgets import Footer, Header, Input, Static
+from textual.widgets import Input, Static
 
 from raygent_tui.product.commands import (
     AbortTurnCommand,
@@ -237,8 +237,6 @@ class RenewedProductApp(App[None]):
     FALLBACKS = RAYGENT_DARK_THEME.fallbacks
     COMPACT_WIDTH = 80
 
-    BINDINGS = [("q", "quit", "Quit")]
-
     def __init__(
         self,
         state: ProductShellState | None = None,
@@ -277,7 +275,6 @@ class RenewedProductApp(App[None]):
         self.follow_live = True
 
     def compose(self) -> ComposeResult:
-        yield Header(show_clock=False)
         with Container(id="workspace", classes=self._workspace_classes()):
             yield Static(self._status_text(), id="status-rule", markup=False)
             with ConversationScroll(
@@ -440,7 +437,6 @@ class RenewedProductApp(App[None]):
                     placeholder=self._composer_placeholder(),
                     id="composer",
                 )
-        yield Footer()
 
     def on_mount(self) -> None:
         self._schedule_scroll_to_live(force=False)

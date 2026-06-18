@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from textual.widgets import Input, Static
+from textual.widgets import Footer, Header, Input, Static
 
 from raygent_tui.adapters.discovery import DiscoveredSession, SessionDiscovery
 from raygent_tui.domain import SessionSummary
@@ -3494,6 +3494,39 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Runtime Objects", rendered)
             self.assertNotIn("Live Activity", rendered)
             self.assertNotIn("Objects", rendered)
+
+    async def test_product_shell_has_no_header_footer_or_app_hotkey_bindings(self) -> None:
+        app = RenewedProductApp()
+
+        async with app.run_test():
+            self.assertNotIn("BINDINGS", RenewedProductApp.__dict__)
+            self.assertEqual(tuple(app.query(Header)), ())
+            self.assertEqual(tuple(app.query(Footer)), ())
+
+    async def test_composer_focused_letter_keys_stay_text_not_app_actions(self) -> None:
+        gateway = FakeCommandGateway()
+        app = RenewedProductApp(
+            events=_live_visual_events(),
+            gateway=gateway,
+            mode_label="live",
+        )
+        selected_key = app.base_state.transcript[0].object_key
+        self.assertTrue(app.select_object(selected_key))
+
+        async with app.run_test() as pilot:
+            composer = app.query_one("#composer", Input)
+            composer.focus()
+            selected_before = app.state.selected_object_id
+
+            await pilot.press("q")
+            await pilot.press("x")
+            await pilot.pause()
+
+            self.assertTrue(app.is_running)
+            self.assertEqual(composer.value, "qx")
+            self.assertEqual(gateway.commands, [])
+            self.assertEqual(app.active_overlay_group, None)
+            self.assertEqual(app.state.selected_object_id, selected_before)
 
     async def test_terminal_shell_uses_fallback_layout_classes(self) -> None:
         app = RenewedProductApp()

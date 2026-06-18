@@ -72,8 +72,9 @@ top of that attach seam. RTUIR-006A-D productizes that live shell into a
 clearer local control-console workspace: live SDK snapshots produce selectable
 live workspace rows, visible controls expose existing command paths,
 permission details show pending/resolved state plus affected scope and stable
-choice ids, and status/header text distinguishes demo, live SDK, replay
-discovery, and opened replay session workspaces.
+choice ids, and status/composer-context text distinguishes demo, live SDK,
+replay discovery, and opened replay session workspaces without restoring
+header/footer chrome.
 RTUIR-010 builds on the stable product object key contract from RTUIR-009 with
 safe object navigation, selected-object inspector summaries, and visible
 search-result flows. These remain product-shell features over rendered state;

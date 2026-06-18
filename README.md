@@ -134,12 +134,12 @@ render a first-class live workspace row with repo/cwd, provider/model,
 capabilities, and status; the shell shows visible Controls for refresh, reset,
 abort, selected allow/deny, and goal status when those capabilities are
 available; permission details show pending/resolved state, affected scope,
-stable choices, and action hints; and the header distinguishes demo, live SDK,
-replay discovery, and opened replay workspaces. These controls still route
-through the existing product command runner and gateway seams. They do not add
-provider clients, credential reads, direct tool execution, permission-policy
-mutation, transcript persistence, daemon transport, or TUI-owned goal
-lifecycle.
+stable choices, and action hints; and the status/composer context distinguishes
+demo, live SDK, replay discovery, and opened replay workspaces without
+restoring header/footer chrome. These controls still route through the existing
+product command runner and gateway seams. They do not add provider clients,
+credential reads, direct tool execution, permission-policy mutation,
+transcript persistence, daemon transport, or TUI-owned goal lifecycle.
 RTUIR-007 adds the runtime-backed session/index and artifact layer: live,
 discovered replay, opened replay, and export summary sessions share safe
 `SessionRow` metadata; replay-open handoff commands are copyable without
