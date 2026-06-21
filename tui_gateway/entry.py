@@ -1,0 +1,40 @@
+"""`python -m tui_gateway.entry` — the Raygent TUI gateway process.
+
+RTUIH-000 skeleton: emit `gateway.ready`, then read newline-delimited JSON-RPC
+requests from stdin, dispatch each, and write the response. No Raygent attach,
+no event streaming yet (RTUIH-001). Signal handling, crash logging, and a
+WebSocket transport are deliberately deferred.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+from tui_gateway.server import dispatch, ready_event
+from tui_gateway.transport import write_json
+
+_PARSE_ERROR = {"jsonrpc": "2.0", "error": {"code": -32700, "message": "parse error"}, "id": None}
+
+
+def main() -> None:
+    if not write_json(ready_event()):
+        return
+
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError:
+            if not write_json(_PARSE_ERROR):
+                return
+            continue
+        resp = dispatch(req)
+        if resp is not None and not write_json(resp):
+            return
+
+
+if __name__ == "__main__":
+    main()
