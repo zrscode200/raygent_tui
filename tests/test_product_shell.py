@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from textual.widgets import Button, Footer, Header, Static, TextArea
+from textual.widgets import Footer, Header, Static, TextArea
 
 from raygent_tui.adapters.discovery import DiscoveredSession, SessionDiscovery
 from raygent_tui.domain import SessionSummary
@@ -3662,17 +3662,15 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
 
             await pilot.press("q")
             await pilot.press("x")
-            await pilot.press("enter")
-            await pilot.press("y")
             await pilot.pause()
 
             self.assertTrue(app.is_running)
-            self.assertEqual(composer.text, "qx\ny")
+            self.assertEqual(composer.text, "qx")
             self.assertEqual(gateway.commands, [])
             self.assertEqual(app.active_overlay_group, None)
             self.assertEqual(app.state.selected_object_id, selected_before)
 
-    async def test_multiline_composer_buttons_submit_and_clear_prompt_locally(self) -> None:
+    async def test_composer_enter_submits_prompt_without_action_buttons(self) -> None:
         gateway = FakeCommandGateway()
         app = RenewedProductApp(
             events=_live_visual_events(),
@@ -3682,11 +3680,13 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
 
         async with app.run_test() as pilot:
             composer = app.query_one("#composer", TextArea)
-            submit = app.query_one("#composer-submit", Button)
-            clear = app.query_one("#composer-clear", Button)
+            self.assertEqual(tuple(app.query("#composer-actions")), ())
+            self.assertEqual(tuple(app.query("#composer-submit")), ())
+            self.assertEqual(tuple(app.query("#composer-clear")), ())
 
             composer.load_text("ship this\nwith details")
-            await pilot.click(submit)
+            composer.focus()
+            await pilot.press("enter")
             await pilot.pause()
 
             self.assertEqual(composer.text, "")
@@ -3697,14 +3697,16 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
                 "ship this\nwith details",
             )
 
+    async def test_ctrl_c_exits_renewed_product_app(self) -> None:
+        app = RenewedProductApp(events=_live_visual_events(), mode_label="replay")
+
+        async with app.run_test() as pilot:
             composer = app.query_one("#composer", TextArea)
-            clear = app.query_one("#composer-clear", Button)
-            composer.load_text("/search artifact\nnot submitted yet")
-            await pilot.click(clear)
+            composer.focus()
+            await pilot.press("ctrl+c")
             await pilot.pause()
 
-            self.assertEqual(composer.text, "")
-            self.assertEqual(len(gateway.commands), 1)
+            self.assertFalse(app.is_running)
 
     async def test_command_completion_rows_seed_composer_without_execution(self) -> None:
         gateway = FakeCommandGateway()
@@ -4166,7 +4168,6 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.query_one("#composer-context").id, "composer-context")
             self.assertEqual(app.query_one("#overlay-hooks").id, "overlay-hooks")
             composer = app.query_one("#composer", TextArea)
-            actions = tuple(app.query("#composer-actions Button"))
             hooks = tuple(app.query(".overlay-hook"))
             hook_classes = {
                 class_name
@@ -4178,10 +4179,7 @@ class ProductShellTextualTests(unittest.IsolatedAsyncioTestCase):
                 composer.placeholder,
                 "raygent> Replay command or /search <query>",
             )
-            self.assertEqual(
-                tuple(button.id for button in actions),
-                ("composer-submit", "composer-clear"),
-            )
+            self.assertEqual(tuple(app.query("#composer-actions")), ())
             self.assertIn("Replay", str(app.query_one("#composer-context").render()))
             self.assertEqual(len(hooks), 6)
             self.assertTrue(all(isinstance(hook, SelectableRow) for hook in hooks))

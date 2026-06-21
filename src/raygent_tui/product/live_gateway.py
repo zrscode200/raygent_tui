@@ -60,6 +60,7 @@ from raygent_tui.product.replay_gateway import (
 
 LiveGatewayCommandResult: TypeAlias = tuple[ProductEvent, ...]
 GoalInvokeResult: TypeAlias = tuple[str, object | None]
+TranscriptFingerprint: TypeAlias = tuple[str, str, str, str, str]
 _MAX_TRANSCRIPT_SEARCH_RESULTS = 25
 _MAX_TASK_OUTPUT_INSPECT_BYTES = 64 * 1024
 _MAX_TASK_OUTPUT_PREVIEW_CHARS = 1_000
@@ -161,6 +162,8 @@ class ProductLiveGateway:
         self._active_turn: asyncio.Future[object] | None = None
         self._active_state = "ready"
         self._pending_permission_asks: dict[str, object] = {}
+        self._emitted_user_prompts: list[str] = []
+        self._emitted_transcript_fingerprints: set[TranscriptFingerprint] = set()
 
     def snapshot_events(
         self,
@@ -182,16 +185,38 @@ class ProductLiveGateway:
         seq_start: int = 1,
     ) -> LiveGatewayCommandResult:
         if isinstance(command, SubmitPromptCommand):
+            turn_was_active = self._active_turn is not None
             try:
                 snapshot = await self._submit_prompt(command)
             except Exception as exc:
                 return _command_error_event(exc, command_type=command.type, seq=seq_start)
             else:
-                return live_snapshot_to_events(
+                events = self._snapshot_to_incremental_events(
                     snapshot,
-                    capabilities=self.capabilities,
                     seq_start=seq_start,
                 )
+                has_prompt_event = any(
+                    isinstance(event, UserMessageEvent)
+                    and event.text == command.prompt
+                    for event in events
+                )
+                if (
+                    not turn_was_active
+                    and self._active_turn is not None
+                    and not has_prompt_event
+                ):
+                    user_event = UserMessageEvent(
+                        event_id=f"live-{seq_start + len(events):03d}",
+                        seq=seq_start + len(events),
+                        message_id=f"{command.command_id}-user",
+                        text=command.prompt,
+                        session_id=command.session_id
+                        or str(_snapshot_value(snapshot, "session_id", "live-sdk")),
+                    )
+                    self._emitted_user_prompts.append(command.prompt)
+                    self._remember_transcript_event(user_event)
+                    return (*events, user_event)
+                return events
         if isinstance(command, AbortTurnCommand):
             try:
                 snapshot = self._abort(command)
@@ -267,9 +292,8 @@ class ProductLiveGateway:
         if not self._active_turn.done():
             snapshot = self._snapshot(state=self._active_state)
             events = list(
-                live_snapshot_to_events(
+                self._snapshot_to_incremental_events(
                     snapshot,
-                    capabilities=self.capabilities,
                     seq_start=seq_start,
                 )
             )
@@ -324,12 +348,12 @@ class ProductLiveGateway:
                 pass
             return tuple(events)
         events = list(
-            live_snapshot_to_events(
+            self._snapshot_to_incremental_events(
                 snapshot,
-                capabilities=self.capabilities,
                 seq_start=seq_start,
             )
         )
+        self._emitted_user_prompts = []
         events.extend(
             self._drain_kernel_event_events(
                 snapshot,
@@ -343,6 +367,44 @@ class ProductLiveGateway:
             )
         )
         return tuple(events)
+
+    def _snapshot_to_incremental_events(
+        self,
+        snapshot: object,
+        *,
+        seq_start: int,
+    ) -> tuple[ProductEvent, ...]:
+        events = live_snapshot_to_events(
+            snapshot,
+            capabilities=self.capabilities,
+            seq_start=seq_start,
+        )
+        return self._filter_incremental_transcript_events(events)
+
+    def _filter_incremental_transcript_events(
+        self,
+        events: tuple[ProductEvent, ...],
+    ) -> tuple[ProductEvent, ...]:
+        filtered: list[ProductEvent] = []
+        pending_prompts = list(self._emitted_user_prompts)
+        for event in events:
+            if isinstance(event, UserMessageEvent) and event.text in pending_prompts:
+                pending_prompts.remove(event.text)
+                self._remember_transcript_event(event)
+                continue
+            fingerprint = _transcript_fingerprint(event)
+            if fingerprint is not None:
+                if fingerprint in self._emitted_transcript_fingerprints:
+                    continue
+                self._emitted_transcript_fingerprints.add(fingerprint)
+            filtered.append(event)
+        self._emitted_user_prompts = pending_prompts
+        return tuple(filtered)
+
+    def _remember_transcript_event(self, event: ProductEvent) -> None:
+        fingerprint = _transcript_fingerprint(event)
+        if fingerprint is not None:
+            self._emitted_transcript_fingerprints.add(fingerprint)
 
     def _handle_permission_decision(
         self,
@@ -1682,6 +1744,21 @@ def _timeline_event_to_product(
             severity=event.severity,
         )
     return None
+
+
+def _transcript_fingerprint(event: ProductEvent) -> TranscriptFingerprint | None:
+    if getattr(event, "channel", None) != "transcript":
+        return None
+    message_id = getattr(event, "message_id", None)
+    if not isinstance(message_id, str) or not message_id:
+        return None
+    return (
+        str(getattr(event, "type", "")),
+        str(getattr(event, "session_id", "")),
+        message_id,
+        str(getattr(event, "status", "")),
+        str(getattr(event, "text", "")),
+    )
 
 
 def _decision_to_product_event(

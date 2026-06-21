@@ -115,6 +115,24 @@ class FakeLiveController:
         return events
 
 
+class EmptyRunningSnapshotController(FakeLiveController):
+    def snapshot(self, *, state: str) -> FakeSnapshot:
+        self.snapshot_states.append(state)
+        return FakeSnapshot(
+            state=state,
+            status=f"{state} - fake status",
+            session=OperatorSession(
+                summary=SessionSummary(
+                    id="sdk-session",
+                    source="live",
+                    label="Raygent SDK",
+                    cwd="/repo",
+                ),
+                timeline=(),
+            ),
+        )
+
+
 class FailingLiveController(FakeLiveController):
     async def run_turn(self, prompt: str) -> FakeSnapshot:
         raise RuntimeError(f"failed prompt: {prompt}")
@@ -854,6 +872,10 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0].type, "gateway.ready")
         self.assertEqual(events[2].type, "status.notice")
         self.assertEqual(events[2].detail, "running")
+        self.assertEqual(
+            tuple(event.type for event in transcript_events(events)),
+            ("message.user", "assistant.result", "message.user"),
+        )
         self.assertEqual(controller.prompts, ["hello"])
 
         refreshed = await gateway.handle_command(
@@ -864,6 +886,24 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(refreshed[0].type, "gateway.ready")
         self.assertEqual(refreshed[2].type, "status.notice")
         self.assertIn("ready", refreshed[2].title)
+        self.assertEqual(
+            tuple(event.type for event in transcript_events(refreshed)),
+            (),
+        )
+
+    async def test_submit_prompt_surfaces_user_message_when_running_snapshot_is_empty(self) -> None:
+        controller = EmptyRunningSnapshotController()
+        gateway = ProductLiveGateway(controller)
+
+        events = await gateway.handle_command(
+            SubmitPromptCommand(command_id="cmd-1", prompt="hello"),
+            seq_start=1,
+        )
+
+        self.assertEqual(
+            tuple(event.type for event in transcript_events(events)),
+            ("message.user",),
+        )
 
     async def test_refresh_reports_running_until_turn_completes(self) -> None:
         controller = SlowLiveController()
@@ -883,6 +923,14 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
             seq_start=20,
         )
         self.assertEqual(running[2].detail, "running")
+        self.assertEqual(transcript_events(running), ())
+
+        running_again = await gateway.handle_command(
+            RefreshLiveCommand(command_id="refresh-running-again", session_id="sdk-session"),
+            seq_start=25,
+        )
+        self.assertEqual(running_again[2].detail, "running")
+        self.assertEqual(transcript_events(running_again), ())
 
         controller.release.set()
         await asyncio.sleep(0)
@@ -895,7 +943,7 @@ class ProductLiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ready", complete[2].title)
         self.assertEqual(
             tuple(event.type for event in transcript_events(complete)),
-            ("message.user", "assistant.result"),
+            (),
         )
 
     async def test_concurrent_submit_is_rejected_while_turn_runs(self) -> None:

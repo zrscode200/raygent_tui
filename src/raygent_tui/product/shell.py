@@ -9,7 +9,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
-from textual.widgets import Button, Static, TextArea
+from textual.widgets import Static, TextArea
 
 from raygent_tui.product.command_registry import (
     CommandCompletionRow,
@@ -237,6 +237,25 @@ class SelectableRow(Static):
         self.action_command = action_command
         self.overlay_group = overlay_group
         self.completion_text = completion_text
+
+
+class ComposerTextArea(TextArea):
+    """Prompt composer that treats Enter as submit."""
+
+    async def on_key(self, event: events.Key) -> None:
+        if event.key == "ctrl+c":
+            event.prevent_default()
+            event.stop()
+            self.app.exit()
+            return
+        if event.key == "enter":
+            event.prevent_default()
+            event.stop()
+            submit = getattr(self.app, "submit_composer_from_input", None)
+            if callable(submit):
+                result = submit()
+                if isawaitable(result):
+                    await result
 
 
 class ConversationScroll(VerticalScroll):
@@ -520,20 +539,7 @@ class RenewedProductApp(App[None]):
                             ),
                             classes=f"command-completion {row.tone}",
                         )
-                with Horizontal(id="composer-actions"):
-                    yield Button(
-                        self.SKIN.send_label,
-                        id="composer-submit",
-                        classes="composer-action composer-action-primary",
-                        compact=True,
-                    )
-                    yield Button(
-                        self.SKIN.clear_label,
-                        id="composer-clear",
-                        classes="composer-action composer-action-secondary",
-                        compact=True,
-                    )
-                yield TextArea(
+                yield ComposerTextArea(
                     self.composer_text,
                     placeholder=self._composer_placeholder(),
                     soft_wrap=True,
@@ -905,6 +911,7 @@ class RenewedProductApp(App[None]):
             )
         else:
             await self.command_runner.submit_prompt(raw)
+            self._schedule_live_refresh_poll()
             detail = "prompt submitted"
             command = "prompt"
         self.base_state = self.command_runner.state
@@ -949,21 +956,26 @@ class RenewedProductApp(App[None]):
             self.select_object(object_id)
             event.stop()
 
-    async def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "composer-submit":
-            composer = self.query_one("#composer", TextArea)
-            await self.execute_composer_command(composer.text)
-            self.composer_text = ""
-            composer.clear()
-            await self._sync_command_completion_panel()
+    async def on_key(self, event: events.Key) -> None:
+        if event.key == "ctrl+c":
+            event.prevent_default()
             event.stop()
-            return
-        if event.button.id == "composer-clear":
-            composer = self.query_one("#composer", TextArea)
+            self.exit()
+
+    async def submit_composer_from_input(self) -> ReplayShellCommandResult:
+        composer = self.query_one("#composer", TextArea)
+        text = composer.text
+        result = await self.execute_composer_command(text)
+        if text.strip():
             self.composer_text = ""
-            composer.clear()
+            try:
+                current_composer = self.query_one("#composer", TextArea)
+            except NoMatches:
+                pass
+            else:
+                current_composer.clear()
             await self._sync_command_completion_panel()
-            event.stop()
+        return result
 
     async def on_text_area_changed(self, event: object) -> None:
         text_area = getattr(event, "text_area", None)
@@ -1098,6 +1110,24 @@ class RenewedProductApp(App[None]):
             and (force or self._auto_follow_live_on_mount())
         ):
             self.call_after_refresh(self._scroll_conversation_to_live)
+
+    def _schedule_live_refresh_poll(self) -> None:
+        if self.command_runner is not None and self.is_mounted:
+            self.set_timer(0.2, self._poll_live_refresh)
+
+    async def _poll_live_refresh(self) -> None:
+        if self.command_runner is None:
+            return
+        events = await self.command_runner.refresh_live()
+        self.base_state = self.command_runner.state
+        self._apply_search()
+        self._refresh_shell(scroll_to_live=True)
+        if any(
+            getattr(event, "type", "") == "status.notice"
+            and getattr(event, "detail", "") == "running"
+            for event in events
+        ):
+            self._schedule_live_refresh_poll()
 
     def _auto_follow_live_on_mount(self) -> bool:
         return self.command_runner is not None or "live" in self.mode_label.casefold()
