@@ -82,12 +82,16 @@ From the repository root:
 cd ui-tui
 npm run build
 cd ..
+.venv/bin/raygent-tui doctor
 .venv/bin/raygent-tui tui
 ```
 
 `raygent-tui control` is an alias for the same active Ink shell. The launcher
 requires a real TTY, finds `node`, and runs `ui-tui/dist/entry.js` from the repo
 root. If the bundle is missing, rebuild it with `cd ui-tui && npm run build`.
+`raygent-tui doctor` runs without a TTY and checks the local repo root, Node,
+the built Ink bundle, gateway Python, `tui_gateway`, and `raygent_harness`
+imports before launch.
 
 For UI development, run the Ink entrypoint directly:
 

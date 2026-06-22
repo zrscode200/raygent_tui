@@ -52,6 +52,15 @@ def build_parser() -> argparse.ArgumentParser:
     status = subparsers.add_parser("status", help="render the current operator snapshot")
     status.add_argument("--width", type=int, default=100)
 
+    doctor = subparsers.add_parser(
+        "doctor",
+        help="check local Ink TUI launch prerequisites without starting the TUI",
+    )
+    doctor.add_argument(
+        "--repo-root",
+        help="override the Raygent TUI source checkout for diagnostics",
+    )
+
     tui = subparsers.add_parser(
         "tui",
         help="open the Hermes-adapted Ink Raygent TUI",
@@ -210,6 +219,15 @@ def main(argv: list[str] | None = None) -> int:
     command = args.command or "status"
 
     use_rich = _use_rich()
+
+    if command == "doctor":
+        from .ink_launcher import diagnose_ink_environment, format_ink_diagnostics
+
+        checks = diagnose_ink_environment(
+            repo_root=Path(args.repo_root) if args.repo_root else None,
+        )
+        print(format_ink_diagnostics(checks))
+        return 0 if all(check.ok for check in checks) else 2
 
     if command == "review":
         try:

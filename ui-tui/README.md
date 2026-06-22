@@ -99,12 +99,16 @@ Preferred local source-checkout launch after building the bundle:
 cd ui-tui
 npm run build
 cd ..
+.venv/bin/raygent-tui doctor
 .venv/bin/raygent-tui tui
 ```
 
 `raygent-tui control` is an alias for the same active Ink shell. The Python CLI
 launches `node ui-tui/dist/entry.js`, and the Ink app starts the Python gateway
 over stdio.
+`raygent-tui doctor` runs without a TTY and checks the local repo root, Node,
+the built Ink bundle, gateway Python, `tui_gateway`, and `raygent_harness`
+imports before launch.
 
 For direct UI development:
 

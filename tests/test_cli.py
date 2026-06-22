@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -11,6 +12,31 @@ from unittest.mock import patch
 
 from raygent_tui.cli import main
 from raygent_tui.ink_launcher import InkLaunchError, create_ink_launch_plan, launch_ink_tui
+
+
+def _fake_probe_run(*, missing_raygent: bool = False, node_version: str = "v20.0.0"):
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv == ["/fake/node", "--version"]:
+            return subprocess.CompletedProcess(argv, 0, stdout=f"{node_version}\n", stderr="")
+
+        if argv == ["/fake/python", "--version"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="Python 3.12.12\n", stderr="")
+
+        if len(argv) >= 3 and argv[:2] == ["/fake/python", "-c"]:
+            code = argv[2]
+            if "raygent_harness" in code and missing_raygent:
+                return subprocess.CompletedProcess(
+                    argv,
+                    1,
+                    stdout="missing\n",
+                    stderr="ModuleNotFoundError: No module named raygent_harness\n",
+                )
+
+            return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+
+        return subprocess.CompletedProcess(argv, 127, stdout="", stderr=f"unexpected probe: {argv!r}")
+
+    return run
 
 
 class CliTests(unittest.TestCase):
@@ -190,6 +216,115 @@ class CliTests(unittest.TestCase):
 
         self.assertEqual(code, 2)
         self.assertIn("failed to start node executable", error_stream.getvalue())
+
+    def test_doctor_reports_successful_local_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+
+            with (
+                patch.dict(
+                    "os.environ",
+                    {
+                        "RAYGENT_TUI_NODE": "/fake/node",
+                        "RAYGENT_PYTHON": "/fake/python",
+                    },
+                    clear=True,
+                ),
+                patch("raygent_tui.ink_launcher.subprocess.run", side_effect=_fake_probe_run()),
+            ):
+                output = self.run_cli("doctor", "--repo-root", str(root))
+
+        self.assertIn("Raygent Ink TUI diagnostics", output)
+        self.assertIn("OK node: /fake/node (v20.0.0)", output)
+        self.assertIn("OK ink bundle:", output)
+        self.assertIn("OK gateway python: /fake/python (Python 3.12.12)", output)
+        self.assertIn("OK tui_gateway: import ok", output)
+        self.assertIn("OK raygent_harness: import ok", output)
+
+    def test_doctor_reports_missing_bundle_without_starting_tui(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            stream = io.StringIO()
+
+            with (
+                redirect_stdout(stream),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "RAYGENT_TUI_NODE": "/fake/node",
+                        "RAYGENT_PYTHON": "/fake/python",
+                    },
+                    clear=True,
+                ),
+                patch("raygent_tui.ink_launcher.subprocess.run", side_effect=_fake_probe_run()),
+            ):
+                code = main(["doctor", "--repo-root", str(root)])
+
+        self.assertEqual(code, 2)
+        self.assertIn("FAIL ink bundle:", stream.getvalue())
+        self.assertIn("npm run build", stream.getvalue())
+
+    def test_doctor_reports_missing_raygent_import(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+            stream = io.StringIO()
+
+            with (
+                redirect_stdout(stream),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "RAYGENT_TUI_NODE": "/fake/node",
+                        "RAYGENT_PYTHON": "/fake/python",
+                    },
+                    clear=True,
+                ),
+                patch(
+                    "raygent_tui.ink_launcher.subprocess.run",
+                    side_effect=_fake_probe_run(missing_raygent=True),
+                ),
+            ):
+                code = main(["doctor", "--repo-root", str(root)])
+
+        self.assertEqual(code, 2)
+        self.assertIn("FAIL raygent_harness:", stream.getvalue())
+        self.assertIn("No module named raygent_harness", stream.getvalue())
+        self.assertIn("RAYGENT_PYTHON", stream.getvalue())
+
+    def test_doctor_requires_node_twenty_or_newer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+            stream = io.StringIO()
+
+            with (
+                redirect_stdout(stream),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "RAYGENT_TUI_NODE": "/fake/node",
+                        "RAYGENT_PYTHON": "/fake/python",
+                    },
+                    clear=True,
+                ),
+                patch(
+                    "raygent_tui.ink_launcher.subprocess.run",
+                    side_effect=_fake_probe_run(node_version="v18.19.0"),
+                ),
+            ):
+                code = main(["doctor", "--repo-root", str(root)])
+
+        self.assertEqual(code, 2)
+        self.assertIn("FAIL node:", stream.getvalue())
+        self.assertIn("Node 20+ is required", stream.getvalue())
 
     def test_live_sdk_requires_terminal_before_loading_provider_or_session(self) -> None:
         stream = io.StringIO()

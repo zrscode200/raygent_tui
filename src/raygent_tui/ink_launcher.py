@@ -8,6 +8,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+_PROBE_TIMEOUT_SECONDS = 10
+_MAX_PROBE_TEXT = 500
+
 
 @dataclass(frozen=True)
 class InkLaunchPlan:
@@ -22,6 +25,14 @@ class InkLaunchPlan:
 
 class InkLaunchError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class InkDiagnosticCheck:
+    name: str
+    ok: bool
+    detail: str
+    remedy: str = ""
 
 
 def launch_ink_tui(*, env: Mapping[str, str] | None = None) -> int:
@@ -82,18 +93,248 @@ def _resolve_node(env: Mapping[str, str]) -> str:
 
 
 def _resolve_entry(env: Mapping[str, str], root: Path) -> Path:
+    entry = _entry_path(env, root)
+    if entry.is_file():
+        return entry
+
+    raise InkLaunchError(_missing_entry_message(entry, root))
+
+
+def _entry_path(env: Mapping[str, str], root: Path) -> Path:
     configured = env.get("RAYGENT_TUI_INK_ENTRY", "").strip()
-    entry = (
+    return (
         Path(configured).expanduser().resolve()
         if configured
         else root / "ui-tui" / "dist" / "entry.js"
     )
-    if entry.is_file():
-        return entry
 
-    raise InkLaunchError(
-        f"Ink bundle not found at {entry}. Run `cd ui-tui && npm run build` from {root}."
+
+def _missing_entry_message(entry: Path, root: Path) -> str:
+    return f"Ink bundle not found at {entry}. Run `cd ui-tui && npm run build` from {root}."
+
+
+def _resolve_gateway_python(env: Mapping[str, str], root: Path) -> str:
+    configured = env.get("RAYGENT_PYTHON", "").strip() or env.get("PYTHON", "").strip()
+    if configured:
+        return configured
+
+    venv = env.get("VIRTUAL_ENV", "").strip()
+    candidates = [
+        Path(venv, "bin", "python") if venv else None,
+        Path(venv, "Scripts", "python.exe") if venv else None,
+        root / ".venv" / "bin" / "python",
+        root / ".venv" / "bin" / "python3",
+        root / "venv" / "bin" / "python",
+        root / "venv" / "bin" / "python3",
+    ]
+
+    for candidate in candidates:
+        if candidate is not None and candidate.exists():
+            return str(candidate)
+
+    return "python" if sys.platform == "win32" else "python3"
+
+
+def diagnose_ink_environment(
+    *,
+    env: Mapping[str, str] | None = None,
+    repo_root: Path | None = None,
+) -> list[InkDiagnosticCheck]:
+    launch_env = os.environ if env is None else env
+    root = _repo_root(launch_env, repo_root)
+    checks: list[InkDiagnosticCheck] = []
+
+    checks.append(_check_repo_root(root))
+
+    try:
+        node = _resolve_node(launch_env)
+    except InkLaunchError as exc:
+        checks.append(
+            InkDiagnosticCheck(
+                name="node",
+                ok=False,
+                detail=str(exc),
+                remedy="Install Node 20+ or set RAYGENT_TUI_NODE to a node executable.",
+            )
+        )
+    else:
+        checks.append(_check_node_version([node, "--version"]))
+
+    entry = _entry_path(launch_env, root)
+    checks.append(
+        InkDiagnosticCheck(
+            name="ink bundle",
+            ok=entry.is_file(),
+            detail=str(entry) if entry.is_file() else f"missing at {entry}",
+            remedy="" if entry.is_file() else f"Run `cd ui-tui && npm run build` from {root}.",
+        )
+    )
+
+    gateway_python = _resolve_gateway_python(launch_env, root)
+    python_check = _check_version("gateway python", [gateway_python, "--version"])
+    checks.append(python_check)
+
+    if python_check.ok:
+        checks.append(_check_python_import(gateway_python, root, launch_env, "tui_gateway"))
+        checks.append(_check_python_import(gateway_python, root, launch_env, "raygent_harness"))
+    else:
+        checks.append(
+            InkDiagnosticCheck(
+                name="tui_gateway",
+                ok=False,
+                detail="skipped because gateway python is unavailable",
+                remedy="Fix the gateway python check first.",
+            )
+        )
+        checks.append(
+            InkDiagnosticCheck(
+                name="raygent_harness",
+                ok=False,
+                detail="skipped because gateway python is unavailable",
+                remedy="Fix the gateway python check first.",
+            )
+        )
+
+    return checks
+
+
+def format_ink_diagnostics(checks: list[InkDiagnosticCheck]) -> str:
+    lines = ["Raygent Ink TUI diagnostics"]
+
+    for check in checks:
+        status = "OK" if check.ok else "FAIL"
+        lines.append(f"{status} {check.name}: {_bounded(check.detail)}")
+        if not check.ok and check.remedy:
+            lines.append(f"  fix: {_bounded(check.remedy)}")
+
+    return "\n".join(lines)
+
+
+def _check_repo_root(root: Path) -> InkDiagnosticCheck:
+    if root.exists():
+        return InkDiagnosticCheck(name="repo root", ok=True, detail=str(root))
+
+    return InkDiagnosticCheck(
+        name="repo root",
+        ok=False,
+        detail=f"missing at {root}",
+        remedy="Set RAYGENT_TUI_REPO_ROOT to the raygent_TUI source checkout.",
     )
 
 
-__all__ = ["InkLaunchError", "InkLaunchPlan", "create_ink_launch_plan", "launch_ink_tui"]
+def _check_node_version(argv: list[str]) -> InkDiagnosticCheck:
+    result = _run_probe(argv)
+    detail = result[1] or result[2]
+
+    if result[0] != 0:
+        return InkDiagnosticCheck(
+            name="node",
+            ok=False,
+            detail=detail or f"{argv[0]!r} failed",
+            remedy="Set RAYGENT_TUI_NODE to a working Node.js 20+ executable.",
+        )
+
+    major_text = detail.removeprefix("v").split(".", 1)[0]
+    major = int(major_text) if major_text.isdigit() else 0
+
+    if major < 20:
+        return InkDiagnosticCheck(
+            name="node",
+            ok=False,
+            detail=f"{argv[0]} reported {detail or 'unknown version'}; Node 20+ is required",
+            remedy="Install Node 20+ or set RAYGENT_TUI_NODE to a Node.js 20+ executable.",
+        )
+
+    return InkDiagnosticCheck(name="node", ok=True, detail=f"{argv[0]} ({detail})")
+
+
+def _check_version(name: str, argv: list[str]) -> InkDiagnosticCheck:
+    result = _run_probe(argv)
+    detail = result[1] or result[2]
+
+    if result[0] != 0:
+        return InkDiagnosticCheck(
+            name=name,
+            ok=False,
+            detail=detail or f"{argv[0]!r} failed",
+            remedy=f"Set {('RAYGENT_TUI_NODE' if name == 'node' else 'RAYGENT_PYTHON')} to a working executable.",
+        )
+
+    return InkDiagnosticCheck(name=name, ok=True, detail=f"{argv[0]} ({detail or 'version unknown'})")
+
+
+def _check_python_import(
+    python: str,
+    root: Path,
+    env: Mapping[str, str],
+    module_name: str,
+) -> InkDiagnosticCheck:
+    probe_env = dict(env)
+    py_path = probe_env.get("PYTHONPATH", "").strip()
+    probe_env["PYTHONPATH"] = f"{root}{os.pathsep}{py_path}" if py_path else str(root)
+    code = (
+        "import importlib.util, sys; "
+        f"name = {module_name!r}; "
+        "spec = importlib.util.find_spec(name); "
+        "print('ok' if spec else 'missing'); "
+        "raise SystemExit(0 if spec else 1)"
+    )
+    rc, stdout, stderr = _run_probe([python, "-c", code], cwd=root, env=probe_env)
+
+    if rc == 0:
+        return InkDiagnosticCheck(name=module_name, ok=True, detail="import ok")
+
+    remedy = (
+        "Ensure the gateway package is importable from the source checkout."
+        if module_name == "tui_gateway"
+        else "Set RAYGENT_PYTHON to a Python environment with raygent_harness installed or refresh the approved sdk-smoke venv."
+    )
+
+    return InkDiagnosticCheck(
+        name=module_name,
+        ok=False,
+        detail=stderr or stdout or f"could not import {module_name}",
+        remedy=remedy,
+    )
+
+
+def _run_probe(
+    argv: list[str],
+    *,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            cwd=str(cwd) if cwd is not None else None,
+            env=dict(env) if env is not None else None,
+            text=True,
+            timeout=_PROBE_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return 124, "", f"{argv[0]!r} timed out"
+    except OSError as exc:
+        return 127, "", str(exc)
+
+    return proc.returncode, _bounded(proc.stdout.strip()), _bounded(proc.stderr.strip())
+
+
+def _bounded(text: str) -> str:
+    collapsed = " ".join(str(text).split())
+    if len(collapsed) <= _MAX_PROBE_TEXT:
+        return collapsed
+
+    return f"{collapsed[:_MAX_PROBE_TEXT]}... [truncated]"
+
+
+__all__ = [
+    "InkDiagnosticCheck",
+    "InkLaunchError",
+    "InkLaunchPlan",
+    "create_ink_launch_plan",
+    "diagnose_ink_environment",
+    "format_ink_diagnostics",
+    "launch_ink_tui",
+]
