@@ -59,6 +59,36 @@ describe('createGatewayEventHandler', () => {
     patchUiState({ showReasoning: true })
   })
 
+  it('renders the Raygent gateway session prompt event sequence into transcript state', () => {
+    const appended: Msg[] = []
+    const ctx = buildCtx(appended)
+    const onEvent = createGatewayEventHandler(ctx)
+
+    onEvent({
+      payload: { model: 'demo-model', skills: {}, tools: {} },
+      session_id: 'rtuih-001',
+      type: 'session.info'
+    } as any)
+    onEvent({
+      payload: { kind: 'busy', text: 'running prompt' },
+      session_id: 'rtuih-001',
+      type: 'status.update'
+    } as any)
+    onEvent({ payload: undefined, session_id: 'rtuih-001', type: 'message.start' } as any)
+    onEvent({
+      payload: { text: 'Raygent gateway session is connected. Echo: hello from vitest' },
+      session_id: 'rtuih-001',
+      type: 'message.complete'
+    } as any)
+
+    expect(getUiState().info).toMatchObject({ model: 'demo-model', skills: {}, tools: {} })
+    expect(getUiState().status).toBe('ready')
+    expect(appended).toContainEqual({
+      role: 'assistant',
+      text: 'Raygent gateway session is connected. Echo: hello from vitest'
+    })
+  })
+
   it('archives incomplete todos into transcript flow at end of turn so they scroll up', () => {
     const appended: Msg[] = []
 

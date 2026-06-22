@@ -33,6 +33,19 @@ stderr: captured into an in-memory log ring
 
 Malformed stdout lines are treated as protocol noise and surfaced as `gateway.protocol_error`. Stderr lines become `gateway.stderr`. Neither writes directly into the terminal.
 
+Current Raygent SDK attach status:
+
+- the Python gateway creates a headless Raygent session through the SDK with
+  fake-provider-safe defaults;
+- `session.create` emits `session.info` with the minimal Ink `SessionInfo`
+  payload (`model`, `skills`, `tools`) and optional safe scalar facts;
+- `prompt.submit` and `session.prompt` run one prompt through that session and
+  emit `status.update`, `message.start`, and `message.complete`;
+- `session.interrupt` and `session.abort` signal Raygent's cooperative abort
+  hook;
+- the seed keeps `tools="none"` and `context="none"` until later permission and
+  tool waves add explicit operator controls.
+
 ## Running it
 
 From the repo root, the normal path is:
@@ -235,7 +248,7 @@ Primary event types the client handles today:
 
 | Event                    | Payload                                         |
 | ------------------------ | ----------------------------------------------- |
-| `gateway.ready`          | `{ skin? }`                                     |
+| `gateway.ready`          | `{ skin?, capabilities? }`                      |
 | `session.info`           | session metadata for banner + tool/skill panels |
 | `message.start`          | start assistant streaming                       |
 | `message.delta`          | `{ text, rendered? }`                           |
@@ -340,7 +353,6 @@ Related Python side:
 ```text
 tui_gateway/
   entry.py               stdio entrypoint
-  server.py              RPC handlers and session logic
-  render.py              optional rich/ANSI bridge
-  slash_worker.py        persistent RaygentCLI subprocess for slash commands
+  server.py              JSON-RPC handlers and event framing
+  session.py             Raygent SDK session lifecycle and fake provider
 ```
