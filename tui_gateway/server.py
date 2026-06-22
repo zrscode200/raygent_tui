@@ -281,6 +281,12 @@ class GatewayServer:
         if method == "config.get":
             return _config_get(params)
 
+        if method == "config.set":
+            key = params.get("key")
+            if key == "model":
+                return self._session_manager.set_model(params)
+            return _config_set(params)
+
         if method == "commands.catalog":
             return {
                 "canon": {},
@@ -313,6 +319,15 @@ class GatewayServer:
 
         if method == "session.title":
             return self._session_manager.title(params)
+
+        if method == "model.options":
+            return self._session_manager.model_options(params)
+
+        if method in {"model.save_key", "model.disconnect"}:
+            raise PermissionError(
+                "credential changes are not supported by the Raygent TUI gateway; "
+                "configure provider API keys outside the picker"
+            )
 
         if method in {"session.prompt", "prompt.submit"}:
             self._emit("status.update", {"kind": "busy", "text": "running"})
@@ -404,6 +419,19 @@ def _config_get(params: Mapping[str, Any]) -> dict[str, Any]:
     }
     value = value_map.get(key, "")
     return {"display": value, "value": value}
+
+
+def _config_set(params: Mapping[str, Any]) -> dict[str, Any]:
+    key = params.get("key")
+    value = params.get("value")
+    if not isinstance(key, str) or not key:
+        raise ValueError("config key is required")
+    if not isinstance(value, str):
+        value = "" if value is None else str(value)
+    return {
+        "value": value,
+        "warning": f"config key {key!r} is local display metadata only in this gateway",
+    }
 
 
 def dispatch(req: Any) -> Optional[dict[str, Any]]:

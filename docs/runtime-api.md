@@ -59,8 +59,22 @@ Configuration and startup compatibility:
 - `config.get` with `key: "mtime"` for a stable synthetic timestamp;
 - scalar `config.get` keys used by local slash/status commands, returning safe
   display/value defaults;
+- `config.set` with `key: "model"` to update the current gateway session's
+  shell-facing model/profile metadata. This does not rebuild a Raygent session,
+  instantiate provider clients, read credentials, or call a model;
+- other scalar `config.set` keys return local display metadata only and may
+  include a staged warning;
 - `commands.catalog`, returning an empty catalog for now;
 - `terminal.resize`, acknowledgement only.
+
+Model/provider metadata:
+
+- `model.options`, returning bounded static provider/profile rows for
+  `custom`, `deepseek`, `openai`, and `anthropic`;
+- provider rows may expose credential env-var names such as
+  `DEEPSEEK_API_KEY`, but never secret values or raw `.env` contents;
+- `model.save_key` and `model.disconnect` are intentionally unsupported by the
+  gateway. Credential changes must happen outside the picker.
 
 Session lifecycle:
 

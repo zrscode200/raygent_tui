@@ -67,15 +67,20 @@ Current Raygent SDK attach status:
   not a durable Raygent session catalog or recovery layer;
 - `setup.status` reports the fake-provider dev mode as configured for local
   no-network use while real provider credential setup remains staged;
+- `model.options` returns safe static provider/profile metadata for
+  `custom`, `deepseek`, `openai`, and `anthropic`;
+- `config.set key=model` updates only the current gateway session's
+  shell-facing model/profile metadata. It does not rebuild the live Raygent
+  session, create provider clients, read credentials, or call a model;
 - the seed keeps `tools="none"` and `context="none"` until later permission and
   tool waves add explicit operator controls.
 
 Not implemented yet: live token-level deltas, live reasoning deltas, true
-Raygent tool start/progress/complete events, real provider credential paths,
-permission prompts, durable session recovery, and packaging/launcher polish.
-Default rendering events must not expose hidden reasoning, raw tool
-input/result bodies, provider payloads, content-opt-in kernel data, or raw local
-paths.
+Raygent tool start/progress/complete events, credential save/delete from the
+TUI, real provider activation from the picker, permission prompts, durable
+session recovery, and packaging/launcher polish. Default rendering events must
+not expose hidden reasoning, raw tool input/result bodies, provider payloads,
+content-opt-in kernel data, or raw local paths.
 
 ## Running it
 
@@ -216,6 +221,11 @@ Notes:
 - Queued drafts keep their original `!cmd` and `{!cmd}` text while you edit them. Shell commands and interpolation run when the queued item is actually sent.
 - If you load a queued item into the input and resubmit plain text, that queue item is replaced, removed from the queue preview, and promoted to send next. If the agent is still busy, the edited item is moved to the front of the queue and sent after the current run completes.
 - Path completion requests are debounced by 60 ms and use gateway `complete.path` for trailing path-like tokens. Slash command completion is local to the TUI command registry; `/model` keeps its dedicated picker flow.
+- `/model` opens the provider/model picker. The picker reads metadata through
+  `model.options` and sends selected values through the existing
+  `/model <model> --provider <profile> --tui-session-model` command path.
+  Credentials stay external; set provider API keys in the environment or repo
+  `.env` before creating real provider-backed sessions.
 - Text pastes are inserted inline directly into the draft. Nothing is newline-flattened.
 - Use slash commands such as `/sessions`, `/redraw`, `/voice`, and `/model` instead of relying on global chords while composing.
 - Input history is stored in `~/.raygent/.raygent_history` or under `RAYGENT_HOME`.

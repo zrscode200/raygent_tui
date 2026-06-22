@@ -660,7 +660,6 @@ export function ActiveSessionSwitcher({
   if (pickingModel) {
     return (
       <ModelPicker
-        allowPersistGlobal={false}
         gw={gw}
         onCancel={() => setPickingModel(false)}
         onSelect={value => {

@@ -566,6 +566,170 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             },
         )
 
+    def test_model_options_returns_safe_static_provider_metadata(self) -> None:
+        server = GatewayServer()
+
+        result = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "model.options",
+                "params": {},
+            }
+        )
+
+        providers = {provider["slug"]: provider for provider in result["result"]["providers"]}
+        self.assertEqual(set(providers), {"custom", "deepseek", "openai", "anthropic"})
+        self.assertEqual(result["result"]["model"], "raygent-gateway-fake")
+        self.assertEqual(providers["deepseek"]["models"], ["deepseek-v4-flash"])
+        self.assertEqual(providers["deepseek"]["key_env"], "DEEPSEEK_API_KEY")
+        self.assertEqual(providers["deepseek"]["auth_type"], "external")
+        self.assertIn("credentials stay external", providers["deepseek"]["warning"])
+        rendered = json.dumps(result["result"])
+        self.assertNotIn("api-key", rendered)
+        self.assertNotIn("SECRET", rendered)
+
+    def test_config_set_model_updates_session_metadata_without_rebuilding_provider(self) -> None:
+        create_calls: list[dict[str, Any]] = []
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            create_calls.append(dict(kwargs))
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "session-model", "model": "demo-model"},
+            }
+        )
+        switched = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "config.set",
+                "params": {
+                    "key": "model",
+                    "session_id": "session-model",
+                    "value": "deepseek-v4-flash --provider deepseek --tui-session-model",
+                },
+            }
+        )
+        active_list = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session.active_list",
+                "params": {"current_session_id": "session-model"},
+            }
+        )
+        options = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "model.options",
+                "params": {"session_id": "session-model"},
+            }
+        )
+
+        self.assertEqual(len(create_calls), 1)
+        self.assertEqual(switched["result"]["value"], "deepseek-v4-flash")
+        self.assertEqual(switched["result"]["info"]["model"], "deepseek-v4-flash")
+        self.assertEqual(switched["result"]["info"]["profile_name"], "deepseek")
+        self.assertEqual(
+            active_list["result"]["sessions"][0]["model"],
+            "deepseek-v4-flash",
+        )
+        deepseek = next(
+            provider
+            for provider in options["result"]["providers"]
+            if provider["slug"] == "deepseek"
+        )
+        self.assertTrue(deepseek["is_current"])
+
+    def test_config_set_model_accepts_profile_shortcut_and_warns_unknown_provider(self) -> None:
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(
+                create_raygent=lambda **kwargs: FakeRaygentSession(
+                    session_id=str(kwargs["session_id"]),
+                    model=str(kwargs["model"]),
+                    cwd=str(kwargs["cwd"]),
+                )
+            ),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "session-profile", "model": "demo-model"},
+            }
+        )
+
+        profile = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "config.set",
+                "params": {
+                    "key": "model",
+                    "session_id": "session-profile",
+                    "value": "openai",
+                },
+            }
+        )
+        unknown = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "config.set",
+                "params": {
+                    "key": "model",
+                    "session_id": "session-profile",
+                    "value": "kimi-k2 --provider openrouter",
+                },
+            }
+        )
+
+        self.assertEqual(profile["result"]["value"], "gpt-5.5")
+        self.assertEqual(profile["result"]["info"]["profile_name"], "openai")
+        self.assertEqual(unknown["result"]["value"], "kimi-k2")
+        self.assertIn("not in the built-in metadata catalog", unknown["result"]["warning"])
+
+    def test_model_credential_mutation_rpcs_are_explicitly_unsupported(self) -> None:
+        server = GatewayServer()
+
+        save_key = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "model.save_key",
+                "params": {"api_key": "SECRET", "slug": "deepseek"},
+            }
+        )
+        disconnect = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "model.disconnect",
+                "params": {"slug": "deepseek"},
+            }
+        )
+
+        self.assertEqual(save_key["error"]["code"], -32000)
+        self.assertIn("credential changes are not supported", save_key["error"]["message"])
+        self.assertNotIn("SECRET", save_key["error"]["message"])
+        self.assertEqual(disconnect["error"]["code"], -32000)
+        self.assertIn("credential changes are not supported", disconnect["error"]["message"])
+
     def test_complete_path_handles_missing_and_context_tokens_without_tracebacks(self) -> None:
         server = GatewayServer()
 

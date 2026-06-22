@@ -13,8 +13,7 @@ fork or a parallel runtime.
 
 ## Current State
 
-RTUIH-003P1 applies the first gateway-runtime correctness patch over the
-RTUIH-003 rendering-depth shell:
+The active Hermes-adapted shell has reached the RTUIH-005 overlay work:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
@@ -24,8 +23,9 @@ RTUIH-003 rendering-depth shell:
 - The UI can create a session, submit prompts with Enter, and render ordered
   user/assistant turns in the main transcript.
 - The gateway exposes the minimal core-chat compatibility RPCs the current
-  shell calls during startup and prompt flow: `config.get`, `commands.catalog`,
-  `setup.status`, `session.create`, `prompt.submit`/`session.prompt`,
+  shell calls during startup and prompt flow: `config.get`, `config.set`,
+  `commands.catalog`, `setup.status`, `session.create`,
+  `prompt.submit`/`session.prompt`,
   `session.interrupt`/`session.abort`, `session.close`,
   `session.active_list`, `session.title`, `input.detect_drop`, and
   `terminal.resize`.
@@ -37,6 +37,11 @@ RTUIH-003 rendering-depth shell:
 - Provider injection is optional and supports either an import string or a
   structured `{ ref, config }` mapping. Omitting it uses the no-network fake
   provider.
+- The model picker can read safe static provider/profile metadata through
+  `model.options` for `custom`, `deepseek`, `openai`, and `anthropic`.
+  Selecting a model/profile updates the current gateway session's shell
+  metadata through `config.set key=model`; it does not rebuild a live Raygent
+  session or create a provider client.
 - The gateway advertises current rendering capability in `gateway.ready` and
   `gateway.info`. Completed assistant messages, compact-boundary/result status,
   and metadata-only/redacted kernel activity are live today.
@@ -52,10 +57,10 @@ Still staged for later RTUIH groups:
 
 - live token-level deltas, reasoning deltas, and true tool
   start/progress/complete events from Raygent;
-- real provider credential paths and provider SDK ownership decisions;
-- permission prompts and model/session overlays;
-- completion, paste/path ergonomics, `$EDITOR`, launcher, packaging, and visual
-  polish.
+- real provider credential storage/mutation and provider SDK ownership
+  decisions;
+- permission prompts and richer session overlays;
+- launcher, packaging, and visual polish.
 
 ## Running Locally
 
@@ -122,9 +127,9 @@ tests/
 
 ## Boundary Rules
 
-- No Raygent source edits are required for RTUIH-003.
+- No Raygent source edits are required for the current RTUIH gateway/UI work.
 - No provider/network calls happen in the default test path.
-- No credentials are read or stored by the core gateway.
+- No credentials are read, stored, written, or deleted by the core gateway.
 - The fake provider is for local no-network development only.
 - The TUI does not own Raygent tool execution or permission policy.
 - Default events do not expose raw hidden reasoning, tool input/result bodies,

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import importlib
+import shlex
 import threading
 import time
 import uuid
@@ -23,6 +24,37 @@ ProviderResolver = Callable[[object | None], object]
 RaygentCreateFactory = Callable[..., object]
 SDKMessageCallback = Callable[[object], None]
 KernelEventCallback = Callable[[object], None]
+
+_FALLBACK_PROVIDER_PROFILES: dict[str, dict[str, str | None]] = {
+    "custom": {
+        "credential_hint": None,
+        "default_model": None,
+        "default_provider": None,
+        "label": "Custom provider",
+        "provider_sdk_policy": "operator-owned",
+    },
+    "deepseek": {
+        "credential_hint": "DEEPSEEK_API_KEY",
+        "default_model": "deepseek-v4-flash",
+        "default_provider": "raygent_tui.providers.deepseek:build_provider",
+        "label": "DeepSeek",
+        "provider_sdk_policy": "optional RTUI factory; lazy Anthropic-compatible SDK client",
+    },
+    "openai": {
+        "credential_hint": "OPENAI_API_KEY",
+        "default_model": "gpt-5.5",
+        "default_provider": "raygent_tui.providers.openai:build_provider",
+        "label": "OpenAI",
+        "provider_sdk_policy": "optional RTUI factory; lazy OpenAI SDK client",
+    },
+    "anthropic": {
+        "credential_hint": "ANTHROPIC_API_KEY",
+        "default_model": "claude-sonnet-4-6",
+        "default_provider": "raygent_tui.providers.anthropic:build_provider",
+        "label": "Anthropic",
+        "provider_sdk_policy": "optional RTUI factory; lazy Anthropic SDK client",
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -60,6 +92,13 @@ class GatewaySessionRecord:
     message_count: int = 0
     title: str = ""
     running: bool = False
+
+
+@dataclass(frozen=True)
+class _ParsedModelSelection:
+    model: str
+    provider: str | None = None
+    warning: str | None = None
 
 
 class StaticGatewayProvider:
@@ -261,6 +300,47 @@ class GatewaySessionManager:
             ]
         return {"sessions": sessions}
 
+    def model_options(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        with self._lock:
+            record = self._sessions.get(
+                _non_empty_str(params.get("session_id")) or self._active_session_id or ""
+            )
+            current_model = record.info.model if record is not None else "raygent-gateway-fake"
+            current_profile = record.info.profile_name if record is not None else None
+
+        return {
+            "model": current_model,
+            "provider": current_profile or "",
+            "providers": _model_option_providers(
+                current_model=current_model,
+                current_profile=current_profile,
+            ),
+        }
+
+    def set_model(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        parsed = _parse_model_selection(params.get("value"))
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+            record.info = GatewaySessionInfo(
+                session_id=record.info.session_id,
+                model=parsed.model,
+                cwd=record.info.cwd,
+                version=record.info.version,
+                profile_name=parsed.provider or record.info.profile_name,
+            )
+            record.last_active_at = time.time()
+            payload = record.info.payload()
+
+        response: dict[str, Any] = {
+            "info": payload,
+            "value": parsed.model,
+        }
+        if parsed.warning:
+            response["warning"] = parsed.warning
+        return response
+
     def title(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
         with self._lock:
@@ -416,6 +496,110 @@ def _provider_ref_from_mapping(spec: Mapping[str, Any]) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
+
+
+def _model_option_providers(
+    *,
+    current_model: str,
+    current_profile: str | None,
+) -> list[dict[str, Any]]:
+    providers: list[dict[str, Any]] = []
+    for slug, profile in _provider_profiles().items():
+        default_model = profile.get("default_model")
+        credential_hint = profile.get("credential_hint")
+        models = [default_model] if default_model else []
+        row: dict[str, Any] = {
+            "is_current": slug == current_profile or (not current_profile and default_model == current_model),
+            "models": models,
+            "name": profile.get("label") or slug,
+            "slug": slug,
+            "total_models": len(models),
+        }
+        if credential_hint:
+            row["auth_type"] = "external"
+            row["key_env"] = credential_hint
+            row["warning"] = f"credentials stay external; configure {credential_hint} before real runs"
+        elif slug == "custom":
+            row["warning"] = "custom providers require explicit model/provider arguments"
+        provider_import = profile.get("default_provider")
+        if provider_import:
+            row["provider_import"] = provider_import
+        sdk_policy = profile.get("provider_sdk_policy")
+        if sdk_policy:
+            row["provider_sdk_policy"] = sdk_policy
+        providers.append(row)
+    return providers
+
+
+def _provider_profiles() -> dict[str, dict[str, str | None]]:
+    try:
+        from raygent_tui.profiles import PROVIDER_PROFILES
+    except ImportError:
+        return _FALLBACK_PROVIDER_PROFILES
+
+    profiles: dict[str, dict[str, str | None]] = {}
+    for slug, profile in PROVIDER_PROFILES.items():
+        profiles[slug] = {
+            "credential_hint": profile.credential_hint,
+            "default_model": profile.default_model,
+            "default_provider": profile.default_provider,
+            "label": profile.label,
+            "provider_sdk_policy": profile.provider_sdk_policy,
+        }
+    return profiles
+
+
+def _parse_model_selection(value: object) -> _ParsedModelSelection:
+    raw = _non_empty_str(value)
+    if raw is None:
+        raise ValueError("model value is required")
+
+    try:
+        parts = shlex.split(raw)
+    except ValueError as exc:
+        raise ValueError(f"model value is not valid shell-style text: {exc}") from exc
+
+    model: str | None = None
+    provider: str | None = None
+    skip_next = False
+    for index, part in enumerate(parts):
+        if skip_next:
+            skip_next = False
+            continue
+        if part in {"--global", "--tui-session", "--tui-session-model"}:
+            continue
+        if part == "--provider":
+            if index + 1 >= len(parts):
+                raise ValueError("--provider requires a value")
+            provider = parts[index + 1]
+            skip_next = True
+            continue
+        if part.startswith("--provider="):
+            provider = part.split("=", 1)[1].strip() or None
+            continue
+        if part.startswith("--"):
+            continue
+        if model is None:
+            model = part
+
+    profiles = _provider_profiles()
+    if provider is None and model in profiles:
+        default_model = profiles[model].get("default_model")
+        if default_model:
+            provider = model
+            model = default_model
+
+    if not model:
+        raise ValueError("model value is required")
+
+    warning = None
+    if provider and provider not in profiles:
+        warning = (
+            f"provider profile {provider!r} is not in the built-in metadata catalog; "
+            "stored as session metadata only"
+        )
+
+    return _ParsedModelSelection(model=model, provider=provider, warning=warning)
 
 
 def _looks_like_provider(value: object) -> bool:
