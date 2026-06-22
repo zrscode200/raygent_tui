@@ -2,8 +2,9 @@
 
 The gateway speaks newline-delimited JSON-RPC 2.0 over stdio to the Ink
 (`ui-tui`) front end, attaches Raygent SDK sessions for the core chat shell,
-and forwards callback messages as typed events. Richer reasoning, tool, and
-kernel-event streaming is layered on this boundary in later RTUIH groups.
+and forwards public callback messages plus metadata-only kernel activity as
+typed events. Richer reasoning and tool streaming remains capability-gated
+until Raygent exposes a public display-safe stream surface.
 """
 
 __all__ = ["__version__"]

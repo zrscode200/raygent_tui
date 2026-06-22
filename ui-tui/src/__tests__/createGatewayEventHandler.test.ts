@@ -243,6 +243,30 @@ describe('createGatewayEventHandler', () => {
     }
   })
 
+  it('keeps pre-message kernel activity when the assistant message starts', () => {
+    vi.useFakeTimers()
+
+    try {
+      const appended: Msg[] = []
+      const ctx = buildCtx(appended)
+      const onEvent = createGatewayEventHandler(ctx)
+
+      onEvent({
+        payload: { kind: 'activity', text: 'turn started - iter 2' },
+        type: 'status.update'
+      } as any)
+      onEvent({ payload: {}, type: 'message.start' } as any)
+
+      expect(ctx.system.sys).not.toHaveBeenCalled()
+      expect(appended).toEqual([])
+      expect(getTurnState().activity).toEqual([
+        expect.objectContaining({ text: 'turn started - iter 2', tone: 'info' })
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps goal verdict text in transcript but shows a brief idle status (#goal statusbar)', () => {
     const appended: Msg[] = []
     const ctx = buildCtx(appended)

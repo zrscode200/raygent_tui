@@ -75,7 +75,7 @@ Prompt flow:
 
 ## Emitted Events
 
-RTUIH-002 gateway emissions are intentionally narrow:
+RTUIH-003 gateway emissions are intentionally narrow and capability-labeled:
 
 - `gateway.ready`;
 - `session.info`;
@@ -84,10 +84,31 @@ RTUIH-002 gateway emissions are intentionally narrow:
 - `message.complete`;
 - `error`.
 
+`gateway.ready` and `gateway.info` include a `rendering` capability map. Current
+live support is:
+
+- completed assistant messages;
+- compact-boundary status;
+- result/error status;
+- metadata-only/redacted kernel activity.
+
+Current staged support is:
+
+- live token/message deltas from Raygent;
+- live reasoning deltas from Raygent;
+- true Raygent tool start/progress/complete events.
+
+`status.update` is used for status bar updates and bounded Activity rows.
+Compact-boundary events use `kind: "compressing"` and metadata-only kernel
+events use `kind: "activity"`. The Ink client routes those rows into turn
+Activity rather than main-chat transcript `sys(...)` lines.
+
 The Ink client still contains handlers for richer Hermes-seeded events such as
 token deltas, reasoning, tool progress, approvals, clarify prompts, and
-background tasks. Those are client capabilities, not claims that the current
-Raygent gateway emits them yet.
+background tasks. `tool.progress` now accepts an optional `tool_id` and routes
+synthetic progress by id before legacy name fallback. Those UI capabilities are
+not claims that the current Raygent gateway emits true live tool-progress
+events yet.
 
 ## Session Metadata
 
@@ -102,7 +123,26 @@ It records:
 
 This is not a durable session index. It is only the current gateway process's
 view of sessions it created. `session.resume`, `session.activate`, and durable
-most-recent recovery are intentionally not implemented in RTUIH-002.
+most-recent recovery are intentionally not implemented in the current RTUIH
+gateway.
+
+## Rendering Safety
+
+The gateway rendering mapper consumes only public SDK messages and
+metadata-only/redacted kernel events. It does not read transcript stores,
+task-output stores, tool result bodies, provider payloads, or content-opt-in
+kernel event data.
+
+Default UI events must not expose:
+
+- raw hidden reasoning or thinking signatures;
+- raw tool input/result bodies;
+- provider metadata or payloads;
+- content-opt-in kernel event data;
+- raw local paths.
+
+Unknown SDK or kernel events should become safe no-ops or bounded metadata
+activity, not raw payload dumps.
 
 ## Safety Defaults
 
@@ -116,14 +156,14 @@ context="none"
 
 Provider injection is opt-in through an import string or structured
 `{ ref, config }` mapping. Provider SDKs, credentials, clients, and real network
-calls remain outside the default RTUIH-002 path.
+calls remain outside the default RTUIH path.
 
 ## Verification Anchors
 
 Focused checks:
 
 ```bash
-.venv/bin/python -B -m unittest tests.test_tui_gateway_session tests.test_tui_gateway_handshake -v
+.venv/bin/python -B -m unittest tests.test_tui_gateway_rendering_events tests.test_tui_gateway_session tests.test_tui_gateway_handshake -v
 cd ui-tui && npx vitest run src/__tests__/raygentGatewayHandshake.test.ts src/__tests__/createGatewayEventHandler.test.ts
 ```
 

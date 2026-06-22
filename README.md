@@ -13,7 +13,8 @@ fork or a parallel runtime.
 
 ## Current State
 
-RTUIH-002 establishes the first usable core-chat shell:
+RTUIH-003 establishes the first rendering-depth pass over the usable core-chat
+shell:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
@@ -31,11 +32,19 @@ RTUIH-002 establishes the first usable core-chat shell:
 - Provider injection is optional and supports either an import string or a
   structured `{ ref, config }` mapping. Omitting it uses the no-network fake
   provider.
+- The gateway advertises current rendering capability in `gateway.ready` and
+  `gateway.info`. Completed assistant messages, compact-boundary/result status,
+  and metadata-only/redacted kernel activity are live today.
+- Compact-boundary and metadata-only kernel activity render as turn Activity
+  detail, not main-chat transcript log spam.
+- The UI event contract accepts `tool.progress` with optional `tool_id` and
+  keeps same-name synthetic tool progress routed safely for future public
+  Raygent tool stream support.
 
 Still staged for later RTUIH groups:
 
-- token-level deltas, reasoning display, tool progress, and richer kernel
-  events;
+- live token-level deltas, reasoning deltas, and true tool
+  start/progress/complete events from Raygent;
 - real provider credential paths and provider SDK ownership decisions;
 - permission prompts and model/session overlays;
 - completion, paste/path ergonomics, `$EDITOR`, launcher, packaging, and visual
@@ -73,7 +82,7 @@ Interpreter resolution is handled in `ui-tui/src/gatewayClient.ts` and prefers
 Focused gateway and UI checks:
 
 ```bash
-.venv/bin/python -B -m unittest tests.test_tui_gateway_session tests.test_tui_gateway_handshake -v
+.venv/bin/python -B -m unittest tests.test_tui_gateway_rendering_events tests.test_tui_gateway_session tests.test_tui_gateway_handshake -v
 cd ui-tui && npx vitest run src/__tests__/raygentGatewayHandshake.test.ts src/__tests__/createGatewayEventHandler.test.ts
 ```
 
@@ -106,9 +115,11 @@ tests/
 
 ## Boundary Rules
 
-- No Raygent source edits are required for RTUIH-002.
+- No Raygent source edits are required for RTUIH-003.
 - No provider/network calls happen in the default test path.
 - No credentials are read or stored by the core gateway.
 - The fake provider is for local no-network development only.
 - The TUI does not own Raygent tool execution or permission policy.
+- Default events do not expose raw hidden reasoning, tool input/result bodies,
+  provider payloads, content-opt-in kernel data, or raw local paths.
 - Hermes attribution remains in the adapted UI tree where required.

@@ -1,6 +1,8 @@
 # Raygent TUI
 
-React + Ink terminal UI for Raygent. TypeScript owns the screen. Python owns sessions, tools, model calls, and most command logic.
+React + Ink terminal UI for Raygent. TypeScript owns the screen. The Python
+gateway owns the bridge to Raygent SDK sessions; Raygent owns model calls, tool
+execution, permission policy, and runtime truth.
 
 ```bash
 raygent --tui
@@ -43,6 +45,14 @@ Current Raygent SDK attach status:
   `{ ref, config }` mapping; omitting it uses the no-network fake provider;
 - `prompt.submit` and `session.prompt` run prompts through that session and
   emit `status.update`, `message.start`, and `message.complete`;
+- the gateway also maps current public Raygent SDK rendering facts into bounded
+  UI events: compact boundaries and SDK errors become status/error events, and
+  metadata-only/redacted kernel events become Activity-compatible
+  `status.update` events;
+- `gateway.ready` and `gateway.info` include a `rendering` capability map. It
+  marks completed assistant messages, compact boundaries, result status, and
+  kernel metadata activity as live, while token deltas, reasoning deltas, and
+  true tool start/progress/complete events remain staged;
 - same-session multi-turn prompt flow is covered by Python and Node-to-Python
   stdio tests;
 - `session.interrupt` and `session.abort` signal Raygent's cooperative abort
@@ -56,9 +66,12 @@ Current Raygent SDK attach status:
 - the seed keeps `tools="none"` and `context="none"` until later permission and
   tool waves add explicit operator controls.
 
-Not implemented yet: token-level deltas, reasoning/tool progress, rich kernel
-event display, real provider credential paths, permission prompts, durable
-session recovery, and packaging/launcher polish.
+Not implemented yet: live token-level deltas, live reasoning deltas, true
+Raygent tool start/progress/complete events, real provider credential paths,
+permission prompts, durable session recovery, and packaging/launcher polish.
+Default rendering events must not expose hidden reasoning, raw tool
+input/result bodies, provider payloads, content-opt-in kernel data, or raw local
+paths.
 
 ## Running it
 
@@ -262,7 +275,7 @@ Primary event types the client handles today:
 
 | Event                    | Payload                                         |
 | ------------------------ | ----------------------------------------------- |
-| `gateway.ready`          | `{ skin?, capabilities? }`                      |
+| `gateway.ready`          | `{ skin?, capabilities?, rendering? }`          |
 | `session.info`           | session metadata for banner + tool/skill panels |
 | `message.start`          | start assistant streaming                       |
 | `message.delta`          | `{ text, rendered? }`                           |
@@ -272,7 +285,7 @@ Primary event types the client handles today:
 | `reasoning.available`    | `{ text }`                                      |
 | `status.update`          | `{ kind, text }`                                |
 | `tool.start`             | `{ tool_id, name, context? }`                   |
-| `tool.progress`          | `{ name, preview }`                             |
+| `tool.progress`          | `{ name, preview, tool_id? }`                   |
 | `tool.complete`          | `{ tool_id, name }`                             |
 | `clarify.request`        | `{ question, choices?, request_id }`            |
 | `approval.request`       | `{ command, description }`                      |
@@ -284,10 +297,12 @@ Primary event types the client handles today:
 | `gateway.protocol_error` | synthesized from malformed stdout               |
 
 Current Raygent gateway emissions are narrower than the full client event
-surface: RTUIH-002 emits `gateway.ready`, `session.info`, `status.update`,
-`message.start`, `message.complete`, and `error`. Other event types are client
-capabilities retained from the Hermes seed and staged for later Raygent gateway
-groups.
+surface: RTUIH-003 emits `gateway.ready`, `session.info`, `status.update`,
+`message.start`, `message.complete`, and `error`. `status.update` carries
+`busy`/`idle` status, compact-boundary `compressing` rows, and metadata-only
+kernel `activity` rows. Other event types are client capabilities retained from
+the Hermes seed and staged until Raygent exposes public display-safe stream
+facts for them.
 
 ## Theme model
 

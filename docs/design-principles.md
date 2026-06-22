@@ -43,10 +43,18 @@ the gateway protocol.
 
 ## Keep Rich Runtime Surfaces Staged
 
-Token deltas, reasoning panes, tool progress, permission prompts, model/session
-overlays, completion, paste/path handling, `$EDITOR`, launcher, and packaging
-are important later groups. They should not distort RTUIH-002's core objective:
-a usable, quiet, multi-turn Raygent chat shell.
+RTUIH-003 makes one bounded rich surface live: completed assistant messages,
+compact-boundary/result status, and metadata-only/redacted kernel events can
+render as Activity detail. This is not permission to invent runtime truth.
+
+Live token deltas, live reasoning deltas, true Raygent tool
+start/progress/complete events, permission prompts, model/session overlays,
+completion, paste/path handling, `$EDITOR`, launcher, and packaging remain
+later groups. They should not distort the current objective: a usable, quiet,
+multi-turn Raygent chat shell with truthful rendering capability labels.
+
+Default rendering must avoid raw hidden reasoning, raw tool input/result
+bodies, provider payloads, content-opt-in kernel data, and raw local paths.
 
 ## Test Through The Boundary
 
