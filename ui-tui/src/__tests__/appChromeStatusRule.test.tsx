@@ -138,7 +138,7 @@ describe('StatusRule session count click target', () => {
       bgCount: 0,
       busy: false,
       cols: 44,
-      cwdLabel: '~/src/hermes-agent/apps/desktop (bb/tui-statusbar-responsive)',
+      cwdLabel: '~/src/raygent-agent/apps/desktop (bb/tui-statusbar-responsive)',
       liveSessionCount: 3,
       model: 'opus-4.8',
       onSessionCountClick: vi.fn(),
@@ -163,17 +163,17 @@ describe('StatusRule session count click target', () => {
   })
 })
 
-describe('StatusRule credits notice render priority', () => {
+describe('StatusRule quota notice render priority', () => {
   it('replaces the idle status with the notice text and keeps model + context', () => {
     const element = StatusRule({
       ...baseProps,
-      notice: { key: 'credits.depleted', kind: 'sticky', level: 'error', text: '✕ credits exhausted' }
+      notice: { key: 'quota.depleted', kind: 'sticky', level: 'error', text: '✕ quota exhausted' }
     })
 
     const rendered = textContent(element)
 
     // Notice replaces the status verb slot …
-    expect(rendered).toContain('✕ credits exhausted')
+    expect(rendered).toContain('✕ quota exhausted')
     expect(rendered).not.toContain('ready')
     // … but model + context stay visible.
     expect(rendered).toContain('opus 4.8')
@@ -184,7 +184,7 @@ describe('StatusRule credits notice render priority', () => {
     const element = StatusRule({
       ...baseProps,
       busy: true,
-      notice: { key: 'credits.90', kind: 'sticky', level: 'warn', text: '⚠ 90% used' },
+      notice: { key: 'quota.90', kind: 'sticky', level: 'warn', text: '⚠ 90% used' },
       turnStartedAt: Date.now()
     })
 
@@ -199,14 +199,14 @@ describe('StatusRule credits notice render priority', () => {
   it('colours the notice by level (error → theme error, success → statusGood)', () => {
     const errEl = StatusRule({
       ...baseProps,
-      notice: { key: 'credits.depleted', kind: 'sticky', level: 'error', text: '✕ exhausted' }
+      notice: { key: 'quota.depleted', kind: 'sticky', level: 'error', text: '✕ exhausted' }
     })
     const errText = findElementWithText(errEl, '✕ exhausted')
     expect(errText?.props.color).toBe(DEFAULT_THEME.color.error)
 
     const okEl = StatusRule({
       ...baseProps,
-      notice: { key: 'credits.restored', kind: 'ttl', level: 'success', text: '✓ restored', ttl_ms: 8000 }
+      notice: { key: 'quota.restored', kind: 'ttl', level: 'success', text: '✓ restored', ttl_ms: 8000 }
     })
     const okText = findElementWithText(okEl, '✓ restored')
     expect(okText?.props.color).toBe(DEFAULT_THEME.color.statusGood)
@@ -215,7 +215,7 @@ describe('StatusRule credits notice render priority', () => {
   it('does NOT add a glyph — the notice text is rendered verbatim', () => {
     const element = StatusRule({
       ...baseProps,
-      notice: { key: 'credits.90', kind: 'sticky', level: 'warn', text: '⚠ 90% used' }
+      notice: { key: 'quota.90', kind: 'sticky', level: 'warn', text: '⚠ 90% used' }
     })
     const noticeText = findElementWithText(element, '90% used')
 
@@ -228,7 +228,7 @@ describe('StatusRule credits notice render priority', () => {
     const element = StatusRule({
       ...baseProps,
       cols: 50,
-      notice: { key: 'credits.90', kind: 'sticky', level: 'warn', text: longText }
+      notice: { key: 'quota.90', kind: 'sticky', level: 'warn', text: longText }
     })
 
     // The leaf <Text> truncates rather than wrapping/clipping the pinned tail.

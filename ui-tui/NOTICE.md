@@ -14,6 +14,6 @@ work as part of the Raygent TUI project.
 
 The "Hermes" and "Nous Research" names, logos, and the ☤ caduceus mark are the
 identity/trademarks of Nous Research and are being removed from Raygent-facing
-chrome. Their transitional retention in upstream code comments and internal
-identifiers (e.g. the internal `@hermes/ink` package and `HERMES_*` environment
-variables) is tracked for cleanup as the adaptation proceeds.
+chrome. Raygent-facing package and environment identifiers now use
+`@raygent/ink` and `RAYGENT_*`; a small legacy shim still accepts old
+`HERMES_*` process environment names when present.

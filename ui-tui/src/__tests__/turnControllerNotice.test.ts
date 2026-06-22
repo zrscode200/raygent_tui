@@ -5,7 +5,7 @@ import { resetTurnState } from '../app/turnStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 
 // turnController.startMessage() treats "flash and yield" notices (the usage-band
-// credits.usage and the one-time credits.grant_spent transition) as "show until next
+// quota.usage and the one-time quota.grant_used transition) as "show until next
 // prompt": they flash once, then yield when the next turn starts. Depletion (and
 // other notices) are sticky until the policy clears them.
 describe('turnController.startMessage — flash-and-yield notices clear on next prompt', () => {
@@ -15,29 +15,29 @@ describe('turnController.startMessage — flash-and-yield notices clear on next 
     turnController.fullReset()
   })
 
-  it('clears a standing credits.usage notice when a new turn starts', () => {
+  it('clears a standing quota.usage notice when a new turn starts', () => {
     patchUiState({
-      notice: { key: 'credits.usage', kind: 'sticky', level: 'warn', text: '⚠ Credits 90% used · $20.00 cap' }
+      notice: { key: 'quota.usage', kind: 'sticky', level: 'warn', text: '⚠ Quota 90% used · $20.00 cap' }
     })
     turnController.startMessage()
     expect(getUiState().notice).toBeNull()
   })
 
-  it('clears a standing credits.grant_spent notice when a new turn starts', () => {
-    // One-time "you've crossed onto top-up" heads-up — shouldn't camp the bar
-    // (e.g. "Grant spent · $990 top-up left" with plenty of top-up remaining).
+  it('clears a standing quota.grant_used notice when a new turn starts', () => {
+    // One-time "you've crossed onto quota" heads-up — shouldn't camp the bar
+    // (e.g. "Grant used · $990 quota left" with plenty of quota remaining).
     patchUiState({
-      notice: { key: 'credits.grant_spent', kind: 'sticky', level: 'info', text: '• Grant spent · $990.00 top-up left' }
+      notice: { key: 'quota.grant_used', kind: 'sticky', level: 'info', text: '• Grant used · $990.00 quota left' }
     })
     turnController.startMessage()
     expect(getUiState().notice).toBeNull()
   })
 
-  it('leaves a sticky credits.depleted notice across a new turn', () => {
+  it('leaves a sticky quota.depleted notice across a new turn', () => {
     patchUiState({
-      notice: { key: 'credits.depleted', kind: 'sticky', level: 'error', text: '✕ Credit access paused · run /credits to top up' }
+      notice: { key: 'quota.depleted', kind: 'sticky', level: 'error', text: '✕ Quota access paused · run /quota to top up' }
     })
     turnController.startMessage()
-    expect(getUiState().notice?.key).toBe('credits.depleted')
+    expect(getUiState().notice?.key).toBe('quota.depleted')
   })
 })

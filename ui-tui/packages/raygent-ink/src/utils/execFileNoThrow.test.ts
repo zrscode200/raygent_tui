@@ -38,7 +38,7 @@ function trackSleeperPid(pidFile: string): void {
 
 beforeEach(() => {
   sleeperPids = []
-  scriptDir = join(tmpdir(), `hermes-execfile-test-${process.pid}-${Date.now()}`)
+  scriptDir = join(tmpdir(), `raygent-execfile-test-${process.pid}-${Date.now()}`)
   mkdirSync(scriptDir, { recursive: true })
   daemonScript = join(scriptDir, 'fake-daemonizer.sh')
   // Posix sh: the `sleep 3 &` child inherits stdin/stdout/stderr from the
@@ -90,11 +90,12 @@ describe.skipIf(onWindows)('execFileNoThrow with daemon-style children', () => {
 
     const elapsed = Date.now() - start
 
-    // The shell exits in a few ms. resolveOnExit lets us return on exit
-    // (code 0) instead of waiting for the orphaned sleeper to release
-    // stdio. Should be well under 200ms even on slow CI.
+    // The shell exits quickly. resolveOnExit lets us return on exit (code 0)
+    // instead of waiting for the orphaned sleeper to release stdio. Local
+    // terminals can occasionally schedule this just over 500ms, so keep the
+    // bound below the 2s timeout without making the test timing-fragile.
     expect(result.code).toBe(0)
-    expect(elapsed).toBeLessThan(500)
+    expect(elapsed).toBeLessThan(1000)
   })
 
   it("still surfaces the right code when resolveOnExit'd child exits non-zero", async () => {

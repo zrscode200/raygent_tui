@@ -133,7 +133,7 @@ class TurnController {
   private streamDelay = STREAM_IDLE_BATCH_MS
   private toolProgressTimer: Timer = null
 
-  // ── Credits notice machinery (Strategy B) ───────────────────────────
+  // ── Quota notice machinery (Strategy B) ───────────────────────────
   //
   // A notice arriving mid-turn must NOT show (FaceTicker wins while busy);
   // it is held here, latest-wins, and applied at turn end via onTurnEnd().
@@ -174,8 +174,8 @@ class TurnController {
   // A `notification.show` arrived. If a turn is in flight (`busy`), the
   // FaceTicker owns the verb slot, so we hold the notice (latest-wins) and
   // let onTurnEnd() apply it when the turn finishes. If idle, apply it now.
-  // The Python side emits STABLE ids per notice kind (e.g. `credits.warn90`,
-  // `credits.restored`), NOT unique-per-emission ids.  The id-guard in
+  // The Python side emits STABLE ids per notice kind (e.g. `quota.warn90`,
+  // `quota.restored`), NOT unique-per-emission ids.  The id-guard in
   // applyNotice() is a defensive backup; the primary latest-wins mechanism is
   // that applyNotice/clearNotice always cancel the prior timer first.
   showNotice(notice: Notice) {
@@ -908,14 +908,14 @@ class TurnController {
     this.interrupted = false
     this.persistedToolLabels.clear()
     // "Flash and yield" notices clear when a new turn starts: a usage-band heads-up
-    // (credits.usage, 50/75/90%) and the one-time "grant spent" transition
-    // (credits.grant_spent) should show once, then get out of the way — not camp the
-    // bar (e.g. "Grant spent · $990 top-up left" sitting there with plenty of top-up
-    // left). Depletion (credits.depleted) and other notices stay — they're explicitly
+    // (quota.usage, 50/75/90%) and the one-time "grant spent" transition
+    // (quota.grant_used) should show once, then get out of the way — not camp the
+    // bar (e.g. "Grant used · $990 quota left" sitting there with plenty of quota
+    // left). Depletion (quota.depleted) and other notices stay — they're explicitly
     // sticky until the policy clears them. The Python `active` latch retains the key,
     // so a yielded notice won't re-fire on the next turn.
     const yieldingNoticeKey = getUiState().notice?.key
-    if (yieldingNoticeKey === 'credits.usage' || yieldingNoticeKey === 'credits.grant_spent') {
+    if (yieldingNoticeKey === 'quota.usage' || yieldingNoticeKey === 'quota.grant_used') {
       this.clearNotice(yieldingNoticeKey)
     }
     patchUiState({ busy: true })

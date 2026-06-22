@@ -1,6 +1,6 @@
 import type * as React from 'react'
 
-declare module '@hermes/ink' {
+declare module '@raygent/ink' {
   export type Key = {
     readonly ctrl: boolean
     readonly meta: boolean

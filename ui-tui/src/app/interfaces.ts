@@ -1,9 +1,9 @@
-import type { MouseTrackingMode, ScrollBoxHandle } from '@hermes/ink'
+import type { MouseTrackingMode, ScrollBoxHandle } from '@raygent/ink'
 import type { MutableRefObject, ReactNode, RefObject, SetStateAction } from 'react'
 
 import type { PasteEvent } from '../components/textInput.js'
 import type { GatewayClient } from '../gatewayClient.js'
-import type { BillingStateResponse, ImageAttachResponse, SessionCloseResponse } from '../gatewayTypes.js'
+import type { ImageAttachResponse, SessionCloseResponse } from '../gatewayTypes.js'
 import type { ParsedVoiceRecordKey } from '../lib/platform.js'
 import type { RpcResult } from '../lib/rpc.js'
 import type { Theme } from '../theme.js'
@@ -32,7 +32,7 @@ export type BusyInputMode = 'interrupt' | 'queue' | 'steer'
 
 export type NoticeLevel = 'error' | 'info' | 'success' | 'warn'
 
-// Credits/usage notice surfaced in the status bar. Shape is snake_case to
+// Runtime notice surfaced in the status bar. Shape is snake_case to
 // match the gateway WS wire (`notification.show` payload) and the existing
 // `Usage` type — no camelCase mapping layer. The `text` already carries its
 // own leading glyph (⚠ • ✕ ✓) from the Python policy, so the renderer only
