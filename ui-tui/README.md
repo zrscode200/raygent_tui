@@ -4,8 +4,15 @@ React + Ink terminal UI for Raygent. TypeScript owns the screen. The Python
 gateway owns the bridge to Raygent SDK sessions; Raygent owns model calls, tool
 execution, permission policy, and runtime truth.
 
+Preferred local launch is through the Python package after building the Ink
+bundle:
+
 ```bash
-raygent --tui
+cd ui-tui
+npm run build
+cd ..
+.venv/bin/raygent-tui doctor
+.venv/bin/raygent-tui tui
 ```
 
 ## What runs
@@ -87,9 +94,10 @@ Current Raygent SDK attach status:
 Not implemented yet: live token-level deltas, live reasoning deltas, true
 Raygent tool start/progress/complete events, credential save/delete from the
 TUI, real provider activation from the picker, real tool-driven permission
-asks, durable session history/recovery, and packaging/launcher polish. Default
-rendering events must not expose hidden reasoning, raw tool input/result
-bodies, provider payloads, content-opt-in kernel data, or raw local paths.
+asks, durable session history/recovery, and published install/release packaging
+beyond the local source-checkout launch path. Default rendering events must not
+expose hidden reasoning, raw tool input/result bodies, provider payloads,
+content-opt-in kernel data, or raw local paths.
 
 ## Running it
 
@@ -106,7 +114,7 @@ cd ..
 `raygent-tui control` is an alias for the same active Ink shell. The Python CLI
 launches `node ui-tui/dist/entry.js`, and the Ink app starts the Python gateway
 over stdio.
-`raygent-tui doctor` runs without a TTY and checks the local repo root, Node,
+`raygent-tui doctor` runs without a TTY and checks the local repo root, Node 20+,
 the built Ink bundle, gateway Python, `tui_gateway`, and `raygent_harness`
 imports before launch.
 
@@ -306,7 +314,9 @@ Anything else falls through to:
 1. `slash.exec`
 2. `command.dispatch`
 
-That lets Python own aliases, plugins, skills, and registry-backed commands without duplicating the logic in the TUI.
+Those calls are reserved for a future gateway command registry. The current
+Raygent gateway returns bounded local defaults rather than claiming Python-owned
+aliases, plugins, skills, or registry-backed commands.
 
 ## Event surface
 
@@ -336,12 +346,12 @@ Primary event types the client handles today:
 | `gateway.protocol_error` | synthesized from malformed stdout               |
 
 Current Raygent gateway emissions are narrower than the full client event
-surface: RTUIH-003 emits `gateway.ready`, `session.info`, `status.update`,
-`message.start`, `message.complete`, and `error`. `status.update` carries
-`busy`/`idle` status, compact-boundary `compressing` rows, and metadata-only
-kernel `activity` rows. Other event types are client capabilities retained from
-the Hermes seed and staged until Raygent exposes public display-safe stream
-facts for them.
+surface: the gateway emits `gateway.ready`, `session.info`, `status.update`,
+`message.start`, `message.complete`, `approval.request` when the permission
+bridge is called, and `error`. `status.update` carries `busy`/`idle` status,
+compact-boundary `compressing` rows, and metadata-only kernel `activity` rows.
+Other event types are client capabilities retained from the Hermes seed and
+staged until Raygent exposes public display-safe stream facts for them.
 
 ## Theme model
 

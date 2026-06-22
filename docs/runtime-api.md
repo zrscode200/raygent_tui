@@ -44,6 +44,14 @@ running. Stderr is captured by the UI as diagnostic log input; malformed stdout
 is treated as protocol noise. Response and event writes are newline-delimited
 JSON frames guarded by the gateway transport lock.
 
+## Local Diagnostics
+
+`raygent-tui doctor` is a local CLI preflight outside the JSON-RPC transport. It
+runs without a TTY and checks the source checkout path, Node 20+, the built Ink
+bundle, gateway Python, `tui_gateway`, and `raygent_harness` importability. It
+does not start the TUI, install dependencies, call providers, execute tools,
+read credentials, mutate permission policy, or edit Raygent source.
+
 ## Implemented RPC Surface
 
 Core process:
@@ -118,7 +126,7 @@ Permission bridge:
 
 ## Emitted Events
 
-RTUIH-003 gateway emissions are intentionally narrow and capability-labeled:
+Current gateway emissions are intentionally narrow and capability-labeled:
 
 - `gateway.ready`;
 - `session.info`;

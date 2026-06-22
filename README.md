@@ -13,7 +13,8 @@ fork or a parallel runtime.
 
 ## Current State
 
-The active Hermes-adapted shell has reached the RTUIH-005 overlay work:
+The active Hermes-adapted shell has completed the RTUIH-006C local launch,
+visual polish, and diagnostic work and is in RTUIH-006 closeout:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
@@ -64,15 +65,16 @@ The active Hermes-adapted shell has reached the RTUIH-005 overlay work:
   keeps same-name synthetic tool progress routed safely for future public
   Raygent tool stream support.
 
-Still staged for later RTUIH groups:
+Still staged after the local RTUIH-006C baseline:
 
 - live token-level deltas, reasoning deltas, and true tool
   start/progress/complete events from Raygent;
 - real provider credential storage/mutation and provider SDK ownership
   decisions;
-- real tool-driven permission asks and richer session overlays;
-- durable session recovery;
-- launcher, packaging, and visual polish.
+- real tool-driven permission asks;
+- durable session history/recovery and a persisted session catalog;
+- published install/release packaging beyond the local source-checkout launch
+  path.
 
 ## Running Locally
 
@@ -89,7 +91,7 @@ cd ..
 `raygent-tui control` is an alias for the same active Ink shell. The launcher
 requires a real TTY, finds `node`, and runs `ui-tui/dist/entry.js` from the repo
 root. If the bundle is missing, rebuild it with `cd ui-tui && npm run build`.
-`raygent-tui doctor` runs without a TTY and checks the local repo root, Node,
+`raygent-tui doctor` runs without a TTY and checks the local repo root, Node 20+,
 the built Ink bundle, gateway Python, `tui_gateway`, and `raygent_harness`
 imports before launch.
 

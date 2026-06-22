@@ -41,7 +41,7 @@ Raygent remains the runtime backbone. Copying a visual pattern is not enough;
 the adapted behavior must still respect Raygent ownership and be testable over
 the gateway protocol.
 
-## Keep Rich Runtime Surfaces Staged
+## Keep Rich Runtime Surfaces Truthful
 
 RTUIH-003 makes one bounded rich surface live: completed assistant messages,
 compact-boundary/result status, and metadata-only/redacted kernel events can
@@ -50,11 +50,20 @@ RTUIH-003P1 adds the transport requirement that prompt work must not block the
 gateway reader: interrupt/abort control RPCs need to reach Raygent while a turn
 is still running.
 
+RTUIH-004 through RTUIH-006 add product-layer capability around that core:
+composer safety, local completion/editor/queue controls, overlay focus, safe
+model/session metadata, request-id-scoped approval prompts, the Ink launch
+path, Raygent visual defaults, and local `doctor` diagnostics. These are still
+presentation, gateway, and local-source-checkout affordances; they do not move
+provider clients, tool execution, durable recovery, or permission policy into
+the TUI.
+
 Live token deltas, live reasoning deltas, true Raygent tool
-start/progress/complete events, permission prompts, model/session overlays,
-completion, paste/path handling, `$EDITOR`, launcher, and packaging remain
-later groups. They should not distort the current objective: a usable, quiet,
-multi-turn Raygent chat shell with truthful rendering capability labels.
+start/progress/complete events, real provider activation from the picker, real
+tool-driven permission asks, durable session history/recovery, and published
+install/release packaging remain staged. They should not distort the current
+objective: a usable, quiet, multi-turn Raygent chat shell with truthful
+capability labels.
 
 Default rendering must avoid raw hidden reasoning, raw tool input/result
 bodies, provider payloads, content-opt-in kernel data, and raw local paths.
