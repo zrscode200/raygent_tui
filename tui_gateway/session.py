@@ -1,0 +1,314 @@
+"""Raygent SDK session lifecycle for the TUI gateway.
+
+This stays deliberately narrow for RTUIH-001A: create one headless Raygent
+session with fake-provider-safe defaults, submit a prompt, and signal abort.
+Rich message/tool event forwarding lands in later RTUIH-001 waves.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import uuid
+from collections.abc import AsyncIterator, Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+ProviderResolver = Callable[[object | None], object]
+RaygentCreateFactory = Callable[..., object]
+
+
+@dataclass(frozen=True)
+class GatewaySessionInfo:
+    """Small UI-facing session facts matching the Ink `SessionInfo` contract."""
+
+    session_id: str
+    model: str
+    cwd: str | None = None
+    version: str | None = None
+    profile_name: str | None = None
+
+    def payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "skills": {},
+            "tools": {},
+        }
+        if self.cwd:
+            payload["cwd"] = self.cwd
+        if self.version:
+            payload["version"] = self.version
+        if self.profile_name:
+            payload["profile_name"] = self.profile_name
+        return payload
+
+
+@dataclass
+class GatewaySessionRecord:
+    session_id: str
+    session: object
+    info: GatewaySessionInfo
+
+
+class StaticGatewayProvider:
+    """No-network local provider used until callers inject a real provider."""
+
+    async def complete(self, request: object) -> object:
+        from raygent_harness.core.messages import (
+            assistant_message,
+            model_response_from_message_param,
+        )
+
+        count = len(getattr(request, "messages", ()) or ())
+        return model_response_from_message_param(
+            assistant_message(
+                f"Raygent gateway session is connected. I saw {count} message(s)."
+            )
+        )
+
+    def stream(self, request: object) -> AsyncIterator[object]:
+        _ = request
+        return self._empty_stream()
+
+    async def _empty_stream(self) -> AsyncIterator[object]:
+        if False:
+            yield None
+
+    async def count_tokens(self, request: object) -> int:
+        return sum(
+            len(
+                str(
+                    getattr(message, "provider_payload", None)
+                    or getattr(message, "message", message)
+                )
+            )
+            for message in (getattr(request, "messages", ()) or ())
+        )
+
+    def resolve_model(self, requested: str, context: object) -> str:
+        _ = context
+        return requested
+
+    def model_info(self, model: str) -> object:
+        from raygent_harness.core.model_types import ModelInfo
+
+        return ModelInfo(model=model, context_window=128_000, max_output_tokens_default=4096)
+
+    def classify_error(self, error: BaseException) -> object:
+        from raygent_harness.core.model_provider import classify_exception_by_name
+
+        return classify_exception_by_name(error)
+
+
+class GatewaySessionManager:
+    """Owns the gateway's attached Raygent sessions."""
+
+    def __init__(
+        self,
+        *,
+        create_raygent: RaygentCreateFactory | None = None,
+        provider_resolver: ProviderResolver | None = None,
+    ) -> None:
+        self._create_raygent = create_raygent
+        self._provider_resolver = provider_resolver or resolve_provider
+        self._sessions: dict[str, GatewaySessionRecord] = {}
+        self._active_session_id: str | None = None
+
+    @property
+    def has_active_session(self) -> bool:
+        return self._active_session_id is not None
+
+    def create_session(self, params: Mapping[str, Any] | None) -> GatewaySessionRecord:
+        params = params or {}
+        model = _non_empty_str(params.get("model")) or "raygent-gateway-fake"
+        cwd = _non_empty_str(params.get("cwd")) or str(Path.cwd())
+        requested_session_id = _non_empty_str(params.get("session_id"))
+        session_id = requested_session_id or f"raygent-tui-{uuid.uuid4().hex}"
+        provider = self._provider_resolver(params.get("provider"))
+
+        session = self._raygent_factory()(
+            provider=provider,
+            model=model,
+            session_id=session_id,
+            cwd=cwd,
+            tools="none",
+            context="none",
+        )
+        resolved_session_id = _session_id(session) or session_id
+        info = GatewaySessionInfo(
+            session_id=resolved_session_id,
+            model=_session_model(session) or model,
+            cwd=_session_cwd(session) or cwd,
+            version=_raygent_version(),
+            profile_name=_non_empty_str(params.get("provider_profile")),
+        )
+        record = GatewaySessionRecord(resolved_session_id, session, info)
+        self._sessions[resolved_session_id] = record
+        self._active_session_id = resolved_session_id
+        return record
+
+    def prompt(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        text = _non_empty_str(params.get("text")) or _non_empty_str(params.get("prompt"))
+        if not text:
+            raise ValueError("prompt text is required")
+        record = self._record_for(_non_empty_str(params.get("session_id")))
+        result = _run_blocking(_run_until_result(record.session, text))
+        return {
+            "ok": True,
+            "session_id": record.session_id,
+            "subtype": getattr(result, "subtype", None),
+            "result": getattr(result, "result", None),
+        }
+
+    def abort(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        record = self._record_for(_non_empty_str(params.get("session_id")))
+        abort = getattr(record.session, "abort", None)
+        if callable(abort):
+            abort()
+        else:
+            handles = getattr(record.session, "handles", None)
+            abort_event = getattr(handles, "abort_event", None)
+            set_abort = getattr(abort_event, "set", None)
+            if not callable(set_abort):
+                raise TypeError("attached Raygent session does not expose abort()")
+            set_abort()
+        return {"ok": True, "session_id": record.session_id}
+
+    def _record_for(self, session_id: str | None) -> GatewaySessionRecord:
+        selected = session_id or self._active_session_id
+        if not selected or selected not in self._sessions:
+            raise LookupError("no active Raygent session")
+        return self._sessions[selected]
+
+    def _raygent_factory(self) -> RaygentCreateFactory:
+        if self._create_raygent is not None:
+            return self._create_raygent
+        try:
+            from raygent_harness.sdk import create_raygent
+        except ImportError as exc:  # pragma: no cover - environment guard
+            raise RuntimeError(
+                "raygent_harness.sdk is unavailable; install or expose the sibling "
+                "Raygent checkout before creating a gateway session"
+            ) from exc
+        return create_raygent
+
+
+def resolve_provider(spec: object | None) -> object:
+    if spec is None:
+        return StaticGatewayProvider()
+    if not isinstance(spec, str):
+        return spec
+
+    ref = spec.strip()
+    if not ref:
+        return StaticGatewayProvider()
+    target = _load_ref(ref)
+    if isinstance(target, type):
+        created = target()
+        if _looks_like_provider(created):
+            return created
+    if _looks_like_provider(target):
+        return target
+    if callable(target):
+        created = target()
+        if _looks_like_provider(created):
+            return created
+    raise TypeError(f"provider reference does not resolve to a Raygent model provider: {ref}")
+
+
+async def _run_until_result(session: object, prompt: str) -> object:
+    run_until_result = getattr(session, "run_until_result", None)
+    if callable(run_until_result):
+        return await run_until_result(prompt)
+
+    method = getattr(session, "run", None)
+    if not callable(method):
+        method = getattr(session, "submit_message", None)
+    if not callable(method):
+        raise TypeError(
+            "attached Raygent session must expose run_until_result(), run(), "
+            "or submit_message()"
+        )
+
+    result: object | None = None
+    async for event in method(prompt):
+        if getattr(event, "type", None) == "result":
+            result = event
+    if result is None:
+        raise RuntimeError("Raygent run completed without a result event")
+    return result
+
+
+def _run_blocking(coro: Any) -> object:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    raise RuntimeError("GatewaySessionManager.prompt() cannot run inside an active event loop")
+
+
+def _load_ref(ref: str) -> object:
+    module_name, sep, attr = ref.partition(":")
+    if not sep:
+        module_name, sep, attr = ref.rpartition(".")
+    if not module_name or not attr:
+        raise ValueError(f"provider reference must be 'module:attr' or 'module.attr': {ref}")
+    module = importlib.import_module(module_name)
+    target: object = module
+    for part in attr.split("."):
+        target = getattr(target, part)
+    return target
+
+
+def _looks_like_provider(value: object) -> bool:
+    required = ("complete", "stream", "count_tokens")
+    return all(callable(getattr(value, name, None)) for name in required)
+
+
+def _non_empty_str(value: object) -> str | None:
+    if isinstance(value, str):
+        stripped = value.strip()
+        return stripped or None
+    return None
+
+
+def _session_id(session: object) -> str | None:
+    value = getattr(session, "session_id", None)
+    return value if isinstance(value, str) and value else None
+
+
+def _session_model(session: object) -> str | None:
+    config = getattr(session, "config", None)
+    value = getattr(config, "model", None)
+    return value if isinstance(value, str) and value else None
+
+
+def _session_cwd(session: object) -> str | None:
+    handles = getattr(session, "handles", None)
+    value = getattr(handles, "cwd", None)
+    if value is None:
+        config = getattr(session, "config", None)
+        value = getattr(config, "cwd", None)
+    if value is None:
+        return None
+    return str(value)
+
+
+def _raygent_version() -> str | None:
+    try:
+        import raygent_harness
+    except ImportError:  # pragma: no cover - environment guard
+        return None
+    return getattr(raygent_harness, "__version__", None)
+
+
+__all__ = [
+    "GatewaySessionInfo",
+    "GatewaySessionManager",
+    "GatewaySessionRecord",
+    "StaticGatewayProvider",
+    "resolve_provider",
+]

@@ -1,36 +1,48 @@
-"""Request dispatch for the Raygent TUI gateway (RTUIH-000 handshake skeleton).
+"""Request dispatch for the Raygent TUI gateway.
 
-Answers `gateway.ping` and `gateway.info` so the Ink UI can confirm the gateway
-is alive, and rejects unknown methods with JSON-RPC "method not found". No
-Raygent SDK is attached yet — session attach and typed event streaming are
-RTUIH-001.
+Answers gateway handshake requests and owns the small RTUIH-001 Raygent SDK
+session lifecycle. Rich assistant/tool event streaming is layered on this
+session boundary in later RTUIH-001 waves.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from typing import Any, Optional
 
 from tui_gateway import __version__ as GATEWAY_VERSION
+from tui_gateway.session import GatewaySessionManager
 
 GATEWAY_NAME = "raygent"
 PROTOCOL_VERSION = "0"
+GatewayEventSink = Callable[[dict[str, Any]], None]
+
+
+def event_frame(
+    event_type: str,
+    payload: Mapping[str, Any] | None = None,
+    *,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {"type": event_type}
+    if payload is not None:
+        params["payload"] = dict(payload)
+    if session_id:
+        params["session_id"] = session_id
+    return {"jsonrpc": "2.0", "method": "event", "params": params}
 
 
 def ready_event() -> dict[str, Any]:
     """The first frame the gateway emits, mirroring the UI's expected shape."""
-    return {
-        "jsonrpc": "2.0",
-        "method": "event",
-        "params": {
-            "type": "gateway.ready",
-            "payload": {
-                "gateway": GATEWAY_NAME,
-                "protocol": PROTOCOL_VERSION,
-                "version": GATEWAY_VERSION,
-                "capabilities": [],  # no Raygent session attached in the skeleton
-            },
+    return event_frame(
+        "gateway.ready",
+        {
+            "gateway": GATEWAY_NAME,
+            "protocol": PROTOCOL_VERSION,
+            "version": GATEWAY_VERSION,
+            "capabilities": ["session.lifecycle"],
         },
-    }
+    )
 
 
 def _result(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
@@ -41,34 +53,113 @@ def _error(req_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "error": {"code": code, "message": message}, "id": req_id}
 
 
-def dispatch(req: Any) -> Optional[dict[str, Any]]:
-    """Handle one parsed JSON-RPC request.
+class GatewayServer:
+    """Stateful gateway request dispatcher."""
 
-    Returns a response dict, or None for notifications (requests without `id`),
-    which by JSON-RPC must not be answered.
-    """
-    if not isinstance(req, dict):
-        return _error(None, -32600, "invalid request")
+    def __init__(
+        self,
+        *,
+        event_sink: GatewayEventSink | None = None,
+        session_manager: GatewaySessionManager | None = None,
+    ) -> None:
+        self._event_sink = event_sink
+        self._session_manager = session_manager or GatewaySessionManager()
 
-    method = req.get("method")
-    req_id = req.get("id")
-    is_notification = "id" not in req
+    def dispatch(self, req: Any) -> Optional[dict[str, Any]]:
+        """Handle one parsed JSON-RPC request.
 
-    if method == "gateway.ping":
-        return None if is_notification else _result(req_id, {"pong": True, "gateway": GATEWAY_NAME})
+        Returns a response dict, or None for notifications (requests without
+        `id`), which by JSON-RPC must not be answered.
+        """
+        if not isinstance(req, dict):
+            return _error(None, -32600, "invalid request")
 
-    if method == "gateway.info":
-        return None if is_notification else _result(
-            req_id,
-            {
+        method = req.get("method")
+        req_id = req.get("id")
+        is_notification = "id" not in req
+
+        try:
+            response = self._dispatch_method(method, _params(req))
+        except ValueError as exc:
+            return None if is_notification else _error(req_id, -32602, str(exc))
+        except LookupError as exc:
+            return None if is_notification else _error(req_id, -32004, str(exc))
+        except Exception as exc:
+            return None if is_notification else _error(req_id, -32000, str(exc))
+
+        if response is None:
+            if is_notification:
+                return None
+            return _error(req_id, -32601, f"method not found: {method!r}")
+        if is_notification:
+            return None
+        return _result(req_id, response)
+
+    def _dispatch_method(
+        self,
+        method: object,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        if method == "gateway.ping":
+            return {"pong": True, "gateway": GATEWAY_NAME}
+
+        if method == "gateway.info":
+            return {
                 "gateway": GATEWAY_NAME,
                 "protocol": PROTOCOL_VERSION,
                 "version": GATEWAY_VERSION,
-                "attached": False,  # no Raygent session yet (RTUIH-001)
-                "capabilities": [],
-            },
-        )
+                "attached": self._session_manager.has_active_session,
+                "capabilities": ["session.lifecycle"],
+            }
 
-    if is_notification:
+        if method == "setup.status":
+            return {"provider_configured": True}
+
+        if method == "session.create":
+            record = self._session_manager.create_session(params)
+            payload = record.info.payload()
+            self._emit("session.info", payload, session_id=record.session_id)
+            return {"session_id": record.session_id, "info": payload}
+
+        if method in {"session.prompt", "prompt.submit"}:
+            self._emit("status.update", {"kind": "busy", "text": "running"})
+            try:
+                return self._session_manager.prompt(params)
+            finally:
+                self._emit("status.update", {"kind": "idle", "text": "ready"})
+
+        if method in {"session.abort", "session.interrupt"}:
+            return self._session_manager.abort(params)
+
         return None
-    return _error(req_id, -32601, f"method not found: {method!r}")
+
+    def _emit(
+        self,
+        event_type: str,
+        payload: Mapping[str, Any] | None = None,
+        *,
+        session_id: str | None = None,
+    ) -> None:
+        if self._event_sink is not None:
+            self._event_sink(event_frame(event_type, payload, session_id=session_id))
+
+
+_DEFAULT_SERVER = GatewayServer()
+
+
+def _params(req: Mapping[str, Any]) -> Mapping[str, Any]:
+    params = req.get("params", {})
+    if params is None:
+        return {}
+    if not isinstance(params, Mapping):
+        raise ValueError("params must be an object")
+    return params
+
+
+def dispatch(req: Any) -> Optional[dict[str, Any]]:
+    """Compatibility wrapper over the process-global gateway server."""
+
+    return _DEFAULT_SERVER.dispatch(req)
+
+
+__all__ = ["GatewayServer", "dispatch", "event_frame", "ready_event"]

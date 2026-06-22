@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import sys
 
-from tui_gateway.server import dispatch, ready_event
+from tui_gateway.server import GatewayServer, ready_event
 from tui_gateway.transport import write_json
 
 _PARSE_ERROR = {"jsonrpc": "2.0", "error": {"code": -32700, "message": "parse error"}, "id": None}
@@ -21,6 +21,7 @@ def main() -> None:
     if not write_json(ready_event()):
         return
 
+    server = GatewayServer(event_sink=write_json)
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
@@ -31,7 +32,7 @@ def main() -> None:
             if not write_json(_PARSE_ERROR):
                 return
             continue
-        resp = dispatch(req)
+        resp = server.dispatch(req)
         if resp is not None and not write_json(resp):
             return
 
