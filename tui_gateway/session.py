@@ -13,10 +13,12 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 ProviderResolver = Callable[[object | None], object]
 RaygentCreateFactory = Callable[..., object]
+SDKMessageCallback = Callable[[object], None]
 
 
 @dataclass(frozen=True)
@@ -148,13 +150,19 @@ class GatewaySessionManager:
         self._active_session_id = resolved_session_id
         return record
 
-    def prompt(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+    def prompt(
+        self,
+        params: Mapping[str, Any] | None,
+        *,
+        on_message: SDKMessageCallback | None = None,
+    ) -> dict[str, Any]:
         params = params or {}
         text = _non_empty_str(params.get("text")) or _non_empty_str(params.get("prompt"))
         if not text:
             raise ValueError("prompt text is required")
         record = self._record_for(_non_empty_str(params.get("session_id")))
-        result = _run_blocking(_run_until_result(record.session, text))
+        callbacks = _run_callbacks(on_message)
+        result = _run_blocking(_run_until_result(record.session, text, callbacks=callbacks))
         return {
             "ok": True,
             "session_id": record.session_id,
@@ -219,10 +227,15 @@ def resolve_provider(spec: object | None) -> object:
     raise TypeError(f"provider reference does not resolve to a Raygent model provider: {ref}")
 
 
-async def _run_until_result(session: object, prompt: str) -> object:
+async def _run_until_result(
+    session: object,
+    prompt: str,
+    *,
+    callbacks: object | None,
+) -> object:
     run_until_result = getattr(session, "run_until_result", None)
     if callable(run_until_result):
-        return await run_until_result(prompt)
+        return await run_until_result(prompt, callbacks=callbacks)
 
     method = getattr(session, "run", None)
     if not callable(method):
@@ -234,12 +247,22 @@ async def _run_until_result(session: object, prompt: str) -> object:
         )
 
     result: object | None = None
-    async for event in method(prompt):
+    async for event in method(prompt, callbacks=callbacks):
         if getattr(event, "type", None) == "result":
             result = event
     if result is None:
         raise RuntimeError("Raygent run completed without a result event")
     return result
+
+
+def _run_callbacks(on_message: SDKMessageCallback | None) -> object | None:
+    if on_message is None:
+        return None
+    try:
+        from raygent_harness.sdk import RaygentRunCallbacks
+    except ImportError:  # pragma: no cover - fallback for injected fake sessions
+        return SimpleNamespace(on_message=on_message)
+    return RaygentRunCallbacks(on_message=on_message)
 
 
 def _run_blocking(coro: Any) -> object:

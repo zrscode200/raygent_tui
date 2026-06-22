@@ -19,14 +19,39 @@ class FakeConfig:
 
 
 class FakeRaygentSession:
-    def __init__(self, *, session_id: str, model: str, cwd: str) -> None:
+    def __init__(
+        self,
+        *,
+        session_id: str,
+        model: str,
+        cwd: str,
+        assistant_text: str | None = None,
+        failure: BaseException | None = None,
+    ) -> None:
         self.session_id = session_id
         self.config = FakeConfig(model=model, cwd=cwd)
+        self.assistant_text = assistant_text
+        self.failure = failure
         self.prompts: list[str] = []
         self.aborted = False
 
-    async def run_until_result(self, prompt: str) -> object:
+    async def run_until_result(self, prompt: str, *, callbacks: object | None = None) -> object:
         self.prompts.append(prompt)
+        if self.failure is not None:
+            raise self.failure
+        if self.assistant_text is not None and callbacks is not None:
+            on_message = getattr(callbacks, "on_message", None)
+            if callable(on_message):
+                on_message(
+                    {
+                        "type": "assistant",
+                        "session_id": self.session_id,
+                        "message": {
+                            "role": "assistant",
+                            "content": self.assistant_text,
+                        },
+                    }
+                )
 
         @dataclass(frozen=True)
         class Result:
@@ -173,6 +198,94 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(abort_response["result"], {"ok": True, "session_id": "session-3"})
         self.assertTrue(session.aborted)
 
+    def test_prompt_submit_forwards_assistant_message_events(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = FakeRaygentSession(
+            session_id="session-4",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            assistant_text="streamed through callback",
+        )
+        server = GatewayServer(
+            event_sink=frames.append,
+            session_manager=GatewaySessionManager(
+                create_raygent=lambda **_kwargs: session,
+            ),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "session-4", "model": "demo-model"},
+            }
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": "session-4", "text": "hello"},
+            }
+        )
+
+        self.assertEqual(response["result"]["ok"], True)
+        self.assertEqual(
+            [frame["params"]["type"] for frame in frames],
+            [
+                "session.info",
+                "status.update",
+                "message.start",
+                "message.complete",
+                "status.update",
+            ],
+        )
+        self.assertEqual(
+            frames[3]["params"]["payload"]["text"],
+            "streamed through callback",
+        )
+
+    def test_prompt_submit_emits_error_event_on_run_failure(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = FakeRaygentSession(
+            session_id="session-5",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            failure=RuntimeError("provider failed"),
+        )
+        server = GatewayServer(
+            event_sink=frames.append,
+            session_manager=GatewaySessionManager(
+                create_raygent=lambda **_kwargs: session,
+            ),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "session-5", "model": "demo-model"},
+            }
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": "session-5", "text": "hello"},
+            }
+        )
+
+        self.assertEqual(response["error"]["code"], -32000)
+        self.assertIn("provider failed", response["error"]["message"])
+        self.assertEqual(
+            [frame["params"]["type"] for frame in frames],
+            ["session.info", "status.update", "error", "status.update"],
+        )
+        self.assertEqual(frames[2]["params"]["payload"]["message"], "provider failed")
+
     def test_real_raygent_fake_provider_round_trip_uses_no_network_or_tools(self) -> None:
         frames: list[dict[str, Any]] = []
         server = GatewayServer(event_sink=frames.append)
@@ -205,7 +318,13 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertIn("Raygent gateway session is connected", prompt_response["result"]["result"])
         self.assertEqual(
             [frame["params"]["type"] for frame in frames],
-            ["session.info", "status.update", "status.update"],
+            [
+                "session.info",
+                "status.update",
+                "message.start",
+                "message.complete",
+                "status.update",
+            ],
         )
 
 

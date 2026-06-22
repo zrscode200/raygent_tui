@@ -124,7 +124,13 @@ class GatewayServer:
         if method in {"session.prompt", "prompt.submit"}:
             self._emit("status.update", {"kind": "busy", "text": "running"})
             try:
-                return self._session_manager.prompt(params)
+                return self._session_manager.prompt(
+                    params,
+                    on_message=self._handle_sdk_message,
+                )
+            except Exception as exc:
+                self._emit("error", {"message": str(exc)})
+                raise
             finally:
                 self._emit("status.update", {"kind": "idle", "text": "ready"})
 
@@ -143,6 +149,17 @@ class GatewayServer:
         if self._event_sink is not None:
             self._event_sink(event_frame(event_type, payload, session_id=session_id))
 
+    def _handle_sdk_message(self, message: object) -> None:
+        if _message_type(message) != "assistant":
+            return
+        text = _assistant_text(message)
+        self._emit("message.start", session_id=_message_session_id(message))
+        self._emit(
+            "message.complete",
+            {"text": text},
+            session_id=_message_session_id(message),
+        )
+
 
 _DEFAULT_SERVER = GatewayServer()
 
@@ -154,6 +171,50 @@ def _params(req: Mapping[str, Any]) -> Mapping[str, Any]:
     if not isinstance(params, Mapping):
         raise ValueError("params must be an object")
     return params
+
+
+def _message_type(message: object) -> str | None:
+    if isinstance(message, Mapping):
+        value = message.get("type")
+    else:
+        value = getattr(message, "type", None)
+    return value if isinstance(value, str) else None
+
+
+def _message_session_id(message: object) -> str | None:
+    if isinstance(message, Mapping):
+        value = message.get("session_id")
+    else:
+        value = getattr(message, "session_id", None)
+    return value if isinstance(value, str) and value else None
+
+
+def _assistant_text(message: object) -> str:
+    payload: object
+    if isinstance(message, Mapping):
+        payload = message.get("message", {})
+    else:
+        payload = getattr(message, "message", {})
+
+    content: object
+    if isinstance(payload, Mapping):
+        content = payload.get("content", "")
+    else:
+        content = getattr(payload, "content", "")
+
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        chunks: list[str] = []
+        for item in content:
+            if isinstance(item, Mapping):
+                text = item.get("text")
+                if isinstance(text, str):
+                    chunks.append(text)
+            elif isinstance(item, str):
+                chunks.append(item)
+        return "".join(chunks)
+    return str(content) if content is not None else ""
 
 
 def dispatch(req: Any) -> Optional[dict[str, Any]]:
