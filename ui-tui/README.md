@@ -41,12 +41,24 @@ Current Raygent SDK attach status:
   payload (`model`, `skills`, `tools`) and optional safe scalar facts;
 - provider injection is optional and supports either an import string or
   `{ ref, config }` mapping; omitting it uses the no-network fake provider;
-- `prompt.submit` and `session.prompt` run one prompt through that session and
+- `prompt.submit` and `session.prompt` run prompts through that session and
   emit `status.update`, `message.start`, and `message.complete`;
+- same-session multi-turn prompt flow is covered by Python and Node-to-Python
+  stdio tests;
 - `session.interrupt` and `session.abort` signal Raygent's cooperative abort
   hook;
+- the gateway answers the core-chat compatibility RPCs the Hermes-derived UI
+  calls at startup and during prompt flow: `config.get`, `commands.catalog`,
+  `input.detect_drop`, `terminal.resize`, `session.close`,
+  `session.active_list`, and `session.title`;
+- `session.active_list` and `session.title` are in-memory shell metadata only,
+  not a durable Raygent session catalog or recovery layer;
 - the seed keeps `tools="none"` and `context="none"` until later permission and
   tool waves add explicit operator controls.
+
+Not implemented yet: token-level deltas, reasoning/tool progress, rich kernel
+event display, real provider credential paths, permission prompts, durable
+session recovery, and packaging/launcher polish.
 
 ## Running it
 
@@ -270,6 +282,12 @@ Primary event types the client handles today:
 | `error`                  | `{ message }`                                   |
 | `gateway.stderr`         | synthesized from child stderr                   |
 | `gateway.protocol_error` | synthesized from malformed stdout               |
+
+Current Raygent gateway emissions are narrower than the full client event
+surface: RTUIH-002 emits `gateway.ready`, `session.info`, `status.update`,
+`message.start`, `message.complete`, and `error`. Other event types are client
+capabilities retained from the Hermes seed and staged for later Raygent gateway
+groups.
 
 ## Theme model
 

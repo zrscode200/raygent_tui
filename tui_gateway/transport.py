@@ -1,9 +1,8 @@
 """Newline-delimited JSON framing for the Raygent TUI gateway's stdout side.
 
 One JSON object per line, matching the wire shape the Ink UI's GatewayClient
-expects. Kept deliberately small for the RTUIH-000 skeleton: no contextvars,
-no WebSocket/Tee transports — those arrive when the gateway grows real event
-streaming (RTUIH-001+).
+expects. Transport stays deliberately small: no WebSocket/Tee layer and no
+runtime authority. The server/session layer owns Raygent-specific dispatch.
 """
 
 from __future__ import annotations
