@@ -123,8 +123,21 @@ class RenderingEventMapperTests(unittest.TestCase):
 
         self.assertEqual(activity.type, "status.update")
         self.assertEqual(activity.payload["kind"], "activity")
-        self.assertEqual(activity.payload["text"], "query: model.stream.event iter 3")
+        self.assertEqual(activity.payload["text"], "model stream activity - iter 3")
+        self.assertNotIn("SECRET_PROVIDER_PAYLOAD", activity.payload["text"])
         self.assertEqual(unsafe, ())
+
+    def test_kernel_event_labels_are_operator_readable_without_source_dump(self) -> None:
+        [turn_started] = kernel_event_to_ui_events(
+            KernelEventLike(type="query.turn.started", source="query")
+        )
+        [unknown] = kernel_event_to_ui_events(
+            KernelEventLike(type="runtime.private_event.completed", source="internal")
+        )
+
+        self.assertEqual(turn_started.payload["text"], "turn started")
+        self.assertEqual(unknown.payload["text"], "private event completed")
+        self.assertNotIn("internal:", unknown.payload["text"])
 
     def test_unsupported_rich_stream_messages_and_unknown_messages_are_noops(self) -> None:
         self.assertEqual(

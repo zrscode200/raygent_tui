@@ -264,6 +264,18 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     }, ms)
   }
 
+  const pushStatusActivity = (text: string, kind?: string) => {
+    if (turnController.lastStatusNote !== text) {
+      turnController.lastStatusNote = text
+      turnController.pushActivity(
+        text,
+        kind === 'error' ? 'error' : kind === 'warn' || kind === 'approval' ? 'warn' : 'info'
+      )
+    }
+
+    restoreStatusAfter(4000)
+  }
+
   const scheduleStartupPrompt = () => {
     if (startupPromptSubmitted || (!STARTUP_QUERY && !STARTUP_IMAGE)) {
       return
@@ -481,25 +493,11 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
         setStatus(p.text)
 
-        if (p.kind === 'compressing') {
-          sys(p.text)
-
-          return
-        }
-
         if (!p.kind || p.kind === 'status') {
           return
         }
 
-        if (turnController.lastStatusNote !== p.text) {
-          turnController.lastStatusNote = p.text
-          turnController.pushActivity(
-            p.text,
-            p.kind === 'error' ? 'error' : p.kind === 'warn' || p.kind === 'approval' ? 'warn' : 'info'
-          )
-        }
-
-        restoreStatusAfter(4000)
+        pushStatusActivity(p.text, p.kind)
 
         return
       }

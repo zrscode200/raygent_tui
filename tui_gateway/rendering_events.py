@@ -34,6 +34,17 @@ _UNSUPPORTED_STREAM_TYPES = {
     "tool_result_message",
     "tool_orchestration_complete",
 }
+_KERNEL_EVENT_LABELS = {
+    "context.post_tool.completed": "post-tool context ready",
+    "model.stream.completed": "model stream completed",
+    "model.stream.event": "model stream activity",
+    "model.stream.started": "model stream started",
+    "query.turn.completed": "turn completed",
+    "query.turn.failed": "turn failed",
+    "query.turn.started": "turn started",
+    "query.turn.surface.completed": "turn surface ready",
+    "query.turn.surface.started": "turn surface started",
+}
 
 
 @dataclass(frozen=True)
@@ -170,12 +181,24 @@ def _result_error_text(message: object) -> str:
 
 
 def _kernel_activity_label(event: object, event_type: str) -> str:
-    source = _string_field(event, "source") or "kernel"
+    label = _human_kernel_event_label(event_type)
     iteration = _field(event, "iteration")
-    suffix = ""
     if isinstance(iteration, int):
-        suffix = f" iter {iteration}"
-    return _bounded_text(f"{source}: {event_type}{suffix}", _MAX_ACTIVITY_CHARS)
+        label = f"{label} - iter {iteration}"
+    return _bounded_text(label, _MAX_ACTIVITY_CHARS)
+
+
+def _human_kernel_event_label(event_type: str) -> str:
+    label = _KERNEL_EVENT_LABELS.get(event_type)
+    if label:
+        return label
+
+    normalized = event_type.replace("_", ".").replace("-", ".")
+    parts = [part for part in normalized.split(".") if part]
+    if not parts:
+        return "kernel activity"
+    parts = parts[-3:]
+    return " ".join(parts).replace("_", " ") or "kernel activity"
 
 
 def _session_id(value: object) -> str | None:

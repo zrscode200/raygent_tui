@@ -193,17 +193,54 @@ describe('createGatewayEventHandler', () => {
     expect(getTurnState().todos).toEqual(todos)
   })
 
-  it('prints compaction progress status into the transcript', () => {
-    const appended: Msg[] = []
-    const ctx = buildCtx(appended)
-    const onEvent = createGatewayEventHandler(ctx)
+  it('routes compaction progress status into activity instead of transcript', () => {
+    vi.useFakeTimers()
 
-    onEvent({
-      payload: { kind: 'compressing', text: 'compressing 968 messages (~123,400 tok)…' },
-      type: 'status.update'
-    } as any)
+    try {
+      const appended: Msg[] = []
+      const ctx = buildCtx(appended)
+      const onEvent = createGatewayEventHandler(ctx)
 
-    expect(ctx.system.sys).toHaveBeenCalledWith('compressing 968 messages (~123,400 tok)…')
+      onEvent({
+        payload: { kind: 'compressing', text: 'compressing 968 messages (~123,400 tok)...' },
+        type: 'status.update'
+      } as any)
+
+      expect(ctx.system.sys).not.toHaveBeenCalled()
+      expect(appended).toEqual([])
+      expect(getUiState().status).toBe('compressing 968 messages (~123,400 tok)...')
+      expect(getTurnState().activity).toEqual([
+        expect.objectContaining({ text: 'compressing 968 messages (~123,400 tok)...', tone: 'info' })
+      ])
+
+      vi.advanceTimersByTime(4001)
+      expect(getUiState().status).toBe('ready')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('routes metadata kernel activity status into activity instead of transcript', () => {
+    vi.useFakeTimers()
+
+    try {
+      const appended: Msg[] = []
+      const ctx = buildCtx(appended)
+      const onEvent = createGatewayEventHandler(ctx)
+
+      onEvent({
+        payload: { kind: 'activity', text: 'model stream activity - iter 3' },
+        type: 'status.update'
+      } as any)
+
+      expect(ctx.system.sys).not.toHaveBeenCalled()
+      expect(appended).toEqual([])
+      expect(getTurnState().activity).toEqual([
+        expect.objectContaining({ text: 'model stream activity - iter 3', tone: 'info' })
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps goal verdict text in transcript but shows a brief idle status (#goal statusbar)', () => {

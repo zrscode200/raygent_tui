@@ -581,7 +581,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(frames[2]["params"]["payload"]["kind"], "activity")
         self.assertEqual(
             frames[2]["params"]["payload"]["text"],
-            "query_engine: query.turn.started iter 2",
+            "turn started - iter 2",
         )
         self.assertEqual(frames[3]["params"]["payload"]["kind"], "compressing")
         self.assertIn("microcompact", frames[3]["params"]["payload"]["text"])
@@ -665,7 +665,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(response["result"]["ok"], True)
         rendered = json.dumps(frames, sort_keys=True)
         self.assertIn("visible answer", rendered)
-        self.assertIn("query: model.stream.event", rendered)
+        self.assertIn("model stream activity", rendered)
         self.assertNotIn("SECRET_THINKING", rendered)
         self.assertNotIn("SECRET_SIG", rendered)
         self.assertNotIn("SECRET_PATH", rendered)
