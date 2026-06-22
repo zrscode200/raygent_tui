@@ -1,6 +1,11 @@
 import { atom, computed } from 'nanostores'
 
-import type { OverlayState } from './interfaces.js'
+import type { OverlayState, PagerState } from './interfaces.js'
+
+export type FloatingOverlayKind = 'modelPicker' | 'pager' | 'sessions'
+export type ActiveFloatingOverlayKind = FloatingOverlayKind | 'completions' | null
+
+export const FLOATING_OVERLAY_PRIORITY: readonly FloatingOverlayKind[] = ['sessions', 'modelPicker', 'pager']
 
 const buildOverlayState = (): OverlayState => ({
   agents: false,
@@ -14,6 +19,59 @@ const buildOverlayState = (): OverlayState => ({
   sessions: false,
   sudo: null
 })
+
+export function activeFloatingOverlayKind(
+  state: Pick<OverlayState, 'modelPicker' | 'pager' | 'sessions'>,
+  completionCount = 0
+): ActiveFloatingOverlayKind {
+  for (const kind of FLOATING_OVERLAY_PRIORITY) {
+    if (kind === 'sessions' && state.sessions) {
+      return kind
+    }
+
+    if (kind === 'modelPicker' && state.modelPicker) {
+      return kind
+    }
+
+    if (kind === 'pager' && state.pager) {
+      return kind
+    }
+  }
+
+  return completionCount > 0 ? 'completions' : null
+}
+
+function closeFloatingOverlays(state: OverlayState): OverlayState {
+  return {
+    ...state,
+    modelPicker: false,
+    pager: null,
+    sessions: false
+  }
+}
+
+export function openSessionsOverlay(state: OverlayState): OverlayState {
+  return {
+    ...closeFloatingOverlays(state),
+    sessions: true
+  }
+}
+
+export function openModelPickerOverlay(state: OverlayState): OverlayState {
+  return {
+    ...closeFloatingOverlays(state),
+    modelPicker: true
+  }
+}
+
+export function openPagerOverlay(lines: string[], title?: string): (state: OverlayState) => OverlayState {
+  const pager: PagerState = { lines, offset: 0, title }
+
+  return state => ({
+    ...closeFloatingOverlays(state),
+    pager
+  })
+}
 
 export const $overlayState = atom<OverlayState>(buildOverlayState())
 

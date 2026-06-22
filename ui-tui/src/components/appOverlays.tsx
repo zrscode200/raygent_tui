@@ -3,7 +3,7 @@ import { useStore } from '@nanostores/react'
 
 import { useGateway } from '../app/gatewayContext.js'
 import type { AppOverlaysProps } from '../app/interfaces.js'
-import { $overlayState, patchOverlayState } from '../app/overlayStore.js'
+import { $overlayState, activeFloatingOverlayKind, patchOverlayState } from '../app/overlayStore.js'
 import { $uiSessionId, $uiTheme } from '../app/uiStore.js'
 
 import { ActiveSessionSwitcher } from './activeSessionSwitcher.js'
@@ -119,13 +119,9 @@ export function FloatingOverlays({
   const sid = useStore($uiSessionId)
   const theme = useStore($uiTheme)
 
-  const hasAny =
-    overlay.modelPicker ||
-    overlay.pager ||
-    overlay.sessions ||
-    completions.length
+  const activeFloating = activeFloatingOverlayKind(overlay, completions.length)
 
-  if (!hasAny) {
+  if (!activeFloating) {
     return null
   }
 
@@ -138,7 +134,7 @@ export function FloatingOverlays({
 
   return (
     <Box alignItems="flex-start" bottom="100%" flexDirection="column" left={0} position="absolute" right={0}>
-      {overlay.sessions && (
+      {activeFloating === 'sessions' && (
         <FloatBox color={theme.color.border}>
           <ActiveSessionSwitcher
             currentSessionId={sid}
@@ -154,7 +150,7 @@ export function FloatingOverlays({
         </FloatBox>
       )}
 
-      {overlay.modelPicker && (
+      {activeFloating === 'modelPicker' && (
         <FloatBox color={theme.color.border}>
           <ModelPicker
             gw={gw}
@@ -166,7 +162,7 @@ export function FloatingOverlays({
         </FloatBox>
       )}
 
-      {overlay.pager && (
+      {activeFloating === 'pager' && overlay.pager && (
         <FloatBox color={theme.color.border}>
           <Box flexDirection="column" paddingX={1} paddingY={1}>
             {overlay.pager.title && (
@@ -192,7 +188,7 @@ export function FloatingOverlays({
         </FloatBox>
       )}
 
-      {!!completions.length && (
+      {activeFloating === 'completions' && !!completions.length && (
         <FloatBox color={theme.color.primary}>
           <Box flexDirection="column" width={Math.max(28, cols - 6)}>
             {completions.slice(start, start + viewportSize).map((item, i) => {

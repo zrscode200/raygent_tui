@@ -34,7 +34,7 @@ import { createSlashHandler } from './createSlashHandler.js'
 import { planGatewayRecovery } from './gatewayRecovery.js'
 import { getInputSelection } from './inputSelectionStore.js'
 import { type GatewayRpc, type TranscriptRow } from './interfaces.js'
-import { $overlayState, patchOverlayState } from './overlayStore.js'
+import { $overlayState, openPagerOverlay, patchOverlayState } from './overlayStore.js'
 import { scrollWithSelectionBy } from './scroll.js'
 import { turnController } from './turnController.js'
 import { patchTurnState, useTurnSelector } from './turnStore.js'
@@ -413,7 +413,7 @@ export function useMainApp(gw: GatewayClient) {
   const sys = useCallback((text: string) => appendMessage({ role: 'system', text }), [appendMessage])
 
   const page = useCallback(
-    (text: string, title?: string) => patchOverlayState({ pager: { lines: text.split('\n'), offset: 0, title } }),
+    (text: string, title?: string) => patchOverlayState(openPagerOverlay(text.split('\n'), title)),
     []
   )
 

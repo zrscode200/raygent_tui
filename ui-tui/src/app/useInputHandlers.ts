@@ -17,7 +17,7 @@ import { computeWheelStep, initWheelAccelForHost } from '../lib/wheelAccel.js'
 
 import { getInputSelection } from './inputSelectionStore.js'
 import type { ComposerState, InputHandlerActions, InputHandlerContext, InputHandlerResult } from './interfaces.js'
-import { $isBlocked, $overlayState, patchOverlayState } from './overlayStore.js'
+import { $isBlocked, $overlayState, openSessionsOverlay, patchOverlayState } from './overlayStore.js'
 import { turnController } from './turnController.js'
 import { patchTurnState } from './turnStore.js'
 import { getUiState } from './uiStore.js'
@@ -511,7 +511,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     }
 
     if (isCtrl(key, ch, 'x') && allowGlobalActionShortcut) {
-      return patchOverlayState({ sessions: true })
+      return patchOverlayState(openSessionsOverlay)
     }
 
     if (key.ctrl && ch.toLowerCase() === 'c') {

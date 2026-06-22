@@ -14,7 +14,7 @@ import { formatVoiceRecordKey, parseVoiceRecordKey } from '../../../lib/platform
 import { fmtK } from '../../../lib/text.js'
 import type { PanelSection } from '../../../types.js'
 import { DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES, type IndicatorStyle } from '../../interfaces.js'
-import { patchOverlayState } from '../../overlayStore.js'
+import { openModelPickerOverlay, openSessionsOverlay, patchOverlayState } from '../../overlayStore.js'
 import { patchUiState } from '../../uiStore.js'
 import type { SlashCommand } from '../types.js'
 
@@ -69,7 +69,7 @@ export const sessionCommands: SlashCommand[] = [
       }
 
       if (!arg.trim()) {
-        return patchOverlayState({ modelPicker: true })
+        return patchOverlayState(openModelPickerOverlay)
       }
 
       const switchModel = (confirmExpensiveModel = false) => ctx.gateway
@@ -134,7 +134,7 @@ export const sessionCommands: SlashCommand[] = [
         return ctx.session.resumeById(trimmed)
       }
 
-      patchOverlayState({ sessions: true })
+      patchOverlayState(openSessionsOverlay)
     }
   },
 
