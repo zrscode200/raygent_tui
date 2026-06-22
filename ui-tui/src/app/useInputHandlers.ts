@@ -16,7 +16,7 @@ import { computePrecisionWheelStep, initPrecisionWheel } from '../lib/precisionW
 import { computeWheelStep, initWheelAccelForHost } from '../lib/wheelAccel.js'
 
 import { getInputSelection } from './inputSelectionStore.js'
-import type { InputHandlerActions, InputHandlerContext, InputHandlerResult } from './interfaces.js'
+import type { ComposerState, InputHandlerActions, InputHandlerContext, InputHandlerResult } from './interfaces.js'
 import { $isBlocked, $overlayState, patchOverlayState } from './overlayStore.js'
 import { turnController } from './turnController.js'
 import { patchTurnState } from './turnStore.js'
@@ -26,6 +26,24 @@ const isCtrl = (key: { ctrl: boolean }, ch: string, target: string) => key.ctrl 
 const DASHBOARD_NEW_SESSION_MESSAGE = 'starting a fresh dashboard chat...'
 
 export const shouldAllowIdleHotkeyExit = (dashboardTuiMode = DASHBOARD_TUI_MODE) => !dashboardTuiMode
+
+type ComposerShortcutState = Pick<ComposerState, 'input' | 'inputBuf' | 'queueEditIdx'>
+
+export function hasComposerText(state: Pick<ComposerState, 'input' | 'inputBuf'>): boolean {
+  return state.input.length > 0 || state.inputBuf.length > 0
+}
+
+export function isComposerInteractionActive(state: ComposerShortcutState): boolean {
+  return hasComposerText(state) || state.queueEditIdx !== null
+}
+
+export function shouldAllowGlobalActionShortcut(state: ComposerShortcutState): boolean {
+  return !isComposerInteractionActive(state)
+}
+
+export function shouldAllowQueueEditDelete(state: Pick<ComposerState, 'queueEditIdx'>): boolean {
+  return state.queueEditIdx !== null
+}
 
 export function handleIdleHotkeyExit(
   actions: Pick<InputHandlerActions, 'die' | 'sys'>,
@@ -268,6 +286,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
   useInput((ch, key) => {
     const live = getUiState()
+    const allowGlobalActionShortcut = shouldAllowGlobalActionShortcut(cState)
 
     if (isBlocked) {
       // When approval/clarify/confirm overlays are active, their own useInput
@@ -422,11 +441,9 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       return scrollTranscript(key.pageUp ? -step : step)
     }
 
-    // Escape-based voice bindings (ctrl/alt/super+escape) must win before the
-    // generic Esc handlers below; otherwise queue-edit cancel / selection-clear
-    // would swallow the chord and /voice would advertise a shortcut that never
-    // actually toggles recording in those UI states.
-    if (key.escape && isVoiceToggleKey(key, ch, voice.recordKey)) {
+    // Voice chords are global app actions. Keep them idle-only so Esc remains
+    // predictable for queue editing and normal composer work.
+    if (key.escape && isVoiceToggleKey(key, ch, voice.recordKey) && allowGlobalActionShortcut) {
       return voiceRecordToggle()
     }
 
@@ -487,13 +504,13 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       }
     }
 
-    if (isCtrl(key, ch, 'x') && cState.queueEditIdx !== null) {
+    if (isCtrl(key, ch, 'x') && shouldAllowQueueEditDelete(cState) && cState.queueEditIdx !== null) {
       cActions.removeQueue(cState.queueEditIdx)
 
       return cActions.clearIn()
     }
 
-    if (isCtrl(key, ch, 'x')) {
+    if (isCtrl(key, ch, 'x') && allowGlobalActionShortcut) {
       return patchOverlayState({ sessions: true })
     }
 
@@ -520,7 +537,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       })
     }
 
-    if (isAction(key, ch, 'd')) {
+    if (isAction(key, ch, 'd') && allowGlobalActionShortcut) {
       return handleIdleHotkeyExit(actions, DASHBOARD_TUI_MODE, () => {
         gateway.gw.publishLocalEvent({
           payload: { reason: 'idle_exit_hotkey' },
@@ -530,28 +547,28 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       })
     }
 
-    if (isAction(key, ch, 'l')) {
+    if (isAction(key, ch, 'l') && allowGlobalActionShortcut) {
       clearSelection()
       forceRedraw(terminal.stdout ?? process.stdout)
 
       return
     }
 
-    if (isVoiceToggleKey(key, ch, voice.recordKey)) {
+    if (isVoiceToggleKey(key, ch, voice.recordKey) && allowGlobalActionShortcut) {
       return voiceRecordToggle()
     }
 
     // Cmd/Ctrl+G, plus Alt+G fallback for VSCode/Cursor (they bind the
     // primary keystroke to "Find Next" before the TUI sees it; Alt+G
     // arrives as meta+g across platforms).
-    if (ch.toLowerCase() === 'g' && (isAction(key, ch, 'g') || key.meta)) {
+    if (ch.toLowerCase() === 'g' && (isAction(key, ch, 'g') || key.meta) && allowGlobalActionShortcut) {
       return void cActions.openEditor().catch((err: unknown) => {
         actions.sys(err instanceof Error ? `failed to open editor: ${err.message}` : 'failed to open editor')
       })
     }
 
     // shift-tab flips yolo without spending a turn (claude-code parity)
-    if (key.shift && key.tab && !cState.completions.length) {
+    if (key.shift && key.tab && !cState.completions.length && allowGlobalActionShortcut) {
       if (!live.sid) {
         return void actions.sys('yolo needs an active session')
       }
@@ -588,7 +605,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       return
     }
 
-    if (isAction(key, ch, 'k') && cRefs.queueRef.current.length && live.sid) {
+    if (isAction(key, ch, 'k') && allowGlobalActionShortcut && cRefs.queueRef.current.length && live.sid) {
       const next = cActions.dequeue()
 
       if (next) {

@@ -2,8 +2,12 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   applyVoiceRecordResponse,
+  hasComposerText,
   handleIdleHotkeyExit,
+  isComposerInteractionActive,
   shouldAllowIdleHotkeyExit,
+  shouldAllowGlobalActionShortcut,
+  shouldAllowQueueEditDelete,
   shouldFallThroughForScroll
 } from '../app/useInputHandlers.js'
 
@@ -54,6 +58,34 @@ describe('shouldAllowIdleHotkeyExit', () => {
 
   it('disables idle exit hotkeys in dashboard chat', () => {
     expect(shouldAllowIdleHotkeyExit(true)).toBe(false)
+  })
+})
+
+describe('composer shortcut policy', () => {
+  const idleComposer = { input: '', inputBuf: [], queueEditIdx: null }
+
+  it('treats typed drafts and multiline buffers as composer text', () => {
+    expect(hasComposerText(idleComposer)).toBe(false)
+    expect(hasComposerText({ ...idleComposer, input: 'hello' })).toBe(true)
+    expect(hasComposerText({ ...idleComposer, inputBuf: ['line one'] })).toBe(true)
+  })
+
+  it('blocks global action shortcuts while the composer has text', () => {
+    expect(shouldAllowGlobalActionShortcut(idleComposer)).toBe(true)
+    expect(shouldAllowGlobalActionShortcut({ ...idleComposer, input: 'draft' })).toBe(false)
+    expect(shouldAllowGlobalActionShortcut({ ...idleComposer, inputBuf: ['first line'] })).toBe(false)
+  })
+
+  it('blocks global action shortcuts while a queued message is being edited', () => {
+    const editingQueue = { ...idleComposer, input: 'queued draft', queueEditIdx: 0 }
+
+    expect(isComposerInteractionActive(editingQueue)).toBe(true)
+    expect(shouldAllowGlobalActionShortcut(editingQueue)).toBe(false)
+  })
+
+  it('allows queue-edit deletion only during an intentional queue edit', () => {
+    expect(shouldAllowQueueEditDelete(idleComposer)).toBe(false)
+    expect(shouldAllowQueueEditDelete({ ...idleComposer, queueEditIdx: 0 })).toBe(true)
   })
 })
 

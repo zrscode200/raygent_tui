@@ -153,12 +153,11 @@ Current input behavior is split across `app.tsx`, `components/textInput.tsx`, an
 | `Shift+Enter` / `Alt+Enter`     | Insert a newline in the current draft                                                                                                                   |
 | `\` + `Enter`                   | Append the line to the multiline buffer (fallback for terminals without modifier support)                                                               |
 | `Ctrl+C`                        | Interrupt active run, or clear the current draft, or exit if nothing is pending                                                                         |
-| `Ctrl+D`                        | Exit                                                                                                                                                    |
-| `Cmd/Ctrl+G` / `Alt+G`          | Open `$EDITOR` with the current draft (use `Alt+G` in VSCode/Cursor — they bind the primary keystroke to Find Next)                                     |
-| `Ctrl+L`                        | New session (same as `/clear`)                                                                                                                          |
+| `Ctrl+D`                        | Exit only when the composer is empty                                                                                                                    |
 | `Ctrl+V` / `Alt+V`              | Paste text first, then fall back to image/path attachment when applicable                                                                               |
 | `Tab`                           | Apply the active completion                                                                                                                             |
 | `Up/Down`                       | Cycle completions if the completion list is open; otherwise edit queued messages first, then walk input history                                         |
+| `PgUp` / `PgDn`                 | Scroll the transcript by half a viewport                                                                                                                |
 | `Left/Right`                    | Move the cursor                                                                                                                                         |
 | modified `Left/Right`           | Move by word when the terminal sends `Ctrl` or `Meta` with the arrow key                                                                                |
 | `Home` / `Ctrl+A`               | Start of line                                                                                                                                           |
@@ -171,6 +170,8 @@ Current input behavior is split across `app.tsx`, `components/textInput.tsx`, an
 | `Ctrl+U`                        | Delete from the cursor back to the start of the line                                                                                                    |
 | `Ctrl+K`                        | Delete from the cursor to the end of the line                                                                                                           |
 | `Meta+B` / `Meta+F`             | Move by word                                                                                                                                            |
+| `/sessions`                     | Open the live session switcher                                                                                                                          |
+| `/redraw`                       | Redraw / repaint the screen                                                                                                                             |
 | `!cmd`                          | Run a shell command through the gateway                                                                                                                 |
 | `{!cmd}`                        | Inline shell interpolation before send; queued drafts keep the raw text until they are sent                                                            |
 
@@ -178,7 +179,7 @@ Notes:
 
 - `Tab` only applies completions when completions are present and you are not in multiline mode.
 - Queue/history navigation only applies when you are not in multiline mode.
-- `PgUp` / `PgDn` are left to the terminal emulator; the TUI does not handle them.
+- Global app-action shortcuts are idle-only. Once the composer has text, a multiline buffer, or an actively edited queued message, normal text editing owns the keyboard.
 
 ### Prompt and picker modes
 
@@ -213,7 +214,7 @@ Notes:
 - If you load a queued item into the input and resubmit plain text, that queue item is replaced, removed from the queue preview, and promoted to send next. If the agent is still busy, the edited item is moved to the front of the queue and sent after the current run completes.
 - Completion requests are debounced by 60 ms. Input starting with `/` uses `complete.slash`. A trailing token that starts with `./`, `../`, `~/`, `/`, or `@` uses `complete.path`.
 - Text pastes are inserted inline directly into the draft. Nothing is newline-flattened.
-- `Cmd/Ctrl+G` (or `Alt+G` in VSCode/Cursor, which intercept the primary keystroke for Find Next) writes the current draft, including any multiline buffer, to a temp file, suspends Ink, launches `$EDITOR`, then restores the TUI and submits the saved text if the editor exits cleanly.
+- Use slash commands such as `/sessions`, `/redraw`, `/voice`, and `/model` instead of relying on global chords while composing.
 - Input history is stored in `~/.raygent/.raygent_history` or under `RAYGENT_HOME`.
 
 ## Rendering

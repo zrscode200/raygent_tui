@@ -26,10 +26,9 @@ describe('constants', () => {
     })
   })
 
-  it('documents Ctrl/Cmd+L as non-destructive redraw', () => {
-    const hotkey = HOTKEYS.find(([k]) => k.endsWith('+L'))
-    expect(hotkey).toBeDefined()
-    expect(hotkey?.[1]).toBe('redraw / repaint')
+  it('keeps redraw behind the slash command instead of an always-on text-time hotkey', () => {
+    expect(HOTKEYS.find(([k]) => k.endsWith('+L'))).toBeUndefined()
+    expect(HOTKEYS).toContainEqual(['/redraw', 'redraw / repaint'])
   })
 
   it('TOOL_VERBS maps known tools (verb-only, no emoji)', () => {
