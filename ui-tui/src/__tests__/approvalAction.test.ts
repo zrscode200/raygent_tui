@@ -58,4 +58,13 @@ describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
     expect(approvalAction('', { downArrow: true }, 2, opts)).toEqual({ kind: 'noop' })
     expect(approvalAction('', { return: true }, 2, opts)).toEqual({ kind: 'choose', choice: 'deny' })
   })
+
+  it('respects current-request-only approval options', () => {
+    const opts = ['once', 'deny'] as const
+
+    expect(approvalAction('1', {}, 0, opts)).toEqual({ kind: 'choose', choice: 'once' })
+    expect(approvalAction('2', {}, 0, opts)).toEqual({ kind: 'choose', choice: 'deny' })
+    expect(approvalAction('3', {}, 0, opts)).toEqual({ kind: 'noop' })
+    expect(approvalAction('', { return: true }, 1, opts)).toEqual({ kind: 'choose', choice: 'deny' })
+  })
 })

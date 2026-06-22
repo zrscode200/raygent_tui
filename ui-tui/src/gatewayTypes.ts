@@ -295,7 +295,12 @@ export interface ClarifyRespondResponse {
 }
 
 export interface ApprovalRespondResponse {
+  choice?: string
+  decision?: 'allow' | 'deny' | string
   ok?: boolean
+  request_id?: string
+  scope?: string
+  warning?: string
 }
 
 export interface SudoRespondResponse {
@@ -595,7 +600,13 @@ export type GatewayEvent =
       type: 'clarify.request'
     }
   | {
-      payload: { allow_permanent?: boolean; command: string; description: string }
+      payload: {
+        allow_permanent?: boolean
+        allow_session?: boolean
+        command: string
+        description: string
+        request_id?: string
+      }
       session_id?: string
       type: 'approval.request'
     }

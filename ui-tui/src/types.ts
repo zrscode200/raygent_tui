@@ -92,8 +92,11 @@ export interface DelegationStatus {
 export interface ApprovalReq {
   // false when the backend won't honor a permanent allow (tirith warning) → hide "Always allow".
   allowPermanent?: boolean
+  // false when the backend can only honor current-request approval.
+  allowSession?: boolean
   command: string
   description: string
+  requestId?: string
 }
 
 export interface ConfirmReq {

@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tui_gateway.server import GatewayServer
+from tui_gateway.permissions import GatewayPermissionBridge
+from tui_gateway.server import GatewayServer, event_frame
 from tui_gateway.session import GatewaySessionManager, StaticGatewayProvider
 
 
@@ -24,6 +25,16 @@ def _wait_for_response(frames: list[dict[str, Any]], req_id: int, timeout: float
                 return frame
         time.sleep(0.01)
     raise AssertionError(f"timed out waiting for response id {req_id}: {frames!r}")
+
+
+def _wait_for_event(frames: list[dict[str, Any]], event_type: str, timeout: float = 2.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for frame in frames:
+            if frame.get("method") == "event" and frame.get("params", {}).get("type") == event_type:
+                return frame
+        time.sleep(0.01)
+    raise AssertionError(f"timed out waiting for event {event_type}: {frames!r}")
 
 
 @dataclass
@@ -138,6 +149,87 @@ class AbortAwareSlowSession(FakeRaygentSession):
             type: str = "result"
             subtype: str = "error_aborted"
             result: str = "interrupted"
+
+        return Result()
+
+
+@dataclass(frozen=True)
+class FakePermissionTool:
+    name: str = "Write"
+
+
+@dataclass(frozen=True)
+class FakePermissionInput:
+    path: str = "README.md"
+
+    def model_dump(self) -> dict[str, str]:
+        return {"path": self.path}
+
+
+@dataclass(frozen=True)
+class FakeToolUseContext:
+    session_id: str
+    cwd: str = "/repo"
+
+
+@dataclass(frozen=True)
+class FakePermissionContext:
+    mode: str = "default"
+
+
+@dataclass(frozen=True)
+class FakePermissionAskDecision:
+    message: str = "Permission required to use Write."
+    blocked_path: str | None = "README.md"
+    behavior: str = "ask"
+
+
+@dataclass(frozen=True)
+class FakePermissionRequest:
+    tool: FakePermissionTool
+    input: FakePermissionInput
+    tool_use_context: FakeToolUseContext
+    permission_context: FakePermissionContext
+    decision: FakePermissionAskDecision
+    description: str
+    tool_use_id: str
+
+
+class PermissionAskingSession(FakeRaygentSession):
+    def __init__(
+        self,
+        *,
+        permission_handler: object,
+        session_id: str,
+        model: str,
+        cwd: str,
+    ) -> None:
+        super().__init__(session_id=session_id, model=model, cwd=cwd)
+        self.permission_handler = permission_handler
+        self.decisions: list[object] = []
+
+    async def run_until_result(self, prompt: str, *, callbacks: object | None = None) -> object:
+        _ = callbacks
+        self.prompts.append(prompt)
+        ask = getattr(self.permission_handler, "ask")
+        decision = await ask(
+            FakePermissionRequest(
+                tool=FakePermissionTool(),
+                input=FakePermissionInput(),
+                tool_use_context=FakeToolUseContext(session_id=self.session_id),
+                permission_context=FakePermissionContext(),
+                decision=FakePermissionAskDecision(),
+                description="Write README.md",
+                tool_use_id="tool-use-1",
+            )
+        )
+        self.decisions.append(decision)
+
+        @dataclass(frozen=True)
+        class Result:
+            type: str = "result"
+            subtype: str = "success"
+            result: str = "permission resolved"
 
         return Result()
 
@@ -457,6 +549,138 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         )
         self.assertTrue(session.prompt_finished.wait(2), "prompt did not finish")
         _wait_for_response(frames, 2)
+
+    def test_permission_bridge_round_trips_approval_response(self) -> None:
+        frames: list[dict[str, Any]] = []
+        captured: dict[str, object] = {}
+
+        bridge = GatewayPermissionBridge(
+            lambda event_type, payload, session_id: frames.append(
+                event_frame(event_type, payload, session_id=session_id)
+            )
+        )
+
+        def fake_create_raygent(**kwargs: Any) -> PermissionAskingSession:
+            captured.update(kwargs)
+            return PermissionAskingSession(
+                permission_handler=kwargs["permission_handler"],
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            event_sink=frames.append,
+            response_sink=frames.append,
+            async_long_handlers=True,
+            permission_bridge=bridge,
+            session_manager=GatewaySessionManager(
+                create_raygent=fake_create_raygent,
+                permission_handler=bridge,
+            ),
+        )
+        self.addCleanup(server.close)
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "session-permission", "model": "demo-model"},
+            }
+        )
+        prompt_response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": "session-permission", "text": "needs write"},
+            }
+        )
+
+        self.assertIsNone(prompt_response)
+        approval = _wait_for_event(frames, "approval.request")
+        payload = approval["params"]["payload"]
+        self.assertIs(captured["permission_handler"], bridge)
+        self.assertEqual(approval["params"]["session_id"], "session-permission")
+        self.assertEqual(payload["request_id"], "tool-use-1")
+        self.assertEqual(payload["command"], "Write README.md")
+        self.assertEqual(payload["description"], "Write README.md")
+        self.assertFalse(payload["allow_permanent"])
+        self.assertFalse(payload["allow_session"])
+
+        decision = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "approval.respond",
+                "params": {
+                    "choice": "session",
+                    "request_id": "tool-use-1",
+                    "session_id": "session-permission",
+                },
+            }
+        )
+        completed = _wait_for_response(frames, 2)
+
+        self.assertEqual(decision["result"]["decision"], "allow")
+        self.assertEqual(decision["result"]["scope"], "current_request")
+        self.assertIn("current-request only", decision["result"]["warning"])
+        self.assertEqual(completed["result"]["result"], "permission resolved")
+
+    def test_approval_respond_reports_missing_pending_request(self) -> None:
+        server = GatewayServer()
+
+        result = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "approval.respond",
+                "params": {"choice": "deny", "request_id": "missing"},
+            }
+        )
+
+        self.assertEqual(result["error"]["code"], -32004)
+        self.assertIn("no pending approval request", result["error"]["message"])
+
+    def test_permission_bridge_keeps_duplicate_request_ids_unique(self) -> None:
+        frames: list[dict[str, Any]] = []
+
+        async def run() -> None:
+            bridge = GatewayPermissionBridge(
+                lambda event_type, payload, session_id: frames.append(
+                    event_frame(event_type, payload, session_id=session_id)
+                )
+            )
+            request = FakePermissionRequest(
+                tool=FakePermissionTool(),
+                input=FakePermissionInput(),
+                tool_use_context=FakeToolUseContext(session_id="session-permission"),
+                permission_context=FakePermissionContext(),
+                decision=FakePermissionAskDecision(),
+                description="Write README.md",
+                tool_use_id="tool-use-1",
+            )
+            first = asyncio.create_task(bridge.ask(request))
+            second = asyncio.create_task(bridge.ask(request))
+
+            deadline = time.monotonic() + 2
+            while len(frames) < 2 and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            self.assertEqual(len(frames), 2)
+            request_ids = [
+                frame["params"]["payload"]["request_id"]
+                for frame in frames
+                if frame.get("method") == "event"
+            ]
+            self.assertEqual(request_ids[0], "tool-use-1")
+            self.assertNotEqual(request_ids[1], "tool-use-1")
+
+            bridge.respond({"choice": "deny", "request_id": request_ids[0]})
+            bridge.respond({"choice": "deny", "request_id": request_ids[1]})
+            decisions = await asyncio.gather(first, second)
+            self.assertEqual([getattr(decision, "behavior", None) for decision in decisions], ["deny", "deny"])
+
+        asyncio.run(run())
 
     def test_core_chat_config_catalog_drop_and_resize_rpcs_are_safe_defaults(self) -> None:
         server = GatewayServer()

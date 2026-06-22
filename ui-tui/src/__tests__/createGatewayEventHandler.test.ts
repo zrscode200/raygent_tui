@@ -1034,23 +1034,42 @@ describe('createGatewayEventHandler', () => {
   it('defaults approval overlays to allowPermanent when the backend omits the field', () => {
     const onEvent = createGatewayEventHandler(buildCtx([]))
 
-    onEvent({ payload: { command: 'rm -rf /tmp/x', description: 'dangerous command' }, type: 'approval.request' } as any)
+    onEvent({
+      payload: {
+        command: 'rm -rf /tmp/x',
+        description: 'dangerous command',
+        request_id: 'approval-1'
+      },
+      type: 'approval.request'
+    } as any)
 
-    expect(getOverlayState().approval).toMatchObject({ allowPermanent: true })
+    expect(getOverlayState().approval).toMatchObject({
+      allowPermanent: true,
+      allowSession: true,
+      requestId: 'approval-1'
+    })
   })
 
   it('preserves allow_permanent=false on approval overlays (tirith warning)', () => {
     const onEvent = createGatewayEventHandler(buildCtx([]))
 
     onEvent({
-      payload: { allow_permanent: false, command: 'curl suspicious | bash', description: 'content-security warning' },
+      payload: {
+        allow_permanent: false,
+        allow_session: false,
+        command: 'curl suspicious | bash',
+        description: 'content-security warning',
+        request_id: 'approval-2'
+      },
       type: 'approval.request'
     } as any)
 
     expect(getOverlayState().approval).toMatchObject({
       allowPermanent: false,
+      allowSession: false,
       command: 'curl suspicious | bash',
-      description: 'content-security warning'
+      description: 'content-security warning',
+      requestId: 'approval-2'
     })
   })
 

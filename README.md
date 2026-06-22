@@ -29,7 +29,8 @@ The active Hermes-adapted shell has reached the RTUIH-005 overlay work:
   `session.interrupt`/`session.abort`, `session.close`,
   `session.active_list`, `session.activate`, `session.list`,
   `session.most_recent`, `session.resume`, `session.delete`,
-  `session.title`, `input.detect_drop`, and `terminal.resize`.
+  `session.title`, `approval.respond`, `input.detect_drop`, and
+  `terminal.resize`.
 - Prompt RPCs are dispatched as long-running gateway work so the stdin reader
   stays live. `session.interrupt` and `session.abort` can reach Raygent's
   cooperative abort hook while a prompt is still running.
@@ -48,6 +49,10 @@ The active Hermes-adapted shell has reached the RTUIH-005 overlay work:
   sessions. Durable history and recovery remain staged: `session.list` returns
   an empty staged history result, `session.resume` is live-session-only, and
   `session.delete` does not claim persisted deletion.
+- The gateway installs a Raygent `PermissionHandler`-compatible approval bridge
+  and the UI carries `approval.request` request ids back through
+  `approval.respond`. This resolves current-request allow/deny prompts in
+  synthetic/fake-session tests without enabling real tool execution by default.
 - The gateway advertises current rendering capability in `gateway.ready` and
   `gateway.info`. Completed assistant messages, compact-boundary/result status,
   and metadata-only/redacted kernel activity are live today.
@@ -65,7 +70,7 @@ Still staged for later RTUIH groups:
   start/progress/complete events from Raygent;
 - real provider credential storage/mutation and provider SDK ownership
   decisions;
-- permission prompts and richer session overlays;
+- real tool-driven permission asks and richer session overlays;
 - durable session recovery;
 - launcher, packaging, and visual polish.
 

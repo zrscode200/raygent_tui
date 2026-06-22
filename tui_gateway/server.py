@@ -19,6 +19,7 @@ from tui_gateway.rendering_events import (
     rendering_capabilities_payload,
     sdk_message_to_ui_events,
 )
+from tui_gateway.permissions import GatewayPermissionBridge
 from tui_gateway.session import GatewaySessionManager
 
 GATEWAY_NAME = "raygent"
@@ -30,6 +31,7 @@ CORE_CHAT_CAPABILITIES = [
     "assistant.message_events",
     "core_chat.compatibility",
     "kernel.metadata_activity",
+    "permission.approval_bridge",
 ]
 _LONG_HANDLER_METHODS = frozenset({"session.prompt", "prompt.submit"})
 _MAX_PATH_COMPLETIONS = 30
@@ -159,13 +161,17 @@ class GatewayServer:
         *,
         event_sink: GatewayEventSink | None = None,
         response_sink: GatewayResponseSink | None = None,
+        permission_bridge: GatewayPermissionBridge | None = None,
         session_manager: GatewaySessionManager | None = None,
         async_long_handlers: bool = False,
         executor: concurrent.futures.Executor | None = None,
     ) -> None:
         self._event_sink = event_sink
         self._response_sink = response_sink
-        self._session_manager = session_manager or GatewaySessionManager()
+        self._permission_bridge = permission_bridge or GatewayPermissionBridge(self._emit)
+        self._session_manager = session_manager or GatewaySessionManager(
+            permission_handler=self._permission_bridge,
+        )
         self._async_long_handlers = async_long_handlers
         self._executor = (
             executor
@@ -205,6 +211,7 @@ class GatewayServer:
     def close(self) -> None:
         """Release owned background dispatch resources without waiting on runs."""
 
+        self._permission_bridge.close()
         if self._owns_executor and self._executor is not None:
             self._executor.shutdown(wait=False, cancel_futures=True)
 
@@ -343,6 +350,9 @@ class GatewayServer:
                 "credential changes are not supported by the Raygent TUI gateway; "
                 "configure provider API keys outside the picker"
             )
+
+        if method == "approval.respond":
+            return self._permission_bridge.respond(params)
 
         if method in {"session.prompt", "prompt.submit"}:
             self._emit("status.update", {"kind": "busy", "text": "running"})

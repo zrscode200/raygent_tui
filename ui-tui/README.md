@@ -76,15 +76,20 @@ Current Raygent SDK attach status:
 - `config.set key=model` updates only the current gateway session's
   shell-facing model/profile metadata. It does not rebuild the live Raygent
   session, create provider clients, read credentials, or call a model;
-- the seed keeps `tools="none"` and `context="none"` until later permission and
-  tool waves add explicit operator controls.
+- the gateway installs a Raygent `PermissionHandler`-compatible approval bridge
+  and the UI carries `approval.request.request_id` back through
+  `approval.respond`. Bridge prompts set `allow_session: false`; allow choices
+  resolve the current request only, with no durable rule mutation or
+  `bypassPermissions` path exposed;
+- the seed keeps `tools="none"` and `context="none"`, so real tool-driven
+  permission asks remain staged until a guarded tool/profile path exists.
 
 Not implemented yet: live token-level deltas, live reasoning deltas, true
 Raygent tool start/progress/complete events, credential save/delete from the
-TUI, real provider activation from the picker, permission prompts, durable
-session history/recovery, and packaging/launcher polish. Default rendering
-events must not expose hidden reasoning, raw tool input/result bodies, provider
-payloads, content-opt-in kernel data, or raw local paths.
+TUI, real provider activation from the picker, real tool-driven permission
+asks, durable session history/recovery, and packaging/launcher polish. Default
+rendering events must not expose hidden reasoning, raw tool input/result
+bodies, provider payloads, content-opt-in kernel data, or raw local paths.
 
 ## Running it
 
@@ -249,7 +254,8 @@ Tool/status activity is shown in a live activity lane. Transcript rows stay focu
 
 The Python gateway can pause the main loop and request structured input:
 
-- `approval.request`: allow once, allow for session, allow always, or deny
+- `approval.request`: request-id-scoped allow or deny, answered by
+  `approval.respond`
 - `clarify.request`: pick from choices or type a custom answer
 - `sudo.request`: masked password entry
 - `secret.request`: masked value entry for a named env var
@@ -310,7 +316,7 @@ Primary event types the client handles today:
 | `tool.progress`          | `{ name, preview, tool_id? }`                   |
 | `tool.complete`          | `{ tool_id, name }`                             |
 | `clarify.request`        | `{ question, choices?, request_id }`            |
-| `approval.request`       | `{ command, description }`                      |
+| `approval.request`       | `{ request_id, command, description, allow_session? }` |
 | `sudo.request`           | `{ request_id }`                                |
 | `secret.request`         | `{ prompt, env_var, request_id }`               |
 | `background.complete`    | `{ task_id, text }`                             |

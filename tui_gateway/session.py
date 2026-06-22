@@ -164,9 +164,11 @@ class GatewaySessionManager:
         self,
         *,
         create_raygent: RaygentCreateFactory | None = None,
+        permission_handler: object | None = None,
         provider_resolver: ProviderResolver | None = None,
     ) -> None:
         self._create_raygent = create_raygent
+        self._permission_handler = permission_handler
         self._provider_resolver = provider_resolver or resolve_provider
         self._sessions: dict[str, GatewaySessionRecord] = {}
         self._active_session_id: str | None = None
@@ -183,14 +185,19 @@ class GatewaySessionManager:
         requested_session_id = _non_empty_str(params.get("session_id"))
         session_id = requested_session_id or f"raygent-tui-{uuid.uuid4().hex}"
         provider = self._provider_resolver(params.get("provider"))
+        factory_kwargs: dict[str, object] = {
+            "provider": provider,
+            "model": model,
+            "session_id": session_id,
+            "cwd": cwd,
+            "tools": "none",
+            "context": "none",
+        }
+        if self._permission_handler is not None:
+            factory_kwargs["permission_handler"] = self._permission_handler
 
         session = self._raygent_factory()(
-            provider=provider,
-            model=model,
-            session_id=session_id,
-            cwd=cwd,
-            tools="none",
-            context="none",
+            **factory_kwargs,
         )
         resolved_session_id = _session_id(session) or session_id
         info = GatewaySessionInfo(

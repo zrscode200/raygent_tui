@@ -100,8 +100,21 @@ Prompt flow:
 
 - `prompt.submit`;
 - `session.prompt`;
+- `approval.respond`, resolving a pending gateway permission approval request;
 - `input.detect_drop`, returning `matched: false` until file/drop handling is
   intentionally implemented.
+
+Permission bridge:
+
+- gateway-created Raygent sessions install a `PermissionHandler`-compatible
+  approval bridge;
+- if Raygent calls the handler, the gateway emits an `approval.request` event
+  with `request_id`, bounded `command`/`description`, and
+  `allow_permanent: false` plus `allow_session: false`;
+- the Ink approval prompt preserves `request_id` and sends it back through
+  `approval.respond`;
+- allow choices resolve only the current request; session-wide or durable
+  allow/deny rules and `bypassPermissions` are not implemented in this gateway.
 
 ## Emitted Events
 
@@ -112,6 +125,7 @@ RTUIH-003 gateway emissions are intentionally narrow and capability-labeled:
 - `status.update`;
 - `message.start`;
 - `message.complete`;
+- `approval.request`, when the installed permission bridge is called;
 - `error`.
 
 `gateway.ready` and `gateway.info` include a `rendering` capability map. Current
@@ -200,6 +214,11 @@ context="none"
 Provider injection is opt-in through an import string or structured
 `{ ref, config }` mapping. Provider SDKs, credentials, clients, and real network
 calls remain outside the default RTUIH path.
+
+The permission bridge is installed even in default sessions, but default
+gateway sessions still use `tools="none"` and `context="none"`. That means real
+tool-driven permission asks require a future guarded tool/profile path; current
+coverage exercises the bridge with synthetic/fake-session permission asks only.
 
 ## Verification Anchors
 

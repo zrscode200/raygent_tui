@@ -729,9 +729,16 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         const description = String(ev.payload.description ?? 'dangerous command')
         // Only an explicit false (tirith warning) drops the permanent-allow option.
         const allowPermanent = ev.payload.allow_permanent !== false
+        const allowSession = ev.payload.allow_session !== false
 
         patchOverlayState({
-          approval: { allowPermanent, command: String(ev.payload.command ?? ''), description }
+          approval: {
+            allowPermanent,
+            allowSession,
+            command: String(ev.payload.command ?? ''),
+            description,
+            requestId: ev.payload.request_id ? String(ev.payload.request_id) : undefined
+          }
         })
         setStatus('approval needed')
 
