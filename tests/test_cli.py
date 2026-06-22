@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from raygent_tui.cli import main
+from raygent_tui.ink_launcher import InkLaunchError, create_ink_launch_plan, launch_ink_tui
 
 
 class CliTests(unittest.TestCase):
@@ -31,7 +32,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(first["id"], "evt-001")
         self.assertEqual(first["kind"], "session.resumed")
 
-    def test_renewed_interactive_commands_are_disabled(self) -> None:
+    def test_staged_interactive_commands_are_disabled(self) -> None:
         cases = (
             ["live"],
             ["decisions"],
@@ -45,8 +46,8 @@ class CliTests(unittest.TestCase):
 
                 self.assertEqual(code, 2)
                 self.assertEqual(stream.getvalue(), "")
-                self.assertIn("renewed Raygent TUI live control console", error_stream.getvalue())
-                self.assertIn("this command remains staged", error_stream.getvalue())
+                self.assertIn("active Raygent Ink TUI", error_stream.getvalue())
+                self.assertIn("command remains staged", error_stream.getvalue())
 
     def test_tui_requires_terminal_before_launching(self) -> None:
         stream = io.StringIO()
@@ -58,21 +59,21 @@ class CliTests(unittest.TestCase):
         self.assertEqual(stream.getvalue(), "")
         self.assertIn("The TUI requires a terminal.", error_stream.getvalue())
 
-    def test_tui_routes_to_renewed_shell_when_terminal_is_available(self) -> None:
+    def test_tui_routes_to_ink_launcher_when_terminal_is_available(self) -> None:
         stream = io.StringIO()
         error_stream = io.StringIO()
         with (
             redirect_stdout(stream),
             redirect_stderr(error_stream),
             patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch("raygent_tui.tui.run_tui", return_value=0) as run_tui,
+            patch("raygent_tui.ink_launcher.launch_ink_tui", return_value=0) as launch_ink_tui,
         ):
             code = main(["tui", "/tmp/transcripts"])
 
         self.assertEqual(code, 0)
         self.assertEqual(stream.getvalue(), "")
         self.assertEqual(error_stream.getvalue(), "")
-        run_tui.assert_called_once_with("/tmp/transcripts")
+        launch_ink_tui.assert_called_once_with()
 
     def test_control_requires_terminal_before_launching(self) -> None:
         stream = io.StringIO()
@@ -84,34 +85,30 @@ class CliTests(unittest.TestCase):
         self.assertEqual(stream.getvalue(), "")
         self.assertIn("The TUI requires a terminal.", error_stream.getvalue())
 
-    def test_control_routes_to_renewed_shell_when_terminal_is_available(self) -> None:
+    def test_control_routes_to_ink_launcher_when_terminal_is_available(self) -> None:
         stream = io.StringIO()
         error_stream = io.StringIO()
         with (
             redirect_stdout(stream),
             redirect_stderr(error_stream),
             patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch("raygent_tui.tui.run_control", return_value=0) as run_control,
+            patch("raygent_tui.ink_launcher.launch_ink_tui", return_value=0) as launch_ink_tui,
         ):
             code = main(["control", "--base-dir", "/tmp/transcripts"])
 
         self.assertEqual(code, 0)
         self.assertEqual(stream.getvalue(), "")
         self.assertEqual(error_stream.getvalue(), "")
-        run_control.assert_called_once_with(
-            "/tmp/transcripts",
-            state_path=None,
-            session_id=None,
-        )
+        launch_ink_tui.assert_called_once_with()
 
-    def test_control_passes_selected_session_id(self) -> None:
+    def test_control_ignores_legacy_selected_session_id_for_ink_launcher(self) -> None:
         stream = io.StringIO()
         error_stream = io.StringIO()
         with (
             redirect_stdout(stream),
             redirect_stderr(error_stream),
             patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch("raygent_tui.tui.run_control", return_value=0) as run_control,
+            patch("raygent_tui.ink_launcher.launch_ink_tui", return_value=0) as launch_ink_tui,
         ):
             code = main(
                 [
@@ -126,11 +123,73 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(stream.getvalue(), "")
         self.assertEqual(error_stream.getvalue(), "")
-        run_control.assert_called_once_with(
-            "/tmp/transcripts",
-            state_path=None,
-            session_id="sess-open",
-        )
+        launch_ink_tui.assert_called_once_with()
+
+    def test_ink_launch_plan_reports_missing_node(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaisesRegex(InkLaunchError, "Node.js is required"):
+                create_ink_launch_plan(env={"PATH": ""}, repo_root=Path(tmpdir))
+
+    def test_ink_launch_plan_reports_missing_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaisesRegex(InkLaunchError, "npm run build"):
+                create_ink_launch_plan(
+                    env={"PATH": "", "RAYGENT_TUI_NODE": "/opt/local/bin/node"},
+                    repo_root=Path(tmpdir),
+                )
+
+    def test_ink_launch_plan_uses_built_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+
+            plan = create_ink_launch_plan(
+                env={"PATH": "", "RAYGENT_TUI_NODE": "/opt/local/bin/node"},
+                repo_root=root,
+            )
+
+        self.assertEqual(plan.node, "/opt/local/bin/node")
+        self.assertEqual(plan.entry, entry)
+        self.assertEqual(plan.cwd, root)
+        self.assertEqual(plan.argv, ["/opt/local/bin/node", str(entry)])
+
+    def test_ink_launcher_prints_missing_build_diagnostic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            error_stream = io.StringIO()
+            with redirect_stderr(error_stream):
+                code = launch_ink_tui(
+                    env={
+                        "PATH": "",
+                        "RAYGENT_TUI_NODE": "/opt/local/bin/node",
+                        "RAYGENT_TUI_REPO_ROOT": tmpdir,
+                    }
+                )
+
+        self.assertEqual(code, 2)
+        self.assertIn("could not launch Raygent Ink TUI", error_stream.getvalue())
+        self.assertIn("npm run build", error_stream.getvalue())
+
+    def test_ink_launcher_reports_invalid_configured_node(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+            error_stream = io.StringIO()
+
+            with redirect_stderr(error_stream):
+                code = launch_ink_tui(
+                    env={
+                        "PATH": "",
+                        "RAYGENT_TUI_NODE": str(root / "missing-node"),
+                        "RAYGENT_TUI_REPO_ROOT": str(root),
+                    }
+                )
+
+        self.assertEqual(code, 2)
+        self.assertIn("failed to start node executable", error_stream.getvalue())
 
     def test_live_sdk_requires_terminal_before_loading_provider_or_session(self) -> None:
         stream = io.StringIO()

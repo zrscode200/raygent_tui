@@ -80,14 +80,19 @@ From the repository root:
 
 ```bash
 cd ui-tui
-npm run dev
+npm run build
+cd ..
+.venv/bin/raygent-tui tui
 ```
 
-The built entrypoint is:
+`raygent-tui control` is an alias for the same active Ink shell. The launcher
+requires a real TTY, finds `node`, and runs `ui-tui/dist/entry.js` from the repo
+root. If the bundle is missing, rebuild it with `cd ui-tui && npm run build`.
+
+For UI development, run the Ink entrypoint directly:
 
 ```bash
 cd ui-tui
-npm run build
 npm start
 ```
 

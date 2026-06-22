@@ -19,10 +19,10 @@ from .render import render_session_list, render_session_review, render_snapshot
 from .runtime import RuntimeCommand
 
 
-_RENEWED_PRODUCT_MESSAGE = (
-    "The renewed Raygent TUI live control console is being rebuilt on "
-    "epic/renewed. Use live-sdk for local Raygent SDK attach, or control for "
-    "the replay workspace; this command remains staged."
+_STAGED_PRODUCT_MESSAGE = (
+    "The active Raygent Ink TUI is available through `raygent-tui tui` or "
+    "`raygent-tui control`. This command remains staged for a later product "
+    "surface."
 )
 
 
@@ -54,13 +54,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     tui = subparsers.add_parser(
         "tui",
-        help="open the renewed fake-gateway product shell",
+        help="open the Hermes-adapted Ink Raygent TUI",
     )
     tui.add_argument(
         "base_dir",
         nargs="?",
         default=".raygent/transcripts",
-        help="legacy Raygent transcript base directory; ignored by the fake-gateway shell",
+        help="legacy Raygent transcript base directory; ignored by the Ink launcher",
     )
 
     events = subparsers.add_parser("events", help="print recent runtime events")
@@ -111,12 +111,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     live = subparsers.add_parser(
         "live",
-        help="report renewed live product layer status",
+        help="report staged live product layer status",
     )
 
     control = subparsers.add_parser(
         "control",
-        help="open the renewed fake-gateway control shell",
+        help="open the Hermes-adapted Ink Raygent TUI",
     )
     control.add_argument(
         "--base-dir",
@@ -125,16 +125,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     control.add_argument(
         "--state-path",
-        help="legacy local JSON path for control-console UI state; ignored",
+        help="legacy local JSON path for control-console UI state; ignored by the Ink launcher",
     )
     control.add_argument(
         "--session-id",
-        help="open a discovered replay session in the renewed control shell",
+        help="legacy replay session id; ignored by the Ink launcher",
     )
 
     live_sdk = subparsers.add_parser(
         "live-sdk",
-        help="open the renewed live SDK product shell",
+        help="open the legacy live SDK product shell",
     )
     live_sdk.add_argument(
         "--provider",
@@ -153,7 +153,7 @@ def build_parser() -> argparse.ArgumentParser:
             "credentials, and network policy"
         ),
     )
-    live_sdk.add_argument("--prompt", help="initial prompt for the renewed live shell")
+    live_sdk.add_argument("--prompt", help="initial prompt for the legacy live shell")
     live_sdk.add_argument("--cwd", help="Raygent session cwd")
     live_sdk.add_argument("--session-id", help="optional Raygent session id")
     live_sdk.add_argument(
@@ -192,7 +192,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     decisions = subparsers.add_parser(
         "decisions",
-        help="report renewed operator-decision product layer status",
+        help="report staged operator-decision product layer status",
     )
 
     return parser
@@ -283,9 +283,9 @@ def main(argv: list[str] | None = None) -> int:
         if not _terminal_available():
             print("The TUI requires a terminal.", file=sys.stderr)
             return 2
-        from .tui import run_tui
+        from .ink_launcher import launch_ink_tui
 
-        return run_tui(args.base_dir)
+        return launch_ink_tui()
 
     if command == "live":
         return _renewed_product_unavailable("live")
@@ -294,13 +294,9 @@ def main(argv: list[str] | None = None) -> int:
         if not _terminal_available():
             print("The TUI requires a terminal.", file=sys.stderr)
             return 2
-        from .tui import run_control
+        from .ink_launcher import launch_ink_tui
 
-        return run_control(
-            args.base_dir,
-            state_path=args.state_path,
-            session_id=args.session_id,
-        )
+        return launch_ink_tui()
 
     if command == "live-sdk":
         if not _terminal_available():
@@ -445,5 +441,9 @@ def _emit_json_payload(
 
 
 def _renewed_product_unavailable(command: str) -> int:
-    print(f"{command}: {_RENEWED_PRODUCT_MESSAGE}", file=sys.stderr)
+    print(f"{command}: {_STAGED_PRODUCT_MESSAGE}", file=sys.stderr)
     return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

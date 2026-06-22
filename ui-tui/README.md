@@ -93,17 +93,24 @@ bodies, provider payloads, content-opt-in kernel data, or raw local paths.
 
 ## Running it
 
-From the repo root, the normal path is:
-
-```bash
-raygent --tui
-```
-
-The CLI expects `ui-tui/dist/entry.js` to exist, or the whole source code available in which to run `npm install` and `npm run dev`.
+Preferred local source-checkout launch after building the bundle:
 
 ```bash
 cd ui-tui
-npm install
+npm run build
+cd ..
+.venv/bin/raygent-tui tui
+```
+
+`raygent-tui control` is an alias for the same active Ink shell. The Python CLI
+launches `node ui-tui/dist/entry.js`, and the Ink app starts the Python gateway
+over stdio.
+
+For direct UI development:
+
+```bash
+cd ui-tui
+npm start
 ```
 
 Local package commands:
