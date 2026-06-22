@@ -28,6 +28,9 @@ class DispatchHandshakeTests(unittest.TestCase):
         resp = dispatch({"jsonrpc": "2.0", "method": "gateway.info", "id": 2})
         self.assertEqual(resp["result"]["gateway"], "raygent")
         self.assertFalse(resp["result"]["attached"])
+        self.assertTrue(resp["result"]["rendering"]["assistant_complete"])
+        self.assertFalse(resp["result"]["rendering"]["message_delta"])
+        self.assertFalse(resp["result"]["rendering"]["tool_progress"])
 
     def test_unknown_method_is_method_not_found(self) -> None:
         resp = dispatch({"jsonrpc": "2.0", "method": "nope", "id": 3})
@@ -40,6 +43,8 @@ class DispatchHandshakeTests(unittest.TestCase):
         ev = ready_event()
         self.assertEqual(ev["method"], "event")
         self.assertEqual(ev["params"]["type"], "gateway.ready")
+        self.assertTrue(ev["params"]["payload"]["rendering"]["assistant_complete"])
+        self.assertFalse(ev["params"]["payload"]["rendering"]["message_delta"])
 
 
 class EntrySubprocessHandshakeTests(unittest.TestCase):

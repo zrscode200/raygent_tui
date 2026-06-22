@@ -9,6 +9,18 @@ export interface GatewaySkin {
   tool_prefix?: string
 }
 
+export interface GatewayRenderingCapabilities {
+  assistant_complete?: boolean
+  compact_boundary?: boolean
+  kernel_metadata_activity?: boolean
+  message_delta?: boolean
+  reasoning_delta?: boolean
+  result_status?: boolean
+  tool_complete?: boolean
+  tool_progress?: boolean
+  tool_start?: boolean
+}
+
 export interface GatewayCompletionItem {
   display: string
   meta?: string
@@ -508,7 +520,18 @@ export interface SpawnTreeLoadResponse {
 }
 
 export type GatewayEvent =
-  | { payload?: { skin?: GatewaySkin }; session_id?: string; type: 'gateway.ready' }
+  | {
+      payload?: {
+        capabilities?: string[]
+        gateway?: string
+        protocol?: string
+        rendering?: GatewayRenderingCapabilities
+        skin?: GatewaySkin
+        version?: string
+      }
+      session_id?: string
+      type: 'gateway.ready'
+    }
   | { payload?: GatewaySkin; session_id?: string; type: 'skin.changed' }
   | { payload: SessionInfo; session_id?: string; type: 'session.info' }
   | { payload?: { text?: string }; session_id?: string; type: 'thinking.delta' }

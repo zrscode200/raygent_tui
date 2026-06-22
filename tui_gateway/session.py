@@ -21,6 +21,7 @@ from typing import Any
 ProviderResolver = Callable[[object | None], object]
 RaygentCreateFactory = Callable[..., object]
 SDKMessageCallback = Callable[[object], None]
+KernelEventCallback = Callable[[object], None]
 
 
 @dataclass(frozen=True)
@@ -172,13 +173,14 @@ class GatewaySessionManager:
         params: Mapping[str, Any] | None,
         *,
         on_message: SDKMessageCallback | None = None,
+        on_kernel_event: KernelEventCallback | None = None,
     ) -> dict[str, Any]:
         params = params or {}
         text = _non_empty_str(params.get("text")) or _non_empty_str(params.get("prompt"))
         if not text:
             raise ValueError("prompt text is required")
         record = self._record_for(_non_empty_str(params.get("session_id")))
-        callbacks = _run_callbacks(on_message)
+        callbacks = _run_callbacks(on_message, on_kernel_event)
         result = _run_blocking(_run_until_result(record.session, text, callbacks=callbacks))
         record.message_count += 2
         record.last_active_at = time.time()
@@ -343,14 +345,17 @@ async def _run_until_result(
     return result
 
 
-def _run_callbacks(on_message: SDKMessageCallback | None) -> object | None:
-    if on_message is None:
+def _run_callbacks(
+    on_message: SDKMessageCallback | None,
+    on_kernel_event: KernelEventCallback | None,
+) -> object | None:
+    if on_message is None and on_kernel_event is None:
         return None
     try:
         from raygent_harness.sdk import RaygentRunCallbacks
     except ImportError:  # pragma: no cover - fallback for injected fake sessions
-        return SimpleNamespace(on_message=on_message)
-    return RaygentRunCallbacks(on_message=on_message)
+        return SimpleNamespace(on_message=on_message, on_kernel_event=on_kernel_event)
+    return RaygentRunCallbacks(on_message=on_message, on_kernel_event=on_kernel_event)
 
 
 def _run_blocking(coro: Any) -> object:
@@ -441,6 +446,7 @@ __all__ = [
     "GatewaySessionInfo",
     "GatewaySessionManager",
     "GatewaySessionRecord",
+    "KernelEventCallback",
     "StaticGatewayProvider",
     "resolve_provider",
 ]

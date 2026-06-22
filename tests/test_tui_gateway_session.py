@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from dataclasses import dataclass
@@ -18,6 +19,16 @@ class FakeConfig:
     cwd: str
 
 
+@dataclass(frozen=True)
+class FakeKernelEvent:
+    type: str
+    session_id: str
+    source: str = "query_engine"
+    content_policy: str = "metadata_only"
+    iteration: int | None = None
+    data: dict[str, Any] | None = None
+
+
 class FakeRaygentSession:
     def __init__(
         self,
@@ -26,12 +37,16 @@ class FakeRaygentSession:
         model: str,
         cwd: str,
         assistant_text: str | None = None,
+        callback_messages: list[object] | None = None,
+        kernel_events: list[object] | None = None,
         failure: BaseException | None = None,
         close_failure: BaseException | None = None,
     ) -> None:
         self.session_id = session_id
         self.config = FakeConfig(model=model, cwd=cwd)
         self.assistant_text = assistant_text
+        self.callback_messages = callback_messages or []
+        self.kernel_events = kernel_events or []
         self.failure = failure
         self.close_failure = close_failure
         self.prompts: list[str] = []
@@ -42,6 +57,15 @@ class FakeRaygentSession:
         self.prompts.append(prompt)
         if self.failure is not None:
             raise self.failure
+        if callbacks is not None:
+            on_kernel_event = getattr(callbacks, "on_kernel_event", None)
+            if callable(on_kernel_event):
+                for event in self.kernel_events:
+                    on_kernel_event(event)
+            on_message = getattr(callbacks, "on_message", None)
+            if callable(on_message):
+                for message in self.callback_messages:
+                    on_message(message)
         if self.assistant_text is not None and callbacks is not None:
             on_message = getattr(callbacks, "on_message", None)
             if callable(on_message):
@@ -496,6 +520,160 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             "streamed through callback",
         )
 
+    def test_prompt_submit_forwards_compact_and_kernel_metadata_events(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = FakeRaygentSession(
+            session_id="session-rendering",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            callback_messages=[
+                {
+                    "type": "system",
+                    "subtype": "compact_boundary",
+                    "session_id": "session-rendering",
+                    "kind": "microcompact",
+                    "summary": "old context summarized",
+                },
+            ],
+            kernel_events=[
+                FakeKernelEvent(
+                    type="query.turn.started",
+                    session_id="session-rendering",
+                    iteration=2,
+                ),
+            ],
+        )
+        server = GatewayServer(
+            event_sink=frames.append,
+            session_manager=GatewaySessionManager(
+                create_raygent=lambda **_kwargs: session,
+            ),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "session-rendering", "model": "demo-model"},
+            }
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": "session-rendering", "text": "hello"},
+            }
+        )
+
+        self.assertEqual(response["result"]["ok"], True)
+        self.assertEqual(
+            [frame["params"]["type"] for frame in frames],
+            [
+                "session.info",
+                "status.update",
+                "status.update",
+                "status.update",
+                "status.update",
+            ],
+        )
+        self.assertEqual(frames[2]["params"]["payload"]["kind"], "activity")
+        self.assertEqual(
+            frames[2]["params"]["payload"]["text"],
+            "query_engine: query.turn.started iter 2",
+        )
+        self.assertEqual(frames[3]["params"]["payload"]["kind"], "compressing")
+        self.assertIn("microcompact", frames[3]["params"]["payload"]["text"])
+
+    def test_prompt_submit_redacts_hidden_blocks_and_internal_stream_payloads(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = FakeRaygentSession(
+            session_id="session-safe-rendering",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            callback_messages=[
+                {
+                    "type": "assistant",
+                    "session_id": "session-safe-rendering",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "thinking", "text": "SECRET_THINKING", "signature": "SECRET_SIG"},
+                            {"type": "text", "text": "visible answer"},
+                            {
+                                "type": "tool_use",
+                                "name": "Read",
+                                "input": {"path": "/tmp/SECRET_PATH"},
+                            },
+                        ],
+                    },
+                },
+                {
+                    "type": "model_stream_event",
+                    "session_id": "session-safe-rendering",
+                    "event": {
+                        "type": "content_block_delta",
+                        "payload": {
+                            "provider_metadata": {"trace": "SECRET_PROVIDER"},
+                            "thinking": "SECRET_STREAM_THINKING",
+                        },
+                    },
+                },
+            ],
+            kernel_events=[
+                {
+                    "type": "model.stream.event",
+                    "session_id": "session-safe-rendering",
+                    "source": "query",
+                    "content_policy": "metadata_only",
+                    "data": {"payload": "SECRET_KERNEL_PAYLOAD"},
+                },
+                {
+                    "type": "model.stream.raw",
+                    "session_id": "session-safe-rendering",
+                    "source": "query",
+                    "content_policy": "content_opt_in",
+                    "data": {"payload": "SECRET_CONTENT_OPT_IN"},
+                },
+            ],
+        )
+        server = GatewayServer(
+            event_sink=frames.append,
+            session_manager=GatewaySessionManager(
+                create_raygent=lambda **_kwargs: session,
+            ),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "session-safe-rendering", "model": "demo-model"},
+            }
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": "session-safe-rendering", "text": "hello"},
+            }
+        )
+
+        self.assertEqual(response["result"]["ok"], True)
+        rendered = json.dumps(frames, sort_keys=True)
+        self.assertIn("visible answer", rendered)
+        self.assertIn("query: model.stream.event", rendered)
+        self.assertNotIn("SECRET_THINKING", rendered)
+        self.assertNotIn("SECRET_SIG", rendered)
+        self.assertNotIn("SECRET_PATH", rendered)
+        self.assertNotIn("SECRET_PROVIDER", rendered)
+        self.assertNotIn("SECRET_STREAM_THINKING", rendered)
+        self.assertNotIn("SECRET_KERNEL_PAYLOAD", rendered)
+        self.assertNotIn("SECRET_CONTENT_OPT_IN", rendered)
+
     def test_prompt_submit_emits_error_event_on_run_failure(self) -> None:
         frames: list[dict[str, Any]] = []
         session = FakeRaygentSession(
@@ -566,15 +744,27 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(prompt_response["result"]["ok"], True)
         self.assertEqual(prompt_response["result"]["subtype"], "success")
         self.assertIn("Raygent gateway session is connected", prompt_response["result"]["result"])
-        self.assertEqual(
-            [frame["params"]["type"] for frame in frames],
-            [
-                "session.info",
-                "status.update",
-                "message.start",
-                "message.complete",
-                "status.update",
-            ],
+        types = [frame["params"]["type"] for frame in frames]
+        self.assertEqual(types[0], "session.info")
+        self.assertEqual(types[1], "status.update")
+        self.assertIn("message.start", types)
+        self.assertIn("message.complete", types)
+        self.assertEqual(types[-1], "status.update")
+
+        message_start_index = types.index("message.start")
+        message_complete_index = types.index("message.complete")
+        self.assertLess(message_start_index, message_complete_index)
+        complete_frame = frames[message_complete_index]
+        self.assertIn(
+            "Raygent gateway session is connected",
+            complete_frame["params"]["payload"]["text"],
+        )
+        self.assertTrue(
+            any(
+                frame["params"]["type"] == "status.update"
+                and frame["params"].get("payload", {}).get("kind") == "activity"
+                for frame in frames
+            )
         )
 
 

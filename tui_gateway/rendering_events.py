@@ -1,0 +1,210 @@
+"""Safe Raygent SDK/kernel event mapping for the gateway UI contract.
+
+This module is deliberately pure and duck-typed. It translates only facts the
+current public Raygent SDK exposes to embedders: SDK messages and metadata-only
+kernel events. Internal model-stream/tool payloads remain unsupported until
+Raygent exposes a public, display-safe stream contract for them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+RICH_STREAM_CAPABILITY_STATUS: dict[str, bool] = {
+    "assistant_complete": True,
+    "compact_boundary": True,
+    "result_status": True,
+    "kernel_metadata_activity": True,
+    "message_delta": False,
+    "reasoning_delta": False,
+    "tool_start": False,
+    "tool_progress": False,
+    "tool_complete": False,
+}
+
+_MAX_TEXT_CHARS = 4000
+_MAX_ACTIVITY_CHARS = 160
+_SAFE_KERNEL_POLICIES = {"metadata_only", "redacted"}
+_UNSUPPORTED_STREAM_TYPES = {
+    "model_stream_event",
+    "stream_event",
+    "tool_progress",
+    "tool_result_message",
+    "tool_orchestration_complete",
+}
+
+
+@dataclass(frozen=True)
+class GatewayRenderingEvent:
+    """One gateway UI event produced by safe public Raygent facts."""
+
+    type: str
+    payload: Mapping[str, Any] | None = None
+    session_id: str | None = None
+
+
+def rendering_capabilities_payload() -> dict[str, bool]:
+    """Return a JSON-compatible snapshot of current rendering capability."""
+
+    return dict(RICH_STREAM_CAPABILITY_STATUS)
+
+
+def sdk_message_to_ui_events(message: object) -> tuple[GatewayRenderingEvent, ...]:
+    """Map a public Raygent SDK message to gateway UI events."""
+
+    message_type = _string_field(message, "type")
+    if message_type in _UNSUPPORTED_STREAM_TYPES:
+        return ()
+
+    session_id = _session_id(message)
+
+    if message_type == "assistant":
+        return (
+            GatewayRenderingEvent("message.start", session_id=session_id),
+            GatewayRenderingEvent(
+                "message.complete",
+                {"text": _display_text_from_message(message)},
+                session_id=session_id,
+            ),
+        )
+
+    subtype = _string_field(message, "subtype")
+    if message_type == "system" and subtype == "compact_boundary":
+        return (
+            GatewayRenderingEvent(
+                "status.update",
+                {
+                    "kind": "compressing",
+                    "text": _compact_boundary_text(message),
+                },
+                session_id=session_id,
+            ),
+        )
+
+    if message_type == "result" and bool(_field(message, "is_error")):
+        return (
+            GatewayRenderingEvent(
+                "error",
+                {"message": _result_error_text(message)},
+                session_id=session_id,
+            ),
+        )
+
+    return ()
+
+
+def kernel_event_to_ui_events(event: object) -> tuple[GatewayRenderingEvent, ...]:
+    """Map a metadata-only/redacted Raygent kernel event to UI activity."""
+
+    policy = _string_field(event, "content_policy") or "metadata_only"
+    event_type = _string_field(event, "type")
+    if policy not in _SAFE_KERNEL_POLICIES or not event_type:
+        return ()
+
+    label = _kernel_activity_label(event, event_type)
+    if not label:
+        return ()
+
+    return (
+        GatewayRenderingEvent(
+            "status.update",
+            {"kind": "activity", "text": label},
+            session_id=_session_id(event),
+        ),
+    )
+
+
+def _display_text_from_message(message: object) -> str:
+    payload = _field(message, "message")
+    content = _field(payload, "content")
+
+    if isinstance(content, str):
+        return _bounded_text(content, _MAX_TEXT_CHARS)
+    if isinstance(content, Mapping):
+        return _display_text_from_block(content)
+    if isinstance(content, Iterable) and not isinstance(content, (bytes, bytearray, str)):
+        chunks: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                chunks.append(item)
+                continue
+            if not isinstance(item, Mapping):
+                continue
+            text = _display_text_from_block(item)
+            if text:
+                chunks.append(text)
+        return _bounded_text("".join(chunks), _MAX_TEXT_CHARS)
+    return ""
+
+
+def _display_text_from_block(block: Mapping[str, object]) -> str:
+    block_type = block.get("type")
+    if block_type not in (None, "", "text"):
+        return ""
+    text = block.get("text")
+    return text if isinstance(text, str) else ""
+
+
+def _compact_boundary_text(message: object) -> str:
+    kind = _bounded_text(_string_field(message, "kind") or "compact", 40)
+    summary = _bounded_text(_string_field(message, "summary") or "", 100)
+    if summary:
+        return f"compact boundary: {kind} - {summary}"
+    return f"compact boundary: {kind}"
+
+
+def _result_error_text(message: object) -> str:
+    errors = _field(message, "errors")
+    if isinstance(errors, Iterable) and not isinstance(errors, (bytes, bytearray, str)):
+        parts = [
+            _bounded_text(str(item), 120)
+            for item in errors
+            if str(item).strip()
+        ]
+        if parts:
+            return "; ".join(parts)[:_MAX_ACTIVITY_CHARS]
+    subtype = _string_field(message, "subtype") or "error"
+    return _bounded_text(f"Raygent run ended with {subtype}", _MAX_ACTIVITY_CHARS)
+
+
+def _kernel_activity_label(event: object, event_type: str) -> str:
+    source = _string_field(event, "source") or "kernel"
+    iteration = _field(event, "iteration")
+    suffix = ""
+    if isinstance(iteration, int):
+        suffix = f" iter {iteration}"
+    return _bounded_text(f"{source}: {event_type}{suffix}", _MAX_ACTIVITY_CHARS)
+
+
+def _session_id(value: object) -> str | None:
+    session_id = _string_field(value, "session_id")
+    return session_id or None
+
+
+def _string_field(value: object, name: str) -> str | None:
+    field = _field(value, name)
+    return field if isinstance(field, str) and field else None
+
+
+def _field(value: object, name: str) -> object:
+    if isinstance(value, Mapping):
+        return value.get(name)
+    return getattr(value, name, None)
+
+
+def _bounded_text(value: str, limit: int) -> str:
+    text = value.strip()
+    if len(text) <= limit:
+        return text
+    return f"{text[: max(0, limit - 1)]}..."
+
+
+__all__ = [
+    "GatewayRenderingEvent",
+    "RICH_STREAM_CAPABILITY_STATUS",
+    "kernel_event_to_ui_events",
+    "rendering_capabilities_payload",
+    "sdk_message_to_ui_events",
+]

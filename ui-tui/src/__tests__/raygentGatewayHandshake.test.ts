@@ -34,6 +34,9 @@ describe('Raygent gateway handshake (Node <-> Python)', () => {
     expect(ready.method).toBe('event')
     expect(ready.params.type).toBe('gateway.ready')
     expect(ready.params.payload.gateway).toBe('raygent')
+    expect(ready.params.payload.rendering.assistant_complete).toBe(true)
+    expect(ready.params.payload.rendering.message_delta).toBe(false)
+    expect(ready.params.payload.rendering.tool_progress).toBe(false)
 
     const pong = JSON.parse(lines[1])
     expect(pong.id).toBe(7)
@@ -79,21 +82,23 @@ describe('Raygent gateway handshake (Node <-> Python)', () => {
     const events = frames.filter((frame) => frame.method === 'event').map((frame) => frame.params)
     const responses = frames.filter((frame) => frame.id)
 
-    expect(events.map((event) => event.type)).toEqual([
-      'gateway.ready',
-      'session.info',
-      'status.update',
-      'message.start',
-      'message.complete',
-      'status.update'
-    ])
+    const eventTypes = events.map((event) => event.type)
+    expect(eventTypes[0]).toBe('gateway.ready')
+    expect(eventTypes[1]).toBe('session.info')
+    expect(eventTypes[2]).toBe('status.update')
+    expect(eventTypes.at(-1)).toBe('status.update')
+    const messageStartIndex = eventTypes.indexOf('message.start')
+    const messageCompleteIndex = eventTypes.indexOf('message.complete')
+    expect(messageStartIndex).toBeGreaterThan(2)
+    expect(messageCompleteIndex).toBeGreaterThan(messageStartIndex)
+    expect(events.some((event) => event.payload?.kind === 'activity')).toBe(true)
     expect(events[1].session_id).toBe(sessionId)
     expect(events[1].payload).toMatchObject({
       model: 'demo-model',
       skills: {},
       tools: {}
     })
-    expect(events[4].payload.text).toContain('Raygent gateway session is connected')
+    expect(events[messageCompleteIndex].payload.text).toContain('Raygent gateway session is connected')
     expect(responses.map((frame) => frame.id)).toEqual([1, 2])
     expect(responses[0].result.session_id).toBe(sessionId)
     expect(responses[1].result.ok).toBe(true)
@@ -155,22 +160,18 @@ describe('Raygent gateway handshake (Node <-> Python)', () => {
     const events = frames.filter((frame) => frame.method === 'event').map((frame) => frame.params)
     const responses = frames.filter((frame) => frame.id)
 
-    expect(events.map((event) => event.type)).toEqual([
-      'gateway.ready',
-      'session.info',
-      'status.update',
-      'message.start',
-      'message.complete',
-      'status.update',
-      'status.update',
-      'message.start',
-      'message.complete',
-      'status.update'
-    ])
-    expect(events[4].session_id).toBe(sessionId)
-    expect(events[8].session_id).toBe(sessionId)
-    expect(events[4].payload.text).toContain('Raygent gateway session is connected')
-    expect(events[8].payload.text).toContain('Raygent gateway session is connected')
+    const eventTypes = events.map((event) => event.type)
+    expect(eventTypes[0]).toBe('gateway.ready')
+    expect(eventTypes[1]).toBe('session.info')
+    expect(eventTypes.at(-1)).toBe('status.update')
+    expect(events.some((event) => event.payload?.kind === 'activity')).toBe(true)
+
+    const completeEvents = events.filter((event) => event.type === 'message.complete')
+    expect(completeEvents).toHaveLength(2)
+    expect(completeEvents[0].session_id).toBe(sessionId)
+    expect(completeEvents[1].session_id).toBe(sessionId)
+    expect(completeEvents[0].payload.text).toContain('Raygent gateway session is connected')
+    expect(completeEvents[1].payload.text).toContain('Raygent gateway session is connected')
     expect(responses.map((frame) => frame.id)).toEqual([1, 2, 3, 4])
     expect(responses[1].result.session_id).toBe(sessionId)
     expect(responses[2].result.session_id).toBe(sessionId)

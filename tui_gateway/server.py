@@ -1,8 +1,9 @@
 """Request dispatch for the Raygent TUI gateway.
 
 Answers gateway handshake requests, owns the Raygent SDK session lifecycle
-needed by the core chat shell, and bridges assistant callback messages into UI
-events. Richer tool/reasoning streaming is layered on this boundary later.
+needed by the core chat shell, and bridges public Raygent SDK callback facts
+into bounded UI events. Richer tool/reasoning streaming remains capability-
+gated until Raygent exposes a public stream surface.
 """
 
 from __future__ import annotations
@@ -11,6 +12,11 @@ from collections.abc import Callable, Mapping
 from typing import Any, Optional
 
 from tui_gateway import __version__ as GATEWAY_VERSION
+from tui_gateway.rendering_events import (
+    kernel_event_to_ui_events,
+    rendering_capabilities_payload,
+    sdk_message_to_ui_events,
+)
 from tui_gateway.session import GatewaySessionManager
 
 GATEWAY_NAME = "raygent"
@@ -20,6 +26,7 @@ CORE_CHAT_CAPABILITIES = [
     "session.lifecycle",
     "assistant.message_events",
     "core_chat.compatibility",
+    "kernel.metadata_activity",
 ]
 
 
@@ -46,6 +53,7 @@ def ready_event() -> dict[str, Any]:
             "protocol": PROTOCOL_VERSION,
             "version": GATEWAY_VERSION,
             "capabilities": CORE_CHAT_CAPABILITIES,
+            "rendering": rendering_capabilities_payload(),
         },
     )
 
@@ -115,6 +123,7 @@ class GatewayServer:
                 "version": GATEWAY_VERSION,
                 "attached": self._session_manager.has_active_session,
                 "capabilities": CORE_CHAT_CAPABILITIES,
+                "rendering": rendering_capabilities_payload(),
             }
 
         if method == "setup.status":
@@ -159,6 +168,7 @@ class GatewayServer:
                 return self._session_manager.prompt(
                     params,
                     on_message=self._handle_sdk_message,
+                    on_kernel_event=self._handle_kernel_event,
                 )
             except Exception as exc:
                 self._emit("error", {"message": str(exc)})
@@ -182,15 +192,12 @@ class GatewayServer:
             self._event_sink(event_frame(event_type, payload, session_id=session_id))
 
     def _handle_sdk_message(self, message: object) -> None:
-        if _message_type(message) != "assistant":
-            return
-        text = _assistant_text(message)
-        self._emit("message.start", session_id=_message_session_id(message))
-        self._emit(
-            "message.complete",
-            {"text": text},
-            session_id=_message_session_id(message),
-        )
+        for event in sdk_message_to_ui_events(message):
+            self._emit(event.type, event.payload, session_id=event.session_id)
+
+    def _handle_kernel_event(self, event: object) -> None:
+        for mapped in kernel_event_to_ui_events(event):
+            self._emit(mapped.type, mapped.payload, session_id=mapped.session_id)
 
 
 _DEFAULT_SERVER = GatewayServer()
@@ -245,50 +252,6 @@ def _config_get(params: Mapping[str, Any]) -> dict[str, Any]:
     }
     value = value_map.get(key, "")
     return {"display": value, "value": value}
-
-
-def _message_type(message: object) -> str | None:
-    if isinstance(message, Mapping):
-        value = message.get("type")
-    else:
-        value = getattr(message, "type", None)
-    return value if isinstance(value, str) else None
-
-
-def _message_session_id(message: object) -> str | None:
-    if isinstance(message, Mapping):
-        value = message.get("session_id")
-    else:
-        value = getattr(message, "session_id", None)
-    return value if isinstance(value, str) and value else None
-
-
-def _assistant_text(message: object) -> str:
-    payload: object
-    if isinstance(message, Mapping):
-        payload = message.get("message", {})
-    else:
-        payload = getattr(message, "message", {})
-
-    content: object
-    if isinstance(payload, Mapping):
-        content = payload.get("content", "")
-    else:
-        content = getattr(payload, "content", "")
-
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        chunks: list[str] = []
-        for item in content:
-            if isinstance(item, Mapping):
-                text = item.get("text")
-                if isinstance(text, str):
-                    chunks.append(text)
-            elif isinstance(item, str):
-                chunks.append(item)
-        return "".join(chunks)
-    return str(content) if content is not None else ""
 
 
 def dispatch(req: Any) -> Optional[dict[str, Any]]:
