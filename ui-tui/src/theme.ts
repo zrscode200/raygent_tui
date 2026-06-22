@@ -240,10 +240,10 @@ const BRAND: ThemeBrand = {
   name: 'Raygent',
   icon: '◆',
   prompt: '❯',
-  welcome: 'Type your message or /help for commands.',
-  goodbye: 'Goodbye! ◆',
+  welcome: 'Ask Raygent or use /help for commands.',
+  goodbye: 'Raygent session closed.',
   tool: '┊',
-  helpHeader: '(^_^)? Commands'
+  helpHeader: 'Raygent Commands'
 }
 
 const cleanPromptSymbol = (s: string | undefined, fallback: string) => {
@@ -256,40 +256,35 @@ const cleanPromptSymbol = (s: string | undefined, fallback: string) => {
 
 export const DARK_THEME: Theme = {
   color: {
-    primary: '#FFD700',
-    accent: '#FFBF00',
-    border: '#CD7F32',
-    text: '#FFF8DC',
-    muted: '#CC9B1F',
-    // Bumped from the old `#B8860B` darkgoldenrod (~53% luminance) which
-    // read as barely-visible on dark terminals for long body text.  The
-    // new value sits ~60% luminance — readable without losing the "muted /
-    // secondary" semantic.  Field labels still use `label` (65%) which
-    // stays brighter so hierarchy holds.
-    completionBg: '#1a1a2e',
-    completionCurrentBg: '#333355',
-    completionMetaBg: '#1a1a2e',
-    completionMetaCurrentBg: '#333355',
+    primary: '#8CE7D1',
+    accent: '#7AA2F7',
+    border: '#C6A15B',
+    text: '#F4F7FA',
+    muted: '#94A3B8',
+    completionBg: '#101214',
+    completionCurrentBg: '#242A31',
+    completionMetaBg: '#101214',
+    completionMetaCurrentBg: '#242A31',
 
-    label: '#DAA520',
-    ok: '#4caf50',
-    error: '#ef5350',
-    warn: '#ffa726',
+    label: '#D9B86C',
+    ok: '#4ADE80',
+    error: '#FB7185',
+    warn: '#FBBF24',
 
-    prompt: '#FFF8DC',
+    prompt: '#8CE7D1',
     // sessionLabel/sessionBorder intentionally track the `dim` value — they
     // are "same role, same colour" by design.  fromSkin's banner_dim fallback
     // relies on this pairing (#11300).
-    sessionLabel: '#CC9B1F',
-    sessionBorder: '#CC9B1F',
+    sessionLabel: '#94A3B8',
+    sessionBorder: '#94A3B8',
 
-    statusBg: '#1a1a2e',
-    statusFg: '#C0C0C0',
-    statusGood: '#8FBC8F',
-    statusWarn: '#FFD700',
-    statusBad: '#FF8C00',
-    statusCritical: '#FF6B6B',
-    selectionBg: '#3a3a55',
+    statusBg: '#101214',
+    statusFg: '#E5E7EB',
+    statusGood: '#86EFAC',
+    statusWarn: '#FACC15',
+    statusBad: '#FB923C',
+    statusCritical: '#F87171',
+    selectionBg: '#263036',
 
     diffAdded: 'rgb(220,255,220)',
     diffRemoved: 'rgb(255,220,220)',
@@ -304,37 +299,37 @@ export const DARK_THEME: Theme = {
   bannerHero: ''
 }
 
-// Light-terminal palette: darker golds/ambers that stay legible on white
-// backgrounds. Same shape as DARK_THEME so `fromSkin` still layers on top
-// cleanly (#11300).
+// Light-terminal palette: lower-contrast operator colours that stay legible on
+// white backgrounds. Same shape as DARK_THEME so `fromSkin` layers cleanly
+// (#11300).
 export const LIGHT_THEME: Theme = {
   color: {
-    primary: '#8B6914',
-    accent: '#A0651C',
-    border: '#7A4F1F',
-    text: '#3D2F13',
-    muted: '#7A5A0F',
-    completionBg: '#F5F5F5',
-    completionCurrentBg: mix('#F5F5F5', '#A0651C', 0.25),
-    completionMetaBg: '#F5F5F5',
-    completionMetaCurrentBg: mix('#F5F5F5', '#A0651C', 0.25),
+    primary: '#006B5E',
+    accent: '#315AA8',
+    border: '#8A6A20',
+    text: '#17202A',
+    muted: '#546579',
+    completionBg: '#F7F9FC',
+    completionCurrentBg: mix('#F7F9FC', '#315AA8', 0.22),
+    completionMetaBg: '#F7F9FC',
+    completionMetaCurrentBg: mix('#F7F9FC', '#315AA8', 0.22),
 
-    label: '#7A5A0F',
-    ok: '#2E7D32',
-    error: '#C62828',
-    warn: '#E65100',
+    label: '#745B16',
+    ok: '#1B7F4A',
+    error: '#B4233A',
+    warn: '#A15C00',
 
-    prompt: '#2B2014',
-    sessionLabel: '#7A5A0F',
-    sessionBorder: '#7A5A0F',
+    prompt: '#006B5E',
+    sessionLabel: '#546579',
+    sessionBorder: '#546579',
 
-    statusBg: '#F5F5F5',
-    statusFg: '#333333',
-    statusGood: '#2E7D32',
-    statusWarn: '#8B6914',
-    statusBad: '#D84315',
-    statusCritical: '#B71C1C',
-    selectionBg: '#D4E4F7',
+    statusBg: '#F7F9FC',
+    statusFg: '#27313D',
+    statusGood: '#1B7F4A',
+    statusWarn: '#8A6A20',
+    statusBad: '#B65A1E',
+    statusCritical: '#A61B35',
+    selectionBg: '#D8E7F8',
 
     diffAdded: 'rgb(200,240,200)',
     diffRemoved: 'rgb(240,200,200)',

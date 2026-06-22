@@ -46,13 +46,25 @@ describe('DEFAULT_THEME', () => {
     expect(DEFAULT_THEME.brand.name).toBe('Raygent')
     expect(DEFAULT_THEME.brand.prompt).toBe('❯')
     expect(DEFAULT_THEME.brand.tool).toBe('┊')
+    expect(DEFAULT_THEME.brand.welcome).toBe('Ask Raygent or use /help for commands.')
+    expect(DEFAULT_THEME.brand.goodbye).toBe('Raygent session closed.')
+    expect(DEFAULT_THEME.brand.helpHeader).toBe('Raygent Commands')
   })
 
   it('has color palette', async () => {
     const { DEFAULT_THEME } = await importThemeWithCleanEnv()
 
-    expect(DEFAULT_THEME.color.primary).toBe('#FFD700')
-    expect(DEFAULT_THEME.color.error).toBe('#ef5350')
+    expect(DEFAULT_THEME.color.primary).toBe('#8CE7D1')
+    expect(DEFAULT_THEME.color.accent).toBe('#7AA2F7')
+    expect(DEFAULT_THEME.color.error).toBe('#FB7185')
+  })
+
+  it('does not use the old gold-dominant seed palette by default', async () => {
+    const { DEFAULT_THEME } = await importThemeWithCleanEnv()
+
+    expect(Object.values(DEFAULT_THEME.color)).not.toContain('#FFD700')
+    expect(Object.values(DEFAULT_THEME.color)).not.toContain('#FFBF00')
+    expect(Object.values(DEFAULT_THEME.color)).not.toContain('#CD7F32')
   })
 })
 
