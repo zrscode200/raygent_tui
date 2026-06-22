@@ -566,7 +566,7 @@ export type GatewayEvent =
     }
   | { payload?: { preview?: string }; session_id?: string; type: 'gateway.protocol_error' }
   | { payload?: { text?: string; verbose?: boolean }; session_id?: string; type: 'reasoning.delta' | 'reasoning.available' }
-  | { payload: { name?: string; preview?: string }; session_id?: string; type: 'tool.progress' }
+  | { payload: { name?: string; preview?: string; tool_id?: string }; session_id?: string; type: 'tool.progress' }
   | { payload: { name?: string }; session_id?: string; type: 'tool.generating' }
   | {
       payload: { args_text?: string; context?: string; name?: string; tool_id: string; todos?: unknown[] }

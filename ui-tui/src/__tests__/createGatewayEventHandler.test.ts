@@ -374,6 +374,33 @@ describe('createGatewayEventHandler', () => {
     expect(appended[1]).toMatchObject({ role: 'assistant', text: 'final answer' })
   })
 
+  it('routes tool.progress by tool_id when same-name tools are active', () => {
+    vi.useFakeTimers()
+
+    try {
+      const appended: Msg[] = []
+      const onEvent = createGatewayEventHandler(buildCtx(appended))
+
+      onEvent({ payload: { context: 'alpha context', name: 'search', tool_id: 'tool-alpha' }, type: 'tool.start' } as any)
+      onEvent({ payload: { context: 'beta context', name: 'search', tool_id: 'tool-beta' }, type: 'tool.start' } as any)
+      onEvent({
+        payload: { name: 'search', preview: 'beta progress only', tool_id: 'tool-beta' },
+        type: 'tool.progress'
+      } as any)
+
+      vi.runOnlyPendingTimers()
+
+      expect(getTurnState().tools).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ context: 'alpha context', id: 'tool-alpha', name: 'search' }),
+          expect.objectContaining({ context: 'beta progress only', id: 'tool-beta', name: 'search' })
+        ])
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('streams legacy thinking.delta into visible reasoning state', () => {
     vi.useFakeTimers()
     const appended: Msg[] = []
