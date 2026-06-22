@@ -98,4 +98,89 @@ describe('Raygent gateway handshake (Node <-> Python)', () => {
     expect(responses[0].result.session_id).toBe(sessionId)
     expect(responses[1].result.ok).toBe(true)
   })
+
+  it('keeps two prompt submissions in one Raygent gateway session over stdio', () => {
+    const workdir = mkdtempSync(resolve(tmpdir(), 'raygent-tui-gateway-'))
+    const sessionId = 'vitest-two-turn-session'
+    const input = [
+      {
+        id: 1,
+        jsonrpc: '2.0',
+        method: 'session.create',
+        params: {
+          cwd: workdir,
+          model: 'demo-model',
+          session_id: sessionId
+        }
+      },
+      {
+        id: 2,
+        jsonrpc: '2.0',
+        method: 'prompt.submit',
+        params: {
+          session_id: sessionId,
+          text: 'first prompt'
+        }
+      },
+      {
+        id: 3,
+        jsonrpc: '2.0',
+        method: 'prompt.submit',
+        params: {
+          session_id: sessionId,
+          text: 'second prompt'
+        }
+      },
+      {
+        id: 4,
+        jsonrpc: '2.0',
+        method: 'session.active_list',
+        params: {
+          current_session_id: sessionId
+        }
+      }
+    ].map(frame => `${JSON.stringify(frame)}\n`).join('')
+
+    const res = spawnSync(PYTHON, ['-m', 'tui_gateway.entry'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      input,
+      timeout: 30_000,
+    })
+
+    expect(res.error).toBeUndefined()
+    expect(res.status).toBe(0)
+
+    const frames = res.stdout.split('\n').filter((l) => l.trim()).map((line) => JSON.parse(line))
+    const events = frames.filter((frame) => frame.method === 'event').map((frame) => frame.params)
+    const responses = frames.filter((frame) => frame.id)
+
+    expect(events.map((event) => event.type)).toEqual([
+      'gateway.ready',
+      'session.info',
+      'status.update',
+      'message.start',
+      'message.complete',
+      'status.update',
+      'status.update',
+      'message.start',
+      'message.complete',
+      'status.update'
+    ])
+    expect(events[4].session_id).toBe(sessionId)
+    expect(events[8].session_id).toBe(sessionId)
+    expect(events[4].payload.text).toContain('Raygent gateway session is connected')
+    expect(events[8].payload.text).toContain('Raygent gateway session is connected')
+    expect(responses.map((frame) => frame.id)).toEqual([1, 2, 3, 4])
+    expect(responses[1].result.session_id).toBe(sessionId)
+    expect(responses[2].result.session_id).toBe(sessionId)
+    expect(responses[3].result.sessions).toEqual([
+      expect.objectContaining({
+        current: true,
+        id: sessionId,
+        message_count: 4,
+        status: 'idle'
+      })
+    ])
+  })
 })

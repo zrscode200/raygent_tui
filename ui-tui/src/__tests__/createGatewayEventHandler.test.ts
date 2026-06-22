@@ -89,6 +89,50 @@ describe('createGatewayEventHandler', () => {
     })
   })
 
+  it('keeps two Raygent gateway turns ordered in the main transcript without catalog noise', async () => {
+    const appended: Msg[] = []
+    const ctx = buildCtx(appended)
+    ctx.gateway.rpc = vi.fn(async (method: string) => {
+      if (method === 'config.get') {
+        return { config: { display: { tui_auto_resume_recent: false } } }
+      }
+      if (method === 'commands.catalog') {
+        return { canon: {}, categories: [], pairs: [], skill_count: 0, sub: {} }
+      }
+      return null
+    })
+    const onEvent = createGatewayEventHandler(ctx)
+
+    onEvent({ payload: {}, type: 'gateway.ready' } as any)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    appended.push({ role: 'user', text: 'first prompt' })
+    onEvent({ payload: undefined, session_id: 'rtuih-002', type: 'message.start' } as any)
+    onEvent({
+      payload: { text: 'first answer' },
+      session_id: 'rtuih-002',
+      type: 'message.complete'
+    } as any)
+
+    appended.push({ role: 'user', text: 'second prompt' })
+    onEvent({ payload: undefined, session_id: 'rtuih-002', type: 'message.start' } as any)
+    onEvent({
+      payload: { text: 'second answer' },
+      session_id: 'rtuih-002',
+      type: 'message.complete'
+    } as any)
+
+    expect(ctx.session.newSession).toHaveBeenCalledOnce()
+    expect(getTurnState().activity.some(item => item.text.includes('command catalog unavailable'))).toBe(false)
+    expect(appended.filter(msg => msg.role === 'user' || msg.role === 'assistant')).toEqual([
+      { role: 'user', text: 'first prompt' },
+      { role: 'assistant', text: 'first answer' },
+      { role: 'user', text: 'second prompt' },
+      { role: 'assistant', text: 'second answer' }
+    ])
+  })
+
   it('archives incomplete todos into transcript flow at end of turn so they scroll up', () => {
     const appended: Msg[] = []
 

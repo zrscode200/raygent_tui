@@ -168,6 +168,59 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(frames[1]["params"]["payload"]["kind"], "busy")
         self.assertEqual(frames[2]["params"]["payload"]["kind"], "idle")
 
+    def test_two_prompts_share_one_session_and_update_active_list(self) -> None:
+        session = FakeRaygentSession(
+            session_id="session-two-turns",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+        )
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(
+                create_raygent=lambda **_kwargs: session,
+            ),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "session-two-turns", "model": "demo-model"},
+            }
+        )
+
+        first = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": "session-two-turns", "text": "first"},
+            }
+        )
+        second = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "prompt.submit",
+                "params": {"session_id": "session-two-turns", "text": "second"},
+            }
+        )
+        active_list = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "session.active_list",
+                "params": {"current_session_id": "session-two-turns"},
+            }
+        )
+
+        self.assertEqual(first["result"]["ok"], True)
+        self.assertEqual(second["result"]["ok"], True)
+        self.assertEqual(session.prompts, ["first", "second"])
+        [item] = active_list["result"]["sessions"]
+        self.assertEqual(item["id"], "session-two-turns")
+        self.assertEqual(item["message_count"], 4)
+        self.assertTrue(item["current"])
+
     def test_session_prompt_and_abort_aliases_are_supported(self) -> None:
         session = FakeRaygentSession(
             session_id="session-3",
