@@ -1,14 +1,16 @@
 """Raygent SDK session lifecycle for the TUI gateway.
 
-This stays deliberately narrow for RTUIH-001: create one headless Raygent
-session with fake-provider-safe defaults, submit prompts, signal abort, and
-bridge assistant callback messages into the gateway event protocol.
+The gateway owns a small in-memory shell-facing session registry around
+Raygent SDK sessions. Raygent still owns runtime behavior; this layer only
+translates the current session facts the Ink shell needs for core chat.
 """
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import importlib
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
@@ -51,6 +53,10 @@ class GatewaySessionRecord:
     session_id: str
     session: object
     info: GatewaySessionInfo
+    created_at: float
+    last_active_at: float
+    message_count: int = 0
+    title: str = ""
 
 
 class StaticGatewayProvider:
@@ -149,7 +155,14 @@ class GatewaySessionManager:
             version=_raygent_version(),
             profile_name=_non_empty_str(params.get("provider_profile")),
         )
-        record = GatewaySessionRecord(resolved_session_id, session, info)
+        now = time.time()
+        record = GatewaySessionRecord(
+            resolved_session_id,
+            session,
+            info,
+            created_at=now,
+            last_active_at=now,
+        )
         self._sessions[resolved_session_id] = record
         self._active_session_id = resolved_session_id
         return record
@@ -167,6 +180,8 @@ class GatewaySessionManager:
         record = self._record_for(_non_empty_str(params.get("session_id")))
         callbacks = _run_callbacks(on_message)
         result = _run_blocking(_run_until_result(record.session, text, callbacks=callbacks))
+        record.message_count += 2
+        record.last_active_at = time.time()
         return {
             "ok": True,
             "session_id": record.session_id,
@@ -188,6 +203,57 @@ class GatewaySessionManager:
                 raise TypeError("attached Raygent session does not expose abort()")
             set_abort()
         return {"ok": True, "session_id": record.session_id}
+
+    def close(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        target = _non_empty_str(params.get("session_id")) or self._active_session_id
+        if not target:
+            return {"ok": True, "closed": False}
+        record = self._sessions.get(target)
+        if record is None:
+            return {"ok": True, "closed": False}
+        _close_attached_session(record.session)
+        self._sessions.pop(target, None)
+        if self._active_session_id == target:
+            self._active_session_id = next(iter(self._sessions), None)
+        return {"ok": True, "closed": True}
+
+    def active_list(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        current = _non_empty_str(params.get("current_session_id")) or self._active_session_id
+        sessions = [
+            {
+                "current": record.session_id == current,
+                "id": record.session_id,
+                "last_active": record.last_active_at,
+                "message_count": record.message_count,
+                "model": record.info.model,
+                "preview": "",
+                "session_key": record.session_id,
+                "started_at": record.created_at,
+                "status": "idle",
+                "title": record.title,
+            }
+            for record in sorted(
+                self._sessions.values(),
+                key=lambda item: item.last_active_at,
+                reverse=True,
+            )
+        ]
+        return {"sessions": sessions}
+
+    def title(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        record = self._record_for(_non_empty_str(params.get("session_id")))
+        title = _non_empty_str(params.get("title"))
+        if title is not None:
+            record.title = title
+            record.last_active_at = time.time()
+        return {
+            "pending": False,
+            "session_key": record.session_id,
+            "title": record.title,
+        }
 
     def _record_for(self, session_id: str | None) -> GatewaySessionRecord:
         selected = session_id or self._active_session_id
@@ -293,6 +359,19 @@ def _run_blocking(coro: Any) -> object:
     except RuntimeError:
         return asyncio.run(coro)
     raise RuntimeError("GatewaySessionManager.prompt() cannot run inside an active event loop")
+
+
+def _close_attached_session(session: object) -> None:
+    close = getattr(session, "close", None)
+    if callable(close):
+        result = close()
+        if inspect.isawaitable(result):
+            _run_blocking(result)
+        return
+
+    abort = getattr(session, "abort", None)
+    if callable(abort):
+        abort()
 
 
 def _load_ref(ref: str) -> object:

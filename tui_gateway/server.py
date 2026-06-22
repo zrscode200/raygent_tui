@@ -1,8 +1,8 @@
 """Request dispatch for the Raygent TUI gateway.
 
-Answers gateway handshake requests, owns the small RTUIH-001 Raygent SDK
-session lifecycle, and bridges assistant callback messages into UI events.
-Richer tool/reasoning streaming is layered on this session boundary later.
+Answers gateway handshake requests, owns the Raygent SDK session lifecycle
+needed by the core chat shell, and bridges assistant callback messages into UI
+events. Richer tool/reasoning streaming is layered on this boundary later.
 """
 
 from __future__ import annotations
@@ -16,6 +16,11 @@ from tui_gateway.session import GatewaySessionManager
 GATEWAY_NAME = "raygent"
 PROTOCOL_VERSION = "0"
 GatewayEventSink = Callable[[dict[str, Any]], None]
+CORE_CHAT_CAPABILITIES = [
+    "session.lifecycle",
+    "assistant.message_events",
+    "core_chat.compatibility",
+]
 
 
 def event_frame(
@@ -40,7 +45,7 @@ def ready_event() -> dict[str, Any]:
             "gateway": GATEWAY_NAME,
             "protocol": PROTOCOL_VERSION,
             "version": GATEWAY_VERSION,
-            "capabilities": ["session.lifecycle", "assistant.message_events"],
+            "capabilities": CORE_CHAT_CAPABILITIES,
         },
     )
 
@@ -109,17 +114,44 @@ class GatewayServer:
                 "protocol": PROTOCOL_VERSION,
                 "version": GATEWAY_VERSION,
                 "attached": self._session_manager.has_active_session,
-                "capabilities": ["session.lifecycle", "assistant.message_events"],
+                "capabilities": CORE_CHAT_CAPABILITIES,
             }
 
         if method == "setup.status":
             return {"provider_configured": True}
+
+        if method == "config.get":
+            return _config_get(params)
+
+        if method == "commands.catalog":
+            return {
+                "canon": {},
+                "categories": [],
+                "pairs": [],
+                "skill_count": 0,
+                "sub": {},
+            }
+
+        if method == "input.detect_drop":
+            return {"matched": False}
+
+        if method == "terminal.resize":
+            return {"ok": True}
 
         if method == "session.create":
             record = self._session_manager.create_session(params)
             payload = record.info.payload()
             self._emit("session.info", payload, session_id=record.session_id)
             return {"session_id": record.session_id, "info": payload}
+
+        if method == "session.close":
+            return self._session_manager.close(params)
+
+        if method == "session.active_list":
+            return self._session_manager.active_list(params)
+
+        if method == "session.title":
+            return self._session_manager.title(params)
 
         if method in {"session.prompt", "prompt.submit"}:
             self._emit("status.update", {"kind": "busy", "text": "running"})
@@ -171,6 +203,48 @@ def _params(req: Mapping[str, Any]) -> Mapping[str, Any]:
     if not isinstance(params, Mapping):
         raise ValueError("params must be an object")
     return params
+
+
+def _config_get(params: Mapping[str, Any]) -> dict[str, Any]:
+    key = params.get("key")
+    if key == "full":
+        return {
+            "config": {
+                "display": {
+                    "bell_on_complete": False,
+                    "busy_input_mode": "queue",
+                    "details_mode": "auto",
+                    "inline_diffs": False,
+                    "mouse_tracking": True,
+                    "show_cost": False,
+                    "show_reasoning": False,
+                    "streaming": True,
+                    "thinking_mode": "hidden",
+                    "tui_agents_nudge": False,
+                    "tui_auto_resume_recent": False,
+                    "tui_compact": True,
+                    "tui_mouse": True,
+                    "tui_status_indicator": "dots",
+                    "tui_statusbar": "bottom",
+                },
+                "paste_collapse_char_threshold": 4000,
+                "paste_collapse_threshold": 8,
+                "voice": {},
+            }
+        }
+    if key == "mtime":
+        return {"mtime": 0}
+
+    value_map = {
+        "busy": "queue",
+        "details_mode": "auto",
+        "fast": "off",
+        "indicator": "dots",
+        "reasoning": "off",
+        "skin": "default",
+    }
+    value = value_map.get(key, "")
+    return {"display": value, "value": value}
 
 
 def _message_type(message: object) -> str | None:
