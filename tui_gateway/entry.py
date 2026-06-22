@@ -21,20 +21,27 @@ def main() -> None:
     if not write_json(ready_event()):
         return
 
-    server = GatewayServer(event_sink=write_json)
-    for raw in sys.stdin:
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            req = json.loads(line)
-        except json.JSONDecodeError:
-            if not write_json(_PARSE_ERROR):
+    server = GatewayServer(
+        event_sink=write_json,
+        response_sink=write_json,
+        async_long_handlers=True,
+    )
+    try:
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except json.JSONDecodeError:
+                if not write_json(_PARSE_ERROR):
+                    return
+                continue
+            resp = server.dispatch(req)
+            if resp is not None and not write_json(resp):
                 return
-            continue
-        resp = server.dispatch(req)
-        if resp is not None and not write_json(resp):
-            return
+    finally:
+        server.close()
 
 
 if __name__ == "__main__":

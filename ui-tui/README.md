@@ -45,6 +45,8 @@ Current Raygent SDK attach status:
   `{ ref, config }` mapping; omitting it uses the no-network fake provider;
 - `prompt.submit` and `session.prompt` run prompts through that session and
   emit `status.update`, `message.start`, and `message.complete`;
+- prompt RPCs run as long gateway handlers so the stdin reader can still accept
+  `session.interrupt` / `session.abort` while a turn is running;
 - the gateway also maps current public Raygent SDK rendering facts into bounded
   UI events: compact boundaries and SDK errors become status/error events, and
   metadata-only/redacted kernel events become Activity-compatible
@@ -56,13 +58,15 @@ Current Raygent SDK attach status:
 - same-session multi-turn prompt flow is covered by Python and Node-to-Python
   stdio tests;
 - `session.interrupt` and `session.abort` signal Raygent's cooperative abort
-  hook;
+  hook and are covered by a mid-turn gateway dispatch regression test;
 - the gateway answers the core-chat compatibility RPCs the Hermes-derived UI
   calls at startup and during prompt flow: `config.get`, `commands.catalog`,
   `input.detect_drop`, `terminal.resize`, `session.close`,
   `session.active_list`, and `session.title`;
 - `session.active_list` and `session.title` are in-memory shell metadata only,
   not a durable Raygent session catalog or recovery layer;
+- `setup.status` reports the fake-provider dev mode as configured for local
+  no-network use while real provider credential setup remains staged;
 - the seed keeps `tools="none"` and `context="none"` until later permission and
   tool waves add explicit operator controls.
 

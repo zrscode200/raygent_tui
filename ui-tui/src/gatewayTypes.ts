@@ -126,6 +126,8 @@ export interface ConfigSetResponse {
 
 export interface SetupStatusResponse {
   provider_configured?: boolean
+  provider_mode?: 'fake' | 'real' | string
+  real_provider_configured?: boolean
 }
 
 // ── Session lifecycle ────────────────────────────────────────────────

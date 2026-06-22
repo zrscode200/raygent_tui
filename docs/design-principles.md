@@ -46,6 +46,9 @@ the gateway protocol.
 RTUIH-003 makes one bounded rich surface live: completed assistant messages,
 compact-boundary/result status, and metadata-only/redacted kernel events can
 render as Activity detail. This is not permission to invent runtime truth.
+RTUIH-003P1 adds the transport requirement that prompt work must not block the
+gateway reader: interrupt/abort control RPCs need to reach Raygent while a turn
+is still running.
 
 Live token deltas, live reasoning deltas, true Raygent tool
 start/progress/complete events, permission prompts, model/session overlays,

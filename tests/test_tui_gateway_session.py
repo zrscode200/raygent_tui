@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import asyncio
+import threading
 import tempfile
+import time
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +14,16 @@ from typing import Any
 
 from tui_gateway.server import GatewayServer
 from tui_gateway.session import GatewaySessionManager, StaticGatewayProvider
+
+
+def _wait_for_response(frames: list[dict[str, Any]], req_id: int, timeout: float = 2.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for frame in frames:
+            if frame.get("id") == req_id:
+                return frame
+        time.sleep(0.01)
+    raise AssertionError(f"timed out waiting for response id {req_id}: {frames!r}")
 
 
 @dataclass
@@ -95,6 +108,38 @@ class FakeRaygentSession:
         if self.close_failure is not None:
             raise self.close_failure
         self.closed = True
+
+
+class AbortAwareSlowSession(FakeRaygentSession):
+    def __init__(
+        self,
+        *,
+        session_id: str,
+        model: str,
+        cwd: str,
+    ) -> None:
+        super().__init__(session_id=session_id, model=model, cwd=cwd)
+        self.prompt_started = threading.Event()
+        self.prompt_finished = threading.Event()
+
+    async def run_until_result(self, prompt: str, *, callbacks: object | None = None) -> object:
+        _ = callbacks
+        self.prompts.append(prompt)
+        self.prompt_started.set()
+        deadline = time.monotonic() + 2
+        while not self.aborted and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        if not self.aborted:
+            raise TimeoutError("abort was not delivered while prompt was running")
+        self.prompt_finished.set()
+
+        @dataclass(frozen=True)
+        class Result:
+            type: str = "result"
+            subtype: str = "error_aborted"
+            result: str = "interrupted"
+
+        return Result()
 
 
 class GatewaySessionLifecycleTests(unittest.TestCase):
@@ -287,6 +332,132 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(abort_response["result"], {"ok": True, "session_id": "session-3"})
         self.assertTrue(session.aborted)
 
+    def test_async_prompt_dispatch_allows_mid_turn_interrupt(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = AbortAwareSlowSession(
+            session_id="session-interrupt",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+        )
+        server = GatewayServer(
+            event_sink=frames.append,
+            response_sink=frames.append,
+            async_long_handlers=True,
+            session_manager=GatewaySessionManager(create_raygent=lambda **_kwargs: session),
+        )
+        self.addCleanup(server.close)
+
+        create_response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "session-interrupt", "model": "demo-model"},
+            }
+        )
+        prompt_response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session.prompt",
+                "params": {"session_id": "session-interrupt", "prompt": "please wait"},
+            }
+        )
+
+        self.assertEqual(create_response["result"]["session_id"], "session-interrupt")
+        self.assertIsNone(prompt_response)
+        self.assertTrue(session.prompt_started.wait(2), "prompt did not start")
+
+        active_while_running = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session.active_list",
+                "params": {"current_session_id": "session-interrupt"},
+            }
+        )
+        interrupt_response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "session.interrupt",
+                "params": {"session_id": "session-interrupt"},
+            }
+        )
+
+        self.assertEqual(
+            active_while_running["result"]["sessions"][0]["status"],
+            "working",
+        )
+        self.assertEqual(
+            interrupt_response["result"],
+            {"ok": True, "session_id": "session-interrupt"},
+        )
+        self.assertTrue(session.aborted)
+        self.assertTrue(session.prompt_finished.wait(2), "prompt did not observe abort")
+
+        completed_response = _wait_for_response(frames, 2)
+        self.assertEqual(completed_response["result"]["subtype"], "error_aborted")
+        self.assertEqual(completed_response["result"]["result"], "interrupted")
+
+    def test_async_prompt_dispatch_rejects_same_session_concurrent_prompt(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = AbortAwareSlowSession(
+            session_id="session-concurrent",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+        )
+        server = GatewayServer(
+            event_sink=frames.append,
+            response_sink=frames.append,
+            async_long_handlers=True,
+            session_manager=GatewaySessionManager(create_raygent=lambda **_kwargs: session),
+        )
+        self.addCleanup(server.close)
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "session-concurrent", "model": "demo-model"},
+            }
+        )
+
+        first = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session.prompt",
+                "params": {"session_id": "session-concurrent", "prompt": "first"},
+            }
+        )
+        self.assertIsNone(first)
+        self.assertTrue(session.prompt_started.wait(2), "prompt did not start")
+        second = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session.prompt",
+                "params": {"session_id": "session-concurrent", "prompt": "second"},
+            }
+        )
+        self.assertIsNone(second)
+
+        second_response = _wait_for_response(frames, 3)
+        self.assertEqual(second_response["error"]["code"], -32000)
+        self.assertIn("already has a running prompt", second_response["error"]["message"])
+
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "session.abort",
+                "params": {"session_id": "session-concurrent"},
+            }
+        )
+        self.assertTrue(session.prompt_finished.wait(2), "prompt did not finish")
+        _wait_for_response(frames, 2)
+
     def test_core_chat_config_catalog_drop_and_resize_rpcs_are_safe_defaults(self) -> None:
         server = GatewayServer()
 
@@ -338,6 +509,14 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "params": {"key": "indicator"},
             }
         )
+        setup = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "setup.status",
+                "params": {},
+            }
+        )
 
         display = full_config["result"]["config"]["display"]
         self.assertFalse(display["tui_auto_resume_recent"])
@@ -349,6 +528,14 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(resized["result"], {"ok": True})
         self.assertEqual(mtime["result"], {"mtime": 0})
         self.assertEqual(indicator["result"], {"display": "dots", "value": "dots"})
+        self.assertEqual(
+            setup["result"],
+            {
+                "provider_configured": True,
+                "provider_mode": "fake",
+                "real_provider_configured": False,
+            },
+        )
 
     def test_session_title_active_list_and_close_are_in_memory_shell_metadata(self) -> None:
         sessions: dict[str, FakeRaygentSession] = {}

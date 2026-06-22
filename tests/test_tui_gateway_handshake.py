@@ -36,6 +36,18 @@ class DispatchHandshakeTests(unittest.TestCase):
         resp = dispatch({"jsonrpc": "2.0", "method": "nope", "id": 3})
         self.assertEqual(resp["error"]["code"], -32601)
 
+    def test_invalid_params_returns_json_rpc_error(self) -> None:
+        resp = dispatch(
+            {
+                "jsonrpc": "2.0",
+                "method": "gateway.ping",
+                "params": "not-an-object",
+                "id": 4,
+            }
+        )
+        self.assertEqual(resp["id"], 4)
+        self.assertEqual(resp["error"]["code"], -32602)
+
     def test_notification_gets_no_response(self) -> None:
         self.assertIsNone(dispatch({"jsonrpc": "2.0", "method": "gateway.ping"}))
 

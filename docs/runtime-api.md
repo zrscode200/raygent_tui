@@ -37,8 +37,12 @@ python -m tui_gateway.entry
 ```
 
 The gateway emits one `gateway.ready` event, then reads one JSON-RPC request per
-stdin line and writes responses/events to stdout. Stderr is captured by the UI
-as diagnostic log input; malformed stdout is treated as protocol noise.
+stdin line and writes responses/events to stdout. Prompt RPCs are dispatched as
+long-running worker-backed handlers so the stdin reader can continue accepting
+fast control RPCs such as `session.interrupt` and `session.abort` while a turn is
+running. Stderr is captured by the UI as diagnostic log input; malformed stdout
+is treated as protocol noise. Response and event writes are newline-delimited
+JSON frames guarded by the gateway transport lock.
 
 ## Implemented RPC Surface
 
@@ -46,7 +50,8 @@ Core process:
 
 - `gateway.ping`
 - `gateway.info`
-- `setup.status`
+- `setup.status`, currently reporting fake-provider dev mode as configured for
+  local no-network sessions while real provider configuration remains staged
 
 Configuration and startup compatibility:
 
@@ -65,6 +70,10 @@ Session lifecycle:
 - `session.title`;
 - `session.interrupt`;
 - `session.abort`.
+
+`session.interrupt` and `session.abort` signal Raygent's cooperative abort hook.
+The gateway keeps these control RPCs on the reader thread while prompt work runs
+in a long-handler worker, so they can be processed mid-turn.
 
 Prompt flow:
 
@@ -110,6 +119,11 @@ synthetic progress by id before legacy name fallback. Those UI capabilities are
 not claims that the current Raygent gateway emits true live tool-progress
 events yet.
 
+Assistant content rendering is conservative: string content and explicit
+`type: "text"` content blocks may display; typeless mapping blocks, thinking
+blocks, tool-use blocks, provider payloads, and internal stream payloads do not
+display by default.
+
 ## Session Metadata
 
 `GatewaySessionManager` keeps an in-memory map of currently attached sessions.
@@ -120,11 +134,16 @@ It records:
 - created/last-active timestamps;
 - approximate message count for UI listing;
 - transient title.
+- running status for the current in-process prompt.
 
 This is not a durable session index. It is only the current gateway process's
 view of sessions it created. `session.resume`, `session.activate`, and durable
 most-recent recovery are intentionally not implemented in the current RTUIH
 gateway.
+
+Only one prompt may run per gateway session at a time. A second prompt submitted
+for the same session while one is running is rejected instead of racing two
+Raygent runs through one session object.
 
 ## Rendering Safety
 

@@ -13,8 +13,8 @@ fork or a parallel runtime.
 
 ## Current State
 
-RTUIH-003 establishes the first rendering-depth pass over the usable core-chat
-shell:
+RTUIH-003P1 applies the first gateway-runtime correctness patch over the
+RTUIH-003 rendering-depth shell:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
@@ -29,6 +29,11 @@ shell:
   `session.interrupt`/`session.abort`, `session.close`,
   `session.active_list`, `session.title`, `input.detect_drop`, and
   `terminal.resize`.
+- Prompt RPCs are dispatched as long-running gateway work so the stdin reader
+  stays live. `session.interrupt` and `session.abort` can reach Raygent's
+  cooperative abort hook while a prompt is still running.
+- `setup.status` reports the current fake-provider dev mode as configured for
+  local no-network use; real provider credentials remain staged.
 - Provider injection is optional and supports either an import string or a
   structured `{ ref, config }` mapping. Omitting it uses the no-network fake
   provider.
@@ -37,6 +42,8 @@ shell:
   and metadata-only/redacted kernel activity are live today.
 - Compact-boundary and metadata-only kernel activity render as turn Activity
   detail, not main-chat transcript log spam.
+- The rendering mapper displays only explicit `type: "text"` assistant content
+  blocks; typeless blocks stay hidden by default.
 - The UI event contract accepts `tool.progress` with optional `tool_id` and
   keeps same-name synthetic tool progress routed safely for future public
   Raygent tool stream support.

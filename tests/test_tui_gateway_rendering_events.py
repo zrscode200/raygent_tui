@@ -54,7 +54,23 @@ class RenderingEventMapperTests(unittest.TestCase):
 
         self.assertEqual(started.type, "message.start")
         self.assertEqual(completed.type, "message.complete")
-        self.assertEqual(completed.payload, {"text": "visible legacy-text"})
+        self.assertEqual(completed.payload, {"text": "visible"})
+
+    def test_assistant_message_requires_explicit_text_block_type(self) -> None:
+        [_started, completed] = sdk_message_to_ui_events(
+            MessageLike(
+                type="assistant",
+                message={
+                    "role": "assistant",
+                    "content": [
+                        {"text": "typeless text must stay hidden"},
+                        {"type": "", "text": "empty type must stay hidden"},
+                    ],
+                },
+            )
+        )
+
+        self.assertEqual(completed.payload, {"text": ""})
 
     def test_assistant_mapping_content_is_not_treated_as_iterable_text(self) -> None:
         [_started, completed] = sdk_message_to_ui_events(

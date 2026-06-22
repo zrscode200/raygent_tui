@@ -8,6 +8,8 @@ gated until Raygent exposes a public stream surface.
 
 from __future__ import annotations
 
+import concurrent.futures
+import os
 from collections.abc import Callable, Mapping
 from typing import Any, Optional
 
@@ -22,12 +24,22 @@ from tui_gateway.session import GatewaySessionManager
 GATEWAY_NAME = "raygent"
 PROTOCOL_VERSION = "0"
 GatewayEventSink = Callable[[dict[str, Any]], None]
+GatewayResponseSink = Callable[[dict[str, Any]], object]
 CORE_CHAT_CAPABILITIES = [
     "session.lifecycle",
     "assistant.message_events",
     "core_chat.compatibility",
     "kernel.metadata_activity",
 ]
+_LONG_HANDLER_METHODS = frozenset({"session.prompt", "prompt.submit"})
+
+
+def _rpc_pool_workers() -> int:
+    raw = os.environ.get("RAYGENT_TUI_RPC_POOL_WORKERS")
+    try:
+        return max(2, int(raw or "4"))
+    except (TypeError, ValueError):
+        return 4
 
 
 def event_frame(
@@ -73,10 +85,26 @@ class GatewayServer:
         self,
         *,
         event_sink: GatewayEventSink | None = None,
+        response_sink: GatewayResponseSink | None = None,
         session_manager: GatewaySessionManager | None = None,
+        async_long_handlers: bool = False,
+        executor: concurrent.futures.Executor | None = None,
     ) -> None:
         self._event_sink = event_sink
+        self._response_sink = response_sink
         self._session_manager = session_manager or GatewaySessionManager()
+        self._async_long_handlers = async_long_handlers
+        self._executor = (
+            executor
+            if executor is not None
+            else concurrent.futures.ThreadPoolExecutor(
+                max_workers=_rpc_pool_workers(),
+                thread_name_prefix="raygent-tui-rpc",
+            )
+            if async_long_handlers
+            else None
+        )
+        self._owns_executor = executor is None and self._executor is not None
 
     def dispatch(self, req: Any) -> Optional[dict[str, Any]]:
         """Handle one parsed JSON-RPC request.
@@ -90,9 +118,53 @@ class GatewayServer:
         method = req.get("method")
         req_id = req.get("id")
         is_notification = "id" not in req
+        if self._should_dispatch_async(method):
+            assert self._executor is not None
+            self._executor.submit(self._dispatch_and_emit_response, req)
+            return None
 
         try:
-            response = self._dispatch_method(method, _params(req))
+            params = _params(req)
+        except ValueError as exc:
+            return None if is_notification else _error(req_id, -32602, str(exc))
+        return self._dispatch_sync(method, params, req_id, is_notification)
+
+    def close(self) -> None:
+        """Release owned background dispatch resources without waiting on runs."""
+
+        if self._owns_executor and self._executor is not None:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+
+    def _should_dispatch_async(self, method: object) -> bool:
+        return (
+            self._async_long_handlers
+            and self._response_sink is not None
+            and method in _LONG_HANDLER_METHODS
+            and self._executor is not None
+        )
+
+    def _dispatch_and_emit_response(self, req: dict[str, Any]) -> None:
+        method = req.get("method")
+        req_id = req.get("id")
+        is_notification = "id" not in req
+        try:
+            params = _params(req)
+        except ValueError as exc:
+            resp = None if is_notification else _error(req_id, -32602, str(exc))
+        else:
+            resp = self._dispatch_sync(method, params, req_id, is_notification)
+        if resp is not None and self._response_sink is not None:
+            self._response_sink(resp)
+
+    def _dispatch_sync(
+        self,
+        method: object,
+        params: Mapping[str, Any],
+        req_id: Any,
+        is_notification: bool,
+    ) -> Optional[dict[str, Any]]:
+        try:
+            response = self._dispatch_method(method, params)
         except ValueError as exc:
             return None if is_notification else _error(req_id, -32602, str(exc))
         except LookupError as exc:
@@ -127,7 +199,11 @@ class GatewayServer:
             }
 
         if method == "setup.status":
-            return {"provider_configured": True}
+            return {
+                "provider_configured": True,
+                "provider_mode": "fake",
+                "real_provider_configured": False,
+            }
 
         if method == "config.get":
             return _config_get(params)

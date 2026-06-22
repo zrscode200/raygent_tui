@@ -152,7 +152,7 @@ def _display_text_from_message(message: object) -> str:
 
 def _display_text_from_block(block: Mapping[str, object]) -> str:
     block_type = block.get("type")
-    if block_type not in (None, "", "text"):
+    if block_type != "text":
         return ""
     text = block.get("text")
     return text if isinstance(text, str) else ""

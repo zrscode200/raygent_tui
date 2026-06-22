@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import importlib
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -58,6 +59,7 @@ class GatewaySessionRecord:
     last_active_at: float
     message_count: int = 0
     title: str = ""
+    running: bool = False
 
 
 class StaticGatewayProvider:
@@ -127,6 +129,7 @@ class GatewaySessionManager:
         self._provider_resolver = provider_resolver or resolve_provider
         self._sessions: dict[str, GatewaySessionRecord] = {}
         self._active_session_id: str | None = None
+        self._lock = threading.RLock()
 
     @property
     def has_active_session(self) -> bool:
@@ -164,8 +167,9 @@ class GatewaySessionManager:
             created_at=now,
             last_active_at=now,
         )
-        self._sessions[resolved_session_id] = record
-        self._active_session_id = resolved_session_id
+        with self._lock:
+            self._sessions[resolved_session_id] = record
+            self._active_session_id = resolved_session_id
         return record
 
     def prompt(
@@ -179,21 +183,31 @@ class GatewaySessionManager:
         text = _non_empty_str(params.get("text")) or _non_empty_str(params.get("prompt"))
         if not text:
             raise ValueError("prompt text is required")
-        record = self._record_for(_non_empty_str(params.get("session_id")))
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+            if record.running:
+                raise RuntimeError("session already has a running prompt")
+            record.running = True
         callbacks = _run_callbacks(on_message, on_kernel_event)
-        result = _run_blocking(_run_until_result(record.session, text, callbacks=callbacks))
-        record.message_count += 2
-        record.last_active_at = time.time()
-        return {
-            "ok": True,
-            "session_id": record.session_id,
-            "subtype": getattr(result, "subtype", None),
-            "result": getattr(result, "result", None),
-        }
+        try:
+            result = _run_blocking(_run_until_result(record.session, text, callbacks=callbacks))
+            with self._lock:
+                record.message_count += 2
+            return {
+                "ok": True,
+                "session_id": record.session_id,
+                "subtype": getattr(result, "subtype", None),
+                "result": getattr(result, "result", None),
+            }
+        finally:
+            with self._lock:
+                record.running = False
+                record.last_active_at = time.time()
 
     def abort(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
-        record = self._record_for(_non_empty_str(params.get("session_id")))
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
         abort = getattr(record.session, "abort", None)
         if callable(abort):
             abort()
@@ -208,54 +222,58 @@ class GatewaySessionManager:
 
     def close(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
-        target = _non_empty_str(params.get("session_id")) or self._active_session_id
+        with self._lock:
+            target = _non_empty_str(params.get("session_id")) or self._active_session_id
+            record = self._sessions.get(target) if target else None
         if not target:
             return {"ok": True, "closed": False}
-        record = self._sessions.get(target)
         if record is None:
             return {"ok": True, "closed": False}
         _close_attached_session(record.session)
-        self._sessions.pop(target, None)
-        if self._active_session_id == target:
-            self._active_session_id = next(iter(self._sessions), None)
+        with self._lock:
+            self._sessions.pop(target, None)
+            if self._active_session_id == target:
+                self._active_session_id = next(iter(self._sessions), None)
         return {"ok": True, "closed": True}
 
     def active_list(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
-        current = _non_empty_str(params.get("current_session_id")) or self._active_session_id
-        sessions = [
-            {
-                "current": record.session_id == current,
-                "id": record.session_id,
-                "last_active": record.last_active_at,
-                "message_count": record.message_count,
-                "model": record.info.model,
-                "preview": "",
-                "session_key": record.session_id,
-                "started_at": record.created_at,
-                "status": "idle",
-                "title": record.title,
-            }
-            for record in sorted(
-                self._sessions.values(),
-                key=lambda item: item.last_active_at,
-                reverse=True,
-            )
-        ]
+        with self._lock:
+            current = _non_empty_str(params.get("current_session_id")) or self._active_session_id
+            sessions = [
+                {
+                    "current": record.session_id == current,
+                    "id": record.session_id,
+                    "last_active": record.last_active_at,
+                    "message_count": record.message_count,
+                    "model": record.info.model,
+                    "preview": "",
+                    "session_key": record.session_id,
+                    "started_at": record.created_at,
+                    "status": "working" if record.running else "idle",
+                    "title": record.title,
+                }
+                for record in sorted(
+                    self._sessions.values(),
+                    key=lambda item: item.last_active_at,
+                    reverse=True,
+                )
+            ]
         return {"sessions": sessions}
 
     def title(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
-        record = self._record_for(_non_empty_str(params.get("session_id")))
-        title = _non_empty_str(params.get("title"))
-        if title is not None:
-            record.title = title
-            record.last_active_at = time.time()
-        return {
-            "pending": False,
-            "session_key": record.session_id,
-            "title": record.title,
-        }
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+            title = _non_empty_str(params.get("title"))
+            if title is not None:
+                record.title = title
+                record.last_active_at = time.time()
+            return {
+                "pending": False,
+                "session_key": record.session_id,
+                "title": record.title,
+            }
 
     def _record_for(self, session_id: str | None) -> GatewaySessionRecord:
         selected = session_id or self._active_session_id
