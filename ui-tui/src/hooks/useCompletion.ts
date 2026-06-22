@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { localSlashCompletions } from '../app/slash/completion.js'
 import type { CompletionItem } from '../app/interfaces.js'
 import { looksLikeSlashCommand } from '../domain/slash.js'
 import type { GatewayClient } from '../gatewayClient.js'
@@ -11,8 +12,8 @@ const TAB_PATH_RE = /((?:["']?(?:[A-Za-z]:[\\/]|\.{1,2}\/|~\/|\/|@|[^"'`\s]+\/))
 export function completionRequestForInput(
   input: string
 ):
-  | { method: 'complete.path'; params: { word: string }; replaceFrom: number }
-  | { method: 'complete.slash'; params: { text: string }; replaceFrom: number }
+  | { kind: 'gateway.path'; method: 'complete.path'; params: { word: string }; replaceFrom: number }
+  | { items: CompletionItem[]; kind: 'local.slash'; replaceFrom: number }
   | null {
   const isSlashCommand = looksLikeSlashCommand(input)
   const pathWord = isSlashCommand ? null : (input.match(TAB_PATH_RE)?.[1] ?? null)
@@ -28,10 +29,13 @@ export function completionRequestForInput(
   }
 
   if (isSlashCommand) {
-    return { method: 'complete.slash', params: { text: input }, replaceFrom: 1 }
+    const local = localSlashCompletions(input)
+
+    return local ? { ...local, kind: 'local.slash' } : null
   }
 
   return {
+    kind: 'gateway.path',
     method: 'complete.path',
     params: { word: pathWord! },
     replaceFrom: input.length - pathWord!.length
@@ -71,6 +75,14 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
       return
     }
 
+    if (request.kind === 'local.slash') {
+      setCompletions(request.items)
+      setCompIdx(0)
+      setCompReplace(request.replaceFrom)
+
+      return
+    }
+
     const t = setTimeout(() => {
       if (ref.current !== input) {
         return
@@ -86,7 +98,7 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
 
           setCompletions(r?.items ?? [])
           setCompIdx(0)
-          setCompReplace(request.method === 'complete.slash' ? (r?.replace_from ?? 1) : request.replaceFrom)
+          setCompReplace(request.replaceFrom)
         })
         .catch((e: unknown) => {
           if (ref.current !== input) {

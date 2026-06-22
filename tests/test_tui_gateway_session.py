@@ -537,6 +537,78 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             },
         )
 
+    def test_complete_path_lists_matching_directory_entries_with_bounds(self) -> None:
+        server = GatewayServer()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "alpha.txt").write_text("a", encoding="utf-8")
+            (root / "apple").mkdir()
+            (root / "beta.txt").write_text("b", encoding="utf-8")
+            (root / ".hidden").write_text("h", encoding="utf-8")
+
+            result = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "complete.path",
+                    "params": {"cwd": tmp, "word": "./a"},
+                }
+            )
+
+        self.assertEqual(
+            result["result"],
+            {
+                "items": [
+                    {"display": "alpha.txt", "meta": "", "text": "./alpha.txt"},
+                    {"display": "apple/", "meta": "dir", "text": "./apple/"},
+                ]
+            },
+        )
+
+    def test_complete_path_handles_missing_and_context_tokens_without_tracebacks(self) -> None:
+        server = GatewayServer()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "complete.path",
+                    "params": {"cwd": tmp, "word": "./missing/file"},
+                }
+            )
+            context = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "complete.path",
+                    "params": {"cwd": tmp, "word": "@file"},
+                }
+            )
+
+        self.assertEqual(missing["result"], {"items": []})
+        self.assertEqual(context["result"], {"items": []})
+
+    def test_complete_path_caps_result_count(self) -> None:
+        server = GatewayServer()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(35):
+                (root / f"match-{i:02d}.txt").write_text("x", encoding="utf-8")
+
+            result = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "complete.path",
+                    "params": {"cwd": tmp, "word": "./match"},
+                }
+            )
+
+        self.assertEqual(len(result["result"]["items"]), 30)
+
     def test_session_title_active_list_and_close_are_in_memory_shell_metadata(self) -> None:
         sessions: dict[str, FakeRaygentSession] = {}
 

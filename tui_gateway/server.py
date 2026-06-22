@@ -32,6 +32,7 @@ CORE_CHAT_CAPABILITIES = [
     "kernel.metadata_activity",
 ]
 _LONG_HANDLER_METHODS = frozenset({"session.prompt", "prompt.submit"})
+_MAX_PATH_COMPLETIONS = 30
 
 
 def _rpc_pool_workers() -> int:
@@ -76,6 +77,78 @@ def _result(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
 
 def _error(req_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "error": {"code": code, "message": message}, "id": req_id}
+
+
+def _completion_cwd(params: Mapping[str, Any]) -> str:
+    raw = params.get("cwd")
+    cwd = raw if isinstance(raw, str) and raw else os.getcwd()
+    return cwd if os.path.isdir(cwd) else os.getcwd()
+
+
+def _split_completion_word(word: str) -> tuple[str, str]:
+    if word.endswith(("/", os.sep)):
+        return word, ""
+
+    normalized = word.replace("\\", "/")
+    slash = normalized.rfind("/")
+    if slash < 0:
+        return "", word
+
+    return word[: slash + 1], word[slash + 1 :]
+
+
+def _completion_search_dir(cwd: str, typed_dir: str) -> str:
+    if not typed_dir:
+        return cwd
+    if typed_dir.startswith("~"):
+        return os.path.expanduser(typed_dir)
+    if os.path.isabs(typed_dir):
+        return typed_dir
+    return os.path.abspath(os.path.join(cwd, typed_dir))
+
+
+def _complete_path(params: Mapping[str, Any]) -> dict[str, Any]:
+    raw = params.get("word", "")
+    if not isinstance(raw, str) or not raw or raw.startswith("@"):
+        return {"items": []}
+
+    cwd = _completion_cwd(params)
+    typed_dir, match = _split_completion_word(raw)
+    search_dir = _completion_search_dir(cwd, typed_dir)
+
+    if not os.path.isdir(search_dir):
+        return {"items": []}
+
+    items: list[dict[str, str]] = []
+    match_lower = match.lower()
+    show_hidden = match.startswith(".")
+
+    try:
+        entries = sorted(os.listdir(search_dir))
+    except OSError:
+        return {"items": []}
+
+    for entry in entries:
+        if entry.startswith(".") and not show_hidden:
+            continue
+        if match and not entry.lower().startswith(match_lower):
+            continue
+
+        full = os.path.join(search_dir, entry)
+        is_dir = os.path.isdir(full)
+        suffix = "/" if is_dir else ""
+        items.append(
+            {
+                "display": f"{entry}{suffix}",
+                "meta": "dir" if is_dir else "",
+                "text": f"{typed_dir}{entry}{suffix}",
+            }
+        )
+
+        if len(items) >= _MAX_PATH_COMPLETIONS:
+            break
+
+    return {"items": items}
 
 
 class GatewayServer:
@@ -216,6 +289,9 @@ class GatewayServer:
                 "skill_count": 0,
                 "sub": {},
             }
+
+        if method == "complete.path":
+            return _complete_path(params)
 
         if method == "input.detect_drop":
             return {"matched": False}
