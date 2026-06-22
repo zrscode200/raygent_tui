@@ -91,7 +91,10 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "params": {
                     "cwd": "/tmp/raygent-tui",
                     "model": "demo-model",
-                    "provider": "tui_gateway.session:StaticGatewayProvider",
+                    "provider": {
+                        "config": {"response_text": "configured fake provider"},
+                        "ref": "tui_gateway.session:StaticGatewayProvider",
+                    },
                     "provider_profile": "fake",
                     "session_id": "session-1",
                 },
@@ -106,6 +109,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(captured["tools"], "none")
         self.assertEqual(captured["context"], "none")
         self.assertIsInstance(captured["provider"], StaticGatewayProvider)
+        self.assertEqual(captured["provider"].response_text, "configured fake provider")
 
         [event] = frames
         self.assertEqual(event["method"], "event")

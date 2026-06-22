@@ -1,9 +1,9 @@
 """`python -m tui_gateway.entry` — the Raygent TUI gateway process.
 
-RTUIH-000 skeleton: emit `gateway.ready`, then read newline-delimited JSON-RPC
-requests from stdin, dispatch each, and write the response. No Raygent attach,
-no event streaming yet (RTUIH-001). Signal handling, crash logging, and a
-WebSocket transport are deliberately deferred.
+Emit `gateway.ready`, then read newline-delimited JSON-RPC requests from stdin,
+dispatch each against a stateful Raygent gateway server, and write responses or
+events. Signal handling, crash logging, and a WebSocket transport are
+deliberately deferred.
 """
 
 from __future__ import annotations

@@ -39,6 +39,8 @@ Current Raygent SDK attach status:
   fake-provider-safe defaults;
 - `session.create` emits `session.info` with the minimal Ink `SessionInfo`
   payload (`model`, `skills`, `tools`) and optional safe scalar facts;
+- provider injection is optional and supports either an import string or
+  `{ ref, config }` mapping; omitting it uses the no-network fake provider;
 - `prompt.submit` and `session.prompt` run one prompt through that session and
   emit `status.update`, `message.start`, and `message.complete`;
 - `session.interrupt` and `session.abort` signal Raygent's cooperative abort

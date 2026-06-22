@@ -1,8 +1,8 @@
 """Request dispatch for the Raygent TUI gateway.
 
-Answers gateway handshake requests and owns the small RTUIH-001 Raygent SDK
-session lifecycle. Rich assistant/tool event streaming is layered on this
-session boundary in later RTUIH-001 waves.
+Answers gateway handshake requests, owns the small RTUIH-001 Raygent SDK
+session lifecycle, and bridges assistant callback messages into UI events.
+Richer tool/reasoning streaming is layered on this session boundary later.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ def ready_event() -> dict[str, Any]:
             "gateway": GATEWAY_NAME,
             "protocol": PROTOCOL_VERSION,
             "version": GATEWAY_VERSION,
-            "capabilities": ["session.lifecycle"],
+            "capabilities": ["session.lifecycle", "assistant.message_events"],
         },
     )
 
@@ -109,7 +109,7 @@ class GatewayServer:
                 "protocol": PROTOCOL_VERSION,
                 "version": GATEWAY_VERSION,
                 "attached": self._session_manager.has_active_session,
-                "capabilities": ["session.lifecycle"],
+                "capabilities": ["session.lifecycle", "assistant.message_events"],
             }
 
         if method == "setup.status":

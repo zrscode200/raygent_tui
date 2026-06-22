@@ -1,8 +1,8 @@
 """Raygent SDK session lifecycle for the TUI gateway.
 
-This stays deliberately narrow for RTUIH-001A: create one headless Raygent
-session with fake-provider-safe defaults, submit a prompt, and signal abort.
-Rich message/tool event forwarding lands in later RTUIH-001 waves.
+This stays deliberately narrow for RTUIH-001: create one headless Raygent
+session with fake-provider-safe defaults, submit prompts, signal abort, and
+bridge assistant callback messages into the gateway event protocol.
 """
 
 from __future__ import annotations
@@ -56,6 +56,9 @@ class GatewaySessionRecord:
 class StaticGatewayProvider:
     """No-network local provider used until callers inject a real provider."""
 
+    def __init__(self, response_text: str | None = None) -> None:
+        self.response_text = response_text.strip() if isinstance(response_text, str) else ""
+
     async def complete(self, request: object) -> object:
         from raygent_harness.core.messages import (
             assistant_message,
@@ -65,7 +68,8 @@ class StaticGatewayProvider:
         count = len(getattr(request, "messages", ()) or ())
         return model_response_from_message_param(
             assistant_message(
-                f"Raygent gateway session is connected. I saw {count} message(s)."
+                self.response_text
+                or f"Raygent gateway session is connected. I saw {count} message(s)."
             )
         )
 
@@ -207,21 +211,39 @@ class GatewaySessionManager:
 def resolve_provider(spec: object | None) -> object:
     if spec is None:
         return StaticGatewayProvider()
+    if isinstance(spec, Mapping):
+        ref = _provider_ref_from_mapping(spec)
+        config = spec.get("config", {})
+        if config is None:
+            config = {}
+        if not isinstance(config, Mapping):
+            raise TypeError("provider config must be an object")
+        if ref is None:
+            return StaticGatewayProvider(**dict(config))
+        return _provider_from_ref(ref, config)
     if not isinstance(spec, str):
         return spec
 
     ref = spec.strip()
     if not ref:
         return StaticGatewayProvider()
+    return _provider_from_ref(ref, {})
+
+
+def _provider_from_ref(ref: str, config: Mapping[str, Any]) -> object:
     target = _load_ref(ref)
     if isinstance(target, type):
-        created = target()
+        created = target(**dict(config))
         if _looks_like_provider(created):
             return created
     if _looks_like_provider(target):
+        if config:
+            raise TypeError(
+                f"provider config cannot be applied to provider instance: {ref}"
+            )
         return target
     if callable(target):
-        created = target()
+        created = target(**dict(config))
         if _looks_like_provider(created):
             return created
     raise TypeError(f"provider reference does not resolve to a Raygent model provider: {ref}")
@@ -284,6 +306,14 @@ def _load_ref(ref: str) -> object:
     for part in attr.split("."):
         target = getattr(target, part)
     return target
+
+
+def _provider_ref_from_mapping(spec: Mapping[str, Any]) -> str | None:
+    for key in ("ref", "import", "import_path", "path"):
+        value = spec.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
 
 
 def _looks_like_provider(value: object) -> bool:
