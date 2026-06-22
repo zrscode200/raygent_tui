@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -55,6 +55,7 @@ _FALLBACK_PROVIDER_PROFILES: dict[str, dict[str, str | None]] = {
         "provider_sdk_policy": "optional RTUI factory; lazy Anthropic SDK client",
     },
 }
+_MAX_LIVE_TRANSCRIPT_MESSAGES = 200
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,7 @@ class GatewaySessionRecord:
     created_at: float
     last_active_at: float
     message_count: int = 0
+    messages: list[dict[str, str]] = field(default_factory=list)
     title: str = ""
     running: bool = False
 
@@ -226,12 +228,15 @@ class GatewaySessionManager:
             record = self._record_for(_non_empty_str(params.get("session_id")))
             if record.running:
                 raise RuntimeError("session already has a running prompt")
+            _append_transcript_message(record, "user", text)
             record.running = True
         callbacks = _run_callbacks(on_message, on_kernel_event)
         try:
             result = _run_blocking(_run_until_result(record.session, text, callbacks=callbacks))
             with self._lock:
-                record.message_count += 2
+                if not record.messages or record.messages[-1].get("role") == "user":
+                    _append_transcript_message(record, "assistant", getattr(result, "result", None))
+                record.message_count = len(record.messages)
             return {
                 "ok": True,
                 "session_id": record.session_id,
@@ -259,6 +264,15 @@ class GatewaySessionManager:
             set_abort()
         return {"ok": True, "session_id": record.session_id}
 
+    def record_assistant_message(self, session_id: str | None, text: object) -> None:
+        if not session_id:
+            return
+        with self._lock:
+            record = self._sessions.get(session_id)
+            if record is None:
+                return
+            _append_transcript_message(record, "assistant", text)
+
     def close(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
         with self._lock:
@@ -284,9 +298,9 @@ class GatewaySessionManager:
                     "current": record.session_id == current,
                     "id": record.session_id,
                     "last_active": record.last_active_at,
-                    "message_count": record.message_count,
+                    "message_count": len(record.messages),
                     "model": record.info.model,
-                    "preview": "",
+                    "preview": _session_preview(record),
                     "session_key": record.session_id,
                     "started_at": record.created_at,
                     "status": "working" if record.running else "idle",
@@ -299,6 +313,74 @@ class GatewaySessionManager:
                 )
             ]
         return {"sessions": sessions}
+
+    def activate(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+            self._active_session_id = record.session_id
+            record.last_active_at = time.time()
+            return _activation_payload(record)
+
+    def list_sessions(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        _ = params
+        return {
+            "sessions": [],
+            "warning": (
+                "durable session history is staged; current gateway exposes "
+                "live process sessions through session.active_list"
+            ),
+        }
+
+    def most_recent(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        _ = params
+        with self._lock:
+            record = (
+                self._sessions.get(self._active_session_id)
+                if self._active_session_id
+                else None
+            )
+            if record is None:
+                return {"session_id": None, "source": "live"}
+            return {
+                "session_id": record.session_id,
+                "source": "live",
+                "started_at": record.created_at,
+                "title": record.title,
+            }
+
+    def resume(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        session_id = _non_empty_str(params.get("session_id"))
+        if not session_id:
+            raise ValueError("session_id is required")
+        with self._lock:
+            record = self._sessions.get(session_id)
+            if record is None:
+                raise LookupError(
+                    "durable session recovery is staged; only live gateway sessions "
+                    "can be resumed"
+                )
+            self._active_session_id = record.session_id
+            record.last_active_at = time.time()
+            payload = _activation_payload(record)
+            payload["resumed"] = record.session_id
+            return payload
+
+    def delete(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        session_id = _non_empty_str(params.get("session_id"))
+        if not session_id:
+            raise ValueError("session_id is required")
+        with self._lock:
+            if session_id in self._sessions:
+                raise PermissionError(
+                    "live gateway sessions must be closed with session.close"
+                )
+        raise LookupError(
+            "durable session history deletion is staged; no persisted session "
+            "catalog is attached"
+        )
 
     def model_options(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
@@ -372,6 +454,45 @@ class GatewaySessionManager:
                 "Raygent checkout before creating a gateway session"
             ) from exc
         return create_raygent
+
+
+def _activation_payload(record: GatewaySessionRecord) -> dict[str, Any]:
+    return {
+        "session_id": record.session_id,
+        "session_key": record.session_id,
+        "info": record.info.payload(),
+        "messages": [dict(message) for message in record.messages],
+        "message_count": len(record.messages),
+        "running": record.running,
+        "status": "working" if record.running else "idle",
+        "started_at": record.created_at,
+        "inflight": None,
+    }
+
+
+def _append_transcript_message(
+    record: GatewaySessionRecord,
+    role: str,
+    text: object,
+) -> None:
+    if role not in {"assistant", "system", "tool", "user"}:
+        return
+    normalized = _non_empty_str(text)
+    if normalized is None:
+        return
+    record.messages.append({"role": role, "text": normalized})
+    if len(record.messages) > _MAX_LIVE_TRANSCRIPT_MESSAGES:
+        del record.messages[: len(record.messages) - _MAX_LIVE_TRANSCRIPT_MESSAGES]
+    record.message_count = len(record.messages)
+    record.last_active_at = time.time()
+
+
+def _session_preview(record: GatewaySessionRecord) -> str:
+    for message in reversed(record.messages):
+        text = _non_empty_str(message.get("text"))
+        if text is not None:
+            return text[:120]
+    return ""
 
 
 def resolve_provider(spec: object | None) -> object:

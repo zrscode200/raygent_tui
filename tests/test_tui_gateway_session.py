@@ -895,6 +895,160 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         [item] = active_list["result"]["sessions"]
         self.assertEqual(item["id"], "session-close-fails")
 
+    def test_session_activate_switches_live_session_with_bounded_messages(self) -> None:
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+                assistant_text=f"answer for {kwargs['session_id']}",
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "session-a", "model": "model-a"},
+            }
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session.create",
+                "params": {"session_id": "session-b", "model": "model-b"},
+            }
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "prompt.submit",
+                "params": {"session_id": "session-a", "text": "prompt a"},
+            }
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "prompt.submit",
+                "params": {"session_id": "session-b", "text": "prompt b"},
+            }
+        )
+
+        activated = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "session.activate",
+                "params": {"session_id": "session-a"},
+            }
+        )
+        active_list = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "session.active_list",
+                "params": {},
+            }
+        )
+
+        result = activated["result"]
+        self.assertEqual(result["session_id"], "session-a")
+        self.assertEqual(result["session_key"], "session-a")
+        self.assertEqual(result["info"]["model"], "model-a")
+        self.assertEqual(result["status"], "idle")
+        self.assertFalse(result["running"])
+        self.assertIsNone(result["inflight"])
+        self.assertEqual(
+            result["messages"],
+            [
+                {"role": "user", "text": "prompt a"},
+                {"role": "assistant", "text": "answer for session-a"},
+            ],
+        )
+        self.assertEqual(result["message_count"], 2)
+        sessions = {item["id"]: item for item in active_list["result"]["sessions"]}
+        self.assertTrue(sessions["session-a"]["current"])
+        self.assertFalse(sessions["session-b"]["current"])
+        self.assertEqual(sessions["session-a"]["preview"], "answer for session-a")
+
+    def test_session_history_rpcs_are_staged_and_live_only(self) -> None:
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(
+                create_raygent=lambda **kwargs: FakeRaygentSession(
+                    session_id=str(kwargs["session_id"]),
+                    model=str(kwargs["model"]),
+                    cwd=str(kwargs["cwd"]),
+                )
+            ),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "live-session", "model": "demo-model"},
+            }
+        )
+
+        listed = server.dispatch(
+            {"jsonrpc": "2.0", "id": 2, "method": "session.list", "params": {"limit": 200}}
+        )
+        recent = server.dispatch(
+            {"jsonrpc": "2.0", "id": 3, "method": "session.most_recent", "params": {}}
+        )
+        resumed = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "session.resume",
+                "params": {"session_id": "live-session"},
+            }
+        )
+        missing_resume = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "session.resume",
+                "params": {"session_id": "missing-session"},
+            }
+        )
+        live_delete = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "session.delete",
+                "params": {"session_id": "live-session"},
+            }
+        )
+        missing_delete = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "session.delete",
+                "params": {"session_id": "missing-session"},
+            }
+        )
+
+        self.assertEqual(listed["result"]["sessions"], [])
+        self.assertIn("durable session history is staged", listed["result"]["warning"])
+        self.assertEqual(recent["result"]["session_id"], "live-session")
+        self.assertEqual(recent["result"]["source"], "live")
+        self.assertEqual(resumed["result"]["session_id"], "live-session")
+        self.assertEqual(resumed["result"]["resumed"], "live-session")
+        self.assertEqual(resumed["result"]["messages"], [])
+        self.assertEqual(missing_resume["error"]["code"], -32004)
+        self.assertIn("durable session recovery is staged", missing_resume["error"]["message"])
+        self.assertEqual(live_delete["error"]["code"], -32000)
+        self.assertIn("must be closed with session.close", live_delete["error"]["message"])
+        self.assertEqual(missing_delete["error"]["code"], -32004)
+        self.assertIn("deletion is staged", missing_delete["error"]["message"])
+
     def test_prompt_submit_forwards_assistant_message_events(self) -> None:
         frames: list[dict[str, Any]] = []
         session = FakeRaygentSession(

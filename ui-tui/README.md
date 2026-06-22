@@ -62,9 +62,13 @@ Current Raygent SDK attach status:
 - the gateway answers the core-chat compatibility RPCs the Hermes-derived UI
   calls at startup and during prompt flow: `config.get`, `commands.catalog`,
   `input.detect_drop`, `terminal.resize`, `session.close`,
-  `session.active_list`, and `session.title`;
-- `session.active_list` and `session.title` are in-memory shell metadata only,
-  not a durable Raygent session catalog or recovery layer;
+  `session.active_list`, `session.activate`, `session.list`,
+  `session.most_recent`, `session.resume`, `session.delete`, and
+  `session.title`;
+- `session.active_list`, `session.activate`, `session.resume`, and
+  `session.title` use in-memory shell metadata only, not a durable Raygent
+  session catalog or recovery layer. `session.list` returns an empty staged
+  history result and `session.delete` does not claim persisted deletion;
 - `setup.status` reports the fake-provider dev mode as configured for local
   no-network use while real provider credential setup remains staged;
 - `model.options` returns safe static provider/profile metadata for
@@ -78,9 +82,9 @@ Current Raygent SDK attach status:
 Not implemented yet: live token-level deltas, live reasoning deltas, true
 Raygent tool start/progress/complete events, credential save/delete from the
 TUI, real provider activation from the picker, permission prompts, durable
-session recovery, and packaging/launcher polish. Default rendering events must
-not expose hidden reasoning, raw tool input/result bodies, provider payloads,
-content-opt-in kernel data, or raw local paths.
+session history/recovery, and packaging/launcher polish. Default rendering
+events must not expose hidden reasoning, raw tool input/result bodies, provider
+payloads, content-opt-in kernel data, or raw local paths.
 
 ## Running it
 

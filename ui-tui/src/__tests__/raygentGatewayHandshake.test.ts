@@ -249,6 +249,16 @@ describe('Raygent gateway handshake (Node <-> Python)', () => {
       })
       await waitForFrame(frame => frame.id === 4)
 
+      writeFrame({
+        id: 5,
+        jsonrpc: '2.0',
+        method: 'session.activate',
+        params: {
+          session_id: sessionId
+        }
+      })
+      await waitForFrame(frame => frame.id === 5)
+
       const events = frames.filter((frame) => frame.method === 'event').map((frame) => frame.params)
       const responses = frames.filter((frame) => frame.id)
 
@@ -264,7 +274,7 @@ describe('Raygent gateway handshake (Node <-> Python)', () => {
       expect(completeEvents[1]?.session_id).toBe(sessionId)
       expect(completeEvents[0]?.payload?.text).toContain('Raygent gateway session is connected')
       expect(completeEvents[1]?.payload?.text).toContain('Raygent gateway session is connected')
-      expect(responses.map((frame) => frame.id)).toEqual([1, 2, 3, 4])
+      expect(responses.map((frame) => frame.id)).toEqual([1, 2, 3, 4, 5])
       expect(responses[1].result?.session_id).toBe(sessionId)
       expect(responses[2].result?.session_id).toBe(sessionId)
       expect(responses[3].result?.sessions).toEqual([
@@ -274,6 +284,14 @@ describe('Raygent gateway handshake (Node <-> Python)', () => {
           message_count: 4,
           status: 'idle'
         })
+      ])
+      expect(responses[4].result?.session_id).toBe(sessionId)
+      expect(responses[4].result?.message_count).toBe(4)
+      expect(responses[4].result?.messages).toEqual([
+        expect.objectContaining({ role: 'user', text: 'first prompt' }),
+        expect.objectContaining({ role: 'assistant' }),
+        expect.objectContaining({ role: 'user', text: 'second prompt' }),
+        expect.objectContaining({ role: 'assistant' })
       ])
     })
   })

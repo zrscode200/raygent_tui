@@ -81,6 +81,13 @@ Session lifecycle:
 - `session.create`;
 - `session.close`;
 - `session.active_list`;
+- `session.activate`;
+- `session.list`, returning an empty staged history result;
+- `session.most_recent`, reflecting only current live gateway state;
+- `session.resume`, which can activate an already-live session but does not
+  perform durable recovery;
+- `session.delete`, which refuses live sessions and does not claim persisted
+  deletion;
 - `session.title`;
 - `session.interrupt`;
 - `session.abort`.
@@ -146,14 +153,17 @@ It records:
 - session id;
 - safe `SessionInfo` facts;
 - created/last-active timestamps;
-- approximate message count for UI listing;
-- transient title.
+- bounded prompt/assistant transcript summaries for live-session switching;
+- approximate message count and preview for UI listing;
+- transient title;
 - running status for the current in-process prompt.
 
 This is not a durable session index. It is only the current gateway process's
-view of sessions it created. `session.resume`, `session.activate`, and durable
-most-recent recovery are intentionally not implemented in the current RTUIH
-gateway.
+view of sessions it created. `session.activate` and `session.resume` can switch
+to already-live gateway sessions. `session.list` returns an empty staged history
+list, `session.most_recent` reports only the active live session when one
+exists, and `session.delete` does not delete persisted history because no
+durable Raygent catalog/recovery store is attached here yet.
 
 Only one prompt may run per gateway session at a time. A second prompt submitted
 for the same session while one is running is rejected instead of racing two

@@ -317,6 +317,21 @@ class GatewayServer:
         if method == "session.active_list":
             return self._session_manager.active_list(params)
 
+        if method == "session.activate":
+            return self._session_manager.activate(params)
+
+        if method == "session.list":
+            return self._session_manager.list_sessions(params)
+
+        if method == "session.most_recent":
+            return self._session_manager.most_recent(params)
+
+        if method == "session.resume":
+            return self._session_manager.resume(params)
+
+        if method == "session.delete":
+            return self._session_manager.delete(params)
+
         if method == "session.title":
             return self._session_manager.title(params)
 
@@ -360,6 +375,11 @@ class GatewayServer:
 
     def _handle_sdk_message(self, message: object) -> None:
         for event in sdk_message_to_ui_events(message):
+            if event.type == "message.complete":
+                self._session_manager.record_assistant_message(
+                    event.session_id,
+                    event.payload.get("text") if event.payload else None,
+                )
             self._emit(event.type, event.payload, session_id=event.session_id)
 
     def _handle_kernel_event(self, event: object) -> None:
