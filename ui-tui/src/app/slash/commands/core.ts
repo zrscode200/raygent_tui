@@ -75,6 +75,17 @@ const DETAILS_USAGE =
   'usage: /details [hidden|collapsed|expanded|cycle]  or  /details <section> [hidden|collapsed|expanded|reset]'
 
 const DETAILS_SECTION_USAGE = 'usage: /details <section> [hidden|collapsed|expanded|reset]'
+const QUEUE_USAGE = 'usage: /queue [list|clear|drop <n>|<message>]'
+
+const parseQueueDropIndex = (value: string, length: number): number | null => {
+  const n = Number(value)
+
+  if (!Number.isInteger(n) || n < 1 || n > length) {
+    return null
+  }
+
+  return n - 1
+}
 
 // Shown when /exit or /quit is refused in the hosted dashboard chat. Kept as a
 // constant so the test asserts against the same source of truth as production.
@@ -564,12 +575,61 @@ export const coreCommands: SlashCommand[] = [
   },
 
   {
+    aliases: ['compose'],
+    help: 'compose a prompt in $EDITOR',
+    name: 'editor',
+    run: (arg, ctx) => {
+      void ctx.composer.openEditor(arg).catch((err: unknown) => {
+        ctx.transcript.sys(err instanceof Error ? `failed to open editor: ${err.message}` : 'failed to open editor')
+      })
+    }
+  },
+
+  {
     aliases: ['q'],
-    help: 'inspect or enqueue a message',
+    help: 'inspect, drop, clear, or enqueue queued messages',
     name: 'queue',
     run: (arg, ctx) => {
-      if (!arg) {
+      const raw = arg.trim()
+      const [verb = '', value = ''] = raw.split(/\s+/, 2)
+      const queue = ctx.composer.queueRef.current
+
+      if (!raw) {
         return ctx.transcript.sys(`${ctx.composer.queueRef.current.length} queued message(s)`)
+      }
+
+      if (verb === 'list') {
+        if (!queue.length) {
+          return ctx.transcript.sys('0 queued message(s)')
+        }
+
+        return ctx.transcript.page(
+          queue.map((item, i) => `${i + 1}. ${item}`).join('\n'),
+          'Queued Messages'
+        )
+      }
+
+      if (verb === 'clear') {
+        const count = queue.length
+
+        queue.splice(0, queue.length)
+        ctx.composer.syncQueue()
+
+        return ctx.transcript.sys(`cleared ${count} queued message(s)`)
+      }
+
+      if (verb === 'drop' || verb === 'delete' || verb === 'rm') {
+        const index = parseQueueDropIndex(value, queue.length)
+
+        if (index === null) {
+          return ctx.transcript.sys(`${QUEUE_USAGE}; n must be 1..${queue.length}`)
+        }
+
+        const [removed = ''] = queue.splice(index, 1)
+
+        ctx.composer.syncQueue()
+
+        return ctx.transcript.sys(`dropped ${index + 1}: "${removed.slice(0, 50)}${removed.length > 50 ? '…' : ''}"`)
       }
 
       ctx.composer.enqueue(arg)

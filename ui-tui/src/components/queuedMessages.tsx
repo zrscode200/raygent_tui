@@ -25,7 +25,7 @@ export function QueuedMessages({ cols, queueEditIdx, queued, t }: QueuedMessages
     <Box flexDirection="column" marginTop={1}>
       <Text color={t.color.muted} dimColor>
         {`queued (${queued.length})${
-          queueEditIdx !== null ? ` · editing ${queueEditIdx + 1} · Ctrl+X delete · Esc cancel` : ''
+          queueEditIdx !== null ? ` · editing ${queueEditIdx + 1} · /queue drop ${queueEditIdx + 1}` : ''
         }`}
       </Text>
 

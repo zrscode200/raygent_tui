@@ -77,6 +77,17 @@ describe('createSlashHandler', () => {
     expect(ctx.transcript.sys).toHaveBeenCalledWith('ui redrawn')
   })
 
+  it('opens the composer editor locally for /editor and /compose', () => {
+    const ctx = buildCtx()
+    const handler = createSlashHandler(ctx)
+
+    expect(handler('/editor')).toBe(true)
+    expect(handler('/compose draft text')).toBe(true)
+    expect(ctx.composer.openEditor).toHaveBeenNthCalledWith(1, '')
+    expect(ctx.composer.openEditor).toHaveBeenNthCalledWith(2, 'draft text')
+    expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
+  })
+
   it('exits locally for /quit', () => {
     const ctx = buildCtx()
 
@@ -774,6 +785,36 @@ describe('createSlashHandler', () => {
       expect(ctx.transcript.sys).toHaveBeenCalledWith('title: demo title')
     })
   })
+
+  it('lists queued messages locally without gateway fallback', () => {
+    const ctx = buildCtx({ composer: { ...buildComposer(), queueRef: { current: ['first', 'second'] } } })
+
+    expect(createSlashHandler(ctx)('/queue list')).toBe(true)
+    expect(ctx.transcript.page).toHaveBeenCalledWith('1. first\n2. second', 'Queued Messages')
+    expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
+  })
+
+  it('drops a queued message by one-based index', () => {
+    const queueRef = { current: ['first', 'second', 'third'] }
+    const syncQueue = vi.fn()
+    const ctx = buildCtx({ composer: { ...buildComposer(), queueRef, syncQueue } })
+
+    expect(createSlashHandler(ctx)('/queue drop 2')).toBe(true)
+    expect(queueRef.current).toEqual(['first', 'third'])
+    expect(syncQueue).toHaveBeenCalledTimes(1)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('dropped 2: "second"')
+  })
+
+  it('clears queued messages locally', () => {
+    const queueRef = { current: ['first', 'second'] }
+    const syncQueue = vi.fn()
+    const ctx = buildCtx({ composer: { ...buildComposer(), queueRef, syncQueue } })
+
+    expect(createSlashHandler(ctx)('/queue clear')).toBe(true)
+    expect(queueRef.current).toEqual([])
+    expect(syncQueue).toHaveBeenCalledTimes(1)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('cleared 2 queued message(s)')
+  })
 })
 
 const buildCtx = (overrides: Partial<Ctx> = {}): Ctx => ({
@@ -790,10 +831,12 @@ const buildCtx = (overrides: Partial<Ctx> = {}): Ctx => ({
 const buildComposer = () => ({
   enqueue: vi.fn(),
   hasSelection: false,
+  openEditor: vi.fn(() => Promise.resolve()),
   paste: vi.fn(),
   queueRef: { current: [] as string[] },
   selection: { copySelection: vi.fn(async () => '') },
-  setInput: vi.fn()
+  setInput: vi.fn(),
+  syncQueue: vi.fn()
 })
 
 const buildGateway = () => ({
