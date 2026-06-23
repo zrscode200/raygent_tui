@@ -41,14 +41,16 @@ provider attach arc:
   credentials and optional SDK availability without exposing secret values.
 - Provider injection is optional and supports either an import string or a
   structured `{ ref, config }` mapping. Omitting it uses the no-network fake
-  provider.
+  provider unless a built-in `provider_profile` with a default provider factory
+  is selected at session creation.
 - The model picker can read safe static provider/profile metadata through
   `model.options` for `custom`, `deepseek`, `openai`, and `anthropic`.
   Provider rows include readiness fields such as credential/dependency/import
   status and remain no-secret.
-  Selecting a model/profile updates the current gateway session's shell
-  metadata through `config.set key=model`; it does not rebuild a live Raygent
-  session or create a provider client.
+  Selecting a model/profile in the prompt-session flow sends the selected
+  `model` and `provider_profile` into the next `session.create`. Running
+  `/model` on an already-live session still updates shell metadata only; it
+  does not rebuild the attached Raygent session or swap provider clients.
 - The sessions overlay can switch among already-live gateway sessions and
   restores bounded in-memory prompt/assistant summaries for those live
   sessions. Durable history and recovery remain staged: `session.list` returns
@@ -73,8 +75,7 @@ Still staged after the local RTUIH-006C baseline:
 
 - live token-level deltas, reasoning deltas, and true tool
   start/progress/complete events from Raygent;
-- provider-backed session creation from the Ink picker/composer, plus any
-  credential storage/mutation or provider SDK ownership decisions beyond the
+- credential storage/mutation or provider SDK ownership decisions beyond the
   existing optional factories;
 - real tool-driven permission asks;
 - durable session history/recovery and a persisted session catalog;

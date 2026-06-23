@@ -11,6 +11,7 @@ import { type GatewayClient } from '../gatewayClient.js'
 import type {
   SessionActivateResponse,
   SessionCloseResponse,
+  SessionCreateParams,
   SessionCreateResponse,
   SessionInflightTurn,
   SessionResumeResponse,
@@ -153,7 +154,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
   )
 
   const startNewSession = useCallback(
-    async (msg?: string, title?: string, keepCurrent = false) => {
+    async (msg?: string, title?: string, keepCurrent = false, createParams: SessionCreateParams = {}) => {
       const setup = await rpc<SetupStatusResponse>('setup.status', {})
 
       if (setup?.provider_configured === false) {
@@ -167,7 +168,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
         await closeSession(getUiState().sid)
       }
 
-      const r = await rpc<SessionCreateResponse>('session.create', { cols: colsRef.current })
+      const r = await rpc<SessionCreateResponse>('session.create', { cols: colsRef.current, ...createParams })
 
       if (!r) {
         patchUiState({ status: 'ready' })
@@ -240,10 +241,10 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
   )
 
   const newLiveSession = useCallback(
-    (msg = 'new live session started', title?: string) => {
+    (msg = 'new live session started', title?: string, createParams: SessionCreateParams = {}) => {
       patchOverlayState({ sessions: false })
 
-      return startNewSession(msg, title, true)
+      return startNewSession(msg, title, true, createParams)
     },
     [startNewSession]
   )

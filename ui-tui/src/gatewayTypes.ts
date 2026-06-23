@@ -143,6 +143,15 @@ export interface SetupStatusResponse {
 
 // ── Session lifecycle ────────────────────────────────────────────────
 
+export interface SessionCreateParams {
+  cols?: number
+  cwd?: string
+  model?: string
+  provider?: unknown
+  provider_profile?: string
+  session_id?: string
+}
+
 export interface SessionCreateResponse {
   info?: SessionInfo & { config_warning?: string; credential_warning?: string }
   session_id: string

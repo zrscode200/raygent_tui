@@ -256,9 +256,10 @@ Notes:
   `model.options` and sends selected values through the existing
   `/model <model> --provider <profile> --tui-session-model` command path.
   Credentials stay external; set provider API keys in the environment or repo
-  `.env` before creating real provider-backed sessions. Until the provider-
-  backed `session.create` wave lands, picker selection updates session metadata
-  only.
+  `.env` before creating real provider-backed sessions. In the prompt-session
+  flow, selected model/profile values are carried into the next
+  `session.create`; on an already-live session, `/model` remains metadata-only
+  and does not rebuild the attached Raygent provider.
 - Text pastes are inserted inline directly into the draft. Nothing is newline-flattened.
 - Use slash commands such as `/sessions`, `/redraw`, `/voice`, and `/model` instead of relying on global chords while composing.
 - Input history is stored in `~/.raygent/.raygent_history` or under `RAYGENT_HOME`.

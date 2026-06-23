@@ -289,6 +289,88 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(event["params"]["payload"]["model"], "demo-model")
         self.assertEqual(event["params"]["payload"]["profile_name"], "fake")
 
+    def test_session_create_resolves_provider_profile_default_provider(self) -> None:
+        captured: dict[str, Any] = {}
+        resolved_specs: list[object | None] = []
+
+        def fake_resolver(spec: object | None) -> StaticGatewayProvider:
+            resolved_specs.append(spec)
+            return StaticGatewayProvider(response_text="profile provider")
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(
+                create_raygent=fake_create_raygent,
+                provider_resolver=fake_resolver,
+            ),
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {
+                    "provider_profile": "deepseek",
+                    "session_id": "profile-session",
+                },
+            }
+        )
+
+        self.assertEqual(
+            resolved_specs,
+            ["raygent_tui.providers.deepseek:build_provider"],
+        )
+        self.assertIsInstance(captured["provider"], StaticGatewayProvider)
+        self.assertEqual(captured["model"], "deepseek-v4-flash")
+        self.assertEqual(response["result"]["info"]["model"], "deepseek-v4-flash")
+        self.assertEqual(response["result"]["info"]["profile_name"], "deepseek")
+
+    def test_session_create_explicit_provider_wins_over_profile_default(self) -> None:
+        resolved_specs: list[object | None] = []
+
+        def fake_resolver(spec: object | None) -> StaticGatewayProvider:
+            resolved_specs.append(spec)
+            return StaticGatewayProvider(response_text="explicit provider")
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(
+                create_raygent=lambda **kwargs: FakeRaygentSession(
+                    session_id=str(kwargs["session_id"]),
+                    model=str(kwargs["model"]),
+                    cwd=str(kwargs["cwd"]),
+                ),
+                provider_resolver=fake_resolver,
+            ),
+        )
+        explicit_provider = {
+            "config": {"response_text": "explicit"},
+            "ref": "tui_gateway.session:StaticGatewayProvider",
+        }
+
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {
+                    "model": "demo-model",
+                    "provider": explicit_provider,
+                    "provider_profile": "deepseek",
+                    "session_id": "explicit-provider-session",
+                },
+            }
+        )
+
+        self.assertEqual(resolved_specs, [explicit_provider])
+
     def test_prompt_submit_runs_session_and_emits_busy_then_idle(self) -> None:
         frames: list[dict[str, Any]] = []
         session = FakeRaygentSession(

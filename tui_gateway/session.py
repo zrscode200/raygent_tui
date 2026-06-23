@@ -186,11 +186,16 @@ class GatewaySessionManager:
 
     def create_session(self, params: Mapping[str, Any] | None) -> GatewaySessionRecord:
         params = params or {}
-        model = _non_empty_str(params.get("model")) or "raygent-gateway-fake"
+        profile_name = _non_empty_str(params.get("provider_profile"))
+        model = (
+            _non_empty_str(params.get("model"))
+            or _default_model_for_provider_profile(profile_name)
+            or "raygent-gateway-fake"
+        )
         cwd = _non_empty_str(params.get("cwd")) or str(Path.cwd())
         requested_session_id = _non_empty_str(params.get("session_id"))
         session_id = requested_session_id or f"raygent-tui-{uuid.uuid4().hex}"
-        provider = self._provider_resolver(params.get("provider"))
+        provider = self._provider_resolver(_session_create_provider_spec(params, profile_name))
         factory_kwargs: dict[str, object] = {
             "provider": provider,
             "model": model,
@@ -211,7 +216,7 @@ class GatewaySessionManager:
             model=_session_model(session) or model,
             cwd=_session_cwd(session) or cwd,
             version=_raygent_version(),
-            profile_name=_non_empty_str(params.get("provider_profile")),
+            profile_name=profile_name,
         )
         now = time.time()
         record = GatewaySessionRecord(
@@ -551,6 +556,28 @@ def resolve_provider(spec: object | None) -> object:
     if not ref:
         return StaticGatewayProvider()
     return _provider_from_ref(ref, {})
+
+
+def _session_create_provider_spec(
+    params: Mapping[str, Any],
+    provider_profile: str | None,
+) -> object | None:
+    if "provider" in params:
+        return params.get("provider")
+    if provider_profile:
+        profile = _provider_profiles().get(provider_profile)
+        if profile is not None:
+            return _non_empty_str(profile.get("default_provider"))
+    return None
+
+
+def _default_model_for_provider_profile(provider_profile: str | None) -> str | None:
+    if not provider_profile:
+        return None
+    profile = _provider_profiles().get(provider_profile)
+    if profile is None:
+        return None
+    return _non_empty_str(profile.get("default_model"))
 
 
 def _provider_from_ref(ref: str, config: Mapping[str, Any]) -> object:

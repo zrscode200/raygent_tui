@@ -16,6 +16,7 @@ import type {
   GatewayEvent,
   SessionActiveListResponse,
   SessionCloseResponse,
+  SessionCreateParams,
   TerminalResizeResponse
 } from '../gatewayTypes.js'
 import { useGitBranch } from '../hooks/useGitBranch.js'
@@ -79,11 +80,55 @@ export interface PromptLiveSessionOptions {
   dispatchSubmission: (full: string) => void
   maybeWarn: (value: unknown) => void
   modelArg?: string
-  newLiveSession: (msg?: string, title?: string) => Promise<null | string> | null | string | void
+  newLiveSession: (
+    msg?: string,
+    title?: string,
+    createParams?: SessionCreateParams
+  ) => Promise<null | string> | null | string | void
   onModelSwitched?: (value: string, result: ConfigSetResponse) => void
   prompt: string
   rpc: GatewayRpc
   sys: (text: string) => void
+}
+
+export const promptSessionCreateParamsFromModelArg = (value?: string): SessionCreateParams => {
+  const parts = value?.trim().split(/\s+/).filter(Boolean) ?? []
+  const params: SessionCreateParams = {}
+
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!
+
+    if (part === '--provider') {
+      const provider = parts[i + 1]?.trim()
+
+      if (provider) {
+        params.provider_profile = provider
+      }
+
+      i++
+      continue
+    }
+
+    if (part.startsWith('--provider=')) {
+      const provider = part.split('=', 2)[1]?.trim()
+
+      if (provider) {
+        params.provider_profile = provider
+      }
+
+      continue
+    }
+
+    if (part === '--global' || part === '--tui-session' || part === '--tui-session-model' || part.startsWith('--')) {
+      continue
+    }
+
+    if (!params.model) {
+      params.model = part
+    }
+  }
+
+  return params
 }
 
 export async function startPromptLiveSession({
@@ -93,7 +138,6 @@ export async function startPromptLiveSession({
   newLiveSession,
   onModelSwitched,
   prompt,
-  rpc,
   sys
 }: PromptLiveSessionOptions) {
   const trimmed = prompt.trim()
@@ -106,7 +150,8 @@ export async function startPromptLiveSession({
   // the initial title. Auto-title generation can rename it after the first
   // response; pre-queuing prompt text here causes duplicate-title errors when
   // users dispatch common prompts like "Hello, what model are you?".
-  const sid = (await newLiveSession('new live session started')) ?? null
+  const sessionCreateParams = promptSessionCreateParamsFromModelArg(modelArg)
+  const sid = (await newLiveSession('new live session started', undefined, sessionCreateParams)) ?? null
 
   if (!sid) {
     sys('error: failed to start new live session')
@@ -114,20 +159,13 @@ export async function startPromptLiveSession({
     return null
   }
 
-  const requestedModel = modelArg?.trim()
+  const requestedModel = sessionCreateParams.model
 
   if (requestedModel) {
-    const result = await rpc<ConfigSetResponse>('config.set', { key: 'model', session_id: sid, value: requestedModel })
-
-    if (!result?.value) {
-      sys('error: invalid response: model switch')
-
-      return sid
-    }
-
-    sys(`model → ${result.value}`)
+    const result: ConfigSetResponse = { value: requestedModel }
+    sys(`model → ${requestedModel}`)
     maybeWarn(result)
-    onModelSwitched?.(result.value, result)
+    onModelSwitched?.(requestedModel, result)
   }
 
   dispatchSubmission(trimmed)

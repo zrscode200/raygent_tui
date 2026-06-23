@@ -94,7 +94,13 @@ Model/provider metadata:
 
 Session lifecycle:
 
-- `session.create`;
+- `session.create`, accepting safe local creation fields such as `model`,
+  `provider_profile`, explicit `provider`, `cwd`, and `session_id`. If
+  `provider_profile` names a built-in profile and explicit `provider` is
+  omitted, the gateway resolves that profile's default provider factory for the
+  new session. Explicit `provider` values still win. Missing credentials or
+  optional SDK dependencies can fail the create call; polished chat/activity UX
+  for those failures is staged after the creation attach path;
 - `session.close`;
 - `session.active_list`;
 - `session.activate`;
