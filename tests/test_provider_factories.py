@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from raygent_tui.providers.common import (
     ProviderCredentialError,
     ProviderDependencyError,
+    api_key_configured,
     dotenv_value,
     optional_import,
     require_api_key,
@@ -127,6 +128,25 @@ class ProviderFactoryTests(unittest.TestCase):
                         ),
                         "openai-dotenv",
                     )
+
+    def test_api_key_configured_checks_env_or_dotenv_without_returning_value(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            env_path = Path(tmp_dir) / ".env"
+            env_path.write_text(
+                "DEEPSEEK_API_KEY='dotenv-key'\nEMPTY_KEY=\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                with patch(
+                    "raygent_tui.providers.common.Path.cwd",
+                    return_value=Path(tmp_dir),
+                ):
+                    self.assertTrue(api_key_configured("DEEPSEEK_API_KEY"))
+                    self.assertFalse(api_key_configured("EMPTY_KEY"))
+                    self.assertFalse(api_key_configured("MISSING_KEY"))
+
+            with patch.dict(os.environ, {"OPENAI_API_KEY": "env-key"}, clear=True):
+                self.assertTrue(api_key_configured("OPENAI_API_KEY"))
 
     def test_require_api_key_reports_missing_credential(self) -> None:
         with TemporaryDirectory() as tmp_dir:

@@ -13,8 +13,9 @@ fork or a parallel runtime.
 
 ## Current State
 
-The active Hermes-adapted shell has completed the RTUIH-006C local launch,
-visual polish, and diagnostic work and is in RTUIH-006 closeout:
+The active Hermes-adapted shell has completed the RTUIH-006 local launch,
+visual polish, diagnostic, and docs closeout, and is in the RTUIH-007 real
+provider attach arc:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
@@ -35,13 +36,16 @@ visual polish, and diagnostic work and is in RTUIH-006 closeout:
 - Prompt RPCs are dispatched as long-running gateway work so the stdin reader
   stays live. `session.interrupt` and `session.abort` can reach Raygent's
   cooperative abort hook while a prompt is still running.
-- `setup.status` reports the current fake-provider dev mode as configured for
-  local no-network use; real provider credentials remain staged.
+- `setup.status` reports fake-provider dev mode plus safe real-provider
+  readiness facts. It can say which built-in provider profiles have env/`.env`
+  credentials and optional SDK availability without exposing secret values.
 - Provider injection is optional and supports either an import string or a
   structured `{ ref, config }` mapping. Omitting it uses the no-network fake
   provider.
 - The model picker can read safe static provider/profile metadata through
   `model.options` for `custom`, `deepseek`, `openai`, and `anthropic`.
+  Provider rows include readiness fields such as credential/dependency/import
+  status and remain no-secret.
   Selecting a model/profile updates the current gateway session's shell
   metadata through `config.set key=model`; it does not rebuild a live Raygent
   session or create a provider client.
@@ -69,8 +73,9 @@ Still staged after the local RTUIH-006C baseline:
 
 - live token-level deltas, reasoning deltas, and true tool
   start/progress/complete events from Raygent;
-- real provider credential storage/mutation and provider SDK ownership
-  decisions;
+- provider-backed session creation from the Ink picker/composer, plus any
+  credential storage/mutation or provider SDK ownership decisions beyond the
+  existing optional factories;
 - real tool-driven permission asks;
 - durable session history/recovery and a persisted session catalog;
 - published install/release packaging beyond the local source-checkout launch

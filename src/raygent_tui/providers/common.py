@@ -54,6 +54,14 @@ def dotenv_value(env_var: str) -> str | None:
     return None
 
 
+def api_key_configured(env_var: str) -> bool:
+    """Return whether an env var or local dotenv file has a non-empty value."""
+
+    if environ.get(env_var):
+        return True
+    return dotenv_value(env_var) is not None
+
+
 def _dotenv_path() -> Path:
     configured = environ.get("RAYGENT_TUI_ENV_FILE")
     if configured:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+import os
 import threading
 import tempfile
 import time
@@ -11,6 +12,7 @@ import unittest
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from tui_gateway.permissions import GatewayPermissionBridge
 from tui_gateway.server import GatewayServer, event_frame
@@ -733,14 +735,24 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "params": {"key": "indicator"},
             }
         )
-        setup = server.dispatch(
-            {
-                "jsonrpc": "2.0",
-                "id": 7,
-                "method": "setup.status",
-                "params": {},
-            }
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {}, clear=True):
+                with patch(
+                    "raygent_tui.providers.common.Path.cwd",
+                    return_value=Path(tmp),
+                ):
+                    with patch(
+                        "tui_gateway.session.importlib.util.find_spec",
+                        return_value=object(),
+                    ):
+                        setup = server.dispatch(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 7,
+                                "method": "setup.status",
+                                "params": {},
+                            }
+                        )
 
         display = full_config["result"]["config"]["display"]
         self.assertFalse(display["tui_auto_resume_recent"])
@@ -752,14 +764,17 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(resized["result"], {"ok": True})
         self.assertEqual(mtime["result"], {"mtime": 0})
         self.assertEqual(indicator["result"], {"display": "dots", "value": "dots"})
-        self.assertEqual(
-            setup["result"],
-            {
-                "provider_configured": True,
-                "provider_mode": "fake",
-                "real_provider_configured": False,
-            },
-        )
+        self.assertTrue(setup["result"]["provider_configured"])
+        self.assertEqual(setup["result"]["provider_mode"], "fake")
+        self.assertFalse(setup["result"]["real_provider_configured"])
+        self.assertEqual(setup["result"]["ready_provider_profiles"], [])
+        readiness = {
+            provider["slug"]: provider
+            for provider in setup["result"]["provider_readiness"]
+        }
+        self.assertEqual(readiness["deepseek"]["credential_status"], "missing")
+        self.assertEqual(readiness["deepseek"]["dependency_status"], "available")
+        self.assertFalse(readiness["deepseek"]["ready"])
 
     def test_complete_path_lists_matching_directory_entries_with_bounds(self) -> None:
         server = GatewayServer()
@@ -793,14 +808,24 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
     def test_model_options_returns_safe_static_provider_metadata(self) -> None:
         server = GatewayServer()
 
-        result = server.dispatch(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "model.options",
-                "params": {},
-            }
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {}, clear=True):
+                with patch(
+                    "raygent_tui.providers.common.Path.cwd",
+                    return_value=Path(tmp),
+                ):
+                    with patch(
+                        "tui_gateway.session.importlib.util.find_spec",
+                        return_value=object(),
+                    ):
+                        result = server.dispatch(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 1,
+                                "method": "model.options",
+                                "params": {},
+                            }
+                        )
 
         providers = {provider["slug"]: provider for provider in result["result"]["providers"]}
         self.assertEqual(set(providers), {"custom", "deepseek", "openai", "anthropic"})
@@ -808,10 +833,99 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(providers["deepseek"]["models"], ["deepseek-v4-flash"])
         self.assertEqual(providers["deepseek"]["key_env"], "DEEPSEEK_API_KEY")
         self.assertEqual(providers["deepseek"]["auth_type"], "external")
-        self.assertIn("credentials stay external", providers["deepseek"]["warning"])
+        self.assertFalse(providers["deepseek"]["ready"])
+        self.assertFalse(providers["deepseek"]["authenticated"])
+        self.assertEqual(providers["deepseek"]["credential_status"], "missing")
+        self.assertEqual(providers["deepseek"]["dependency_status"], "available")
+        self.assertEqual(providers["deepseek"]["provider_import_status"], "available")
+        self.assertIn("configure DEEPSEEK_API_KEY", providers["deepseek"]["warning"])
+        self.assertFalse(providers["custom"]["ready"])
+        self.assertEqual(providers["custom"]["credential_status"], "not_required")
+        self.assertIn("explicit model/provider", providers["custom"]["setup_hint"])
         rendered = json.dumps(result["result"])
         self.assertNotIn("api-key", rendered)
         self.assertNotIn("SECRET", rendered)
+
+    def test_model_options_marks_dotenv_configured_provider_ready_without_secret_values(self) -> None:
+        server = GatewayServer()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / ".env"
+            env_path.write_text(
+                "DEEPSEEK_API_KEY='dotenv-secret'\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                with patch(
+                    "raygent_tui.providers.common.Path.cwd",
+                    return_value=Path(tmp),
+                ):
+                    with patch(
+                        "tui_gateway.session.importlib.util.find_spec",
+                        return_value=object(),
+                    ):
+                        result = server.dispatch(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 1,
+                                "method": "model.options",
+                                "params": {},
+                            }
+                        )
+                        setup = server.dispatch(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 2,
+                                "method": "setup.status",
+                                "params": {},
+                            }
+                        )
+
+        providers = {provider["slug"]: provider for provider in result["result"]["providers"]}
+        self.assertTrue(providers["deepseek"]["ready"])
+        self.assertTrue(providers["deepseek"]["authenticated"])
+        self.assertEqual(providers["deepseek"]["credential_status"], "present")
+        self.assertEqual(providers["deepseek"]["dependency_status"], "available")
+        self.assertEqual(providers["deepseek"]["warning"], "")
+        self.assertEqual(setup["result"]["provider_mode"], "real")
+        self.assertEqual(setup["result"]["ready_provider_profiles"], ["deepseek"])
+        rendered = json.dumps({"setup": setup["result"], "options": result["result"]})
+        self.assertNotIn("dotenv-secret", rendered)
+
+    def test_model_options_reports_missing_optional_sdk_separately_from_credentials(self) -> None:
+        server = GatewayServer()
+
+        def fake_find_spec(name: str) -> object | None:
+            if name == "openai":
+                return None
+            return object()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"OPENAI_API_KEY": "secret-openai"}, clear=True):
+                with patch(
+                    "raygent_tui.providers.common.Path.cwd",
+                    return_value=Path(tmp),
+                ):
+                    with patch(
+                        "tui_gateway.session.importlib.util.find_spec",
+                        side_effect=fake_find_spec,
+                    ):
+                        result = server.dispatch(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 1,
+                                "method": "model.options",
+                                "params": {},
+                            }
+                        )
+
+        providers = {provider["slug"]: provider for provider in result["result"]["providers"]}
+        self.assertTrue(providers["openai"]["authenticated"])
+        self.assertFalse(providers["openai"]["ready"])
+        self.assertEqual(providers["openai"]["credential_status"], "present")
+        self.assertEqual(providers["openai"]["dependency_status"], "missing")
+        self.assertIn("optional dependency 'openai'", providers["openai"]["warning"])
+        self.assertNotIn("secret-openai", json.dumps(result["result"]))
 
     def test_config_set_model_updates_session_metadata_without_rebuilding_provider(self) -> None:
         create_calls: list[dict[str, Any]] = []

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import importlib
+import importlib.util
 import shlex
 import threading
 import time
@@ -56,6 +57,11 @@ _FALLBACK_PROVIDER_PROFILES: dict[str, dict[str, str | None]] = {
     },
 }
 _MAX_LIVE_TRANSCRIPT_MESSAGES = 200
+_OPTIONAL_PROVIDER_DEPENDENCIES = {
+    "anthropic": "anthropic",
+    "deepseek": "anthropic",
+    "openai": "openai",
+}
 
 
 @dataclass(frozen=True)
@@ -407,6 +413,29 @@ class GatewaySessionManager:
             ),
         }
 
+    def setup_status(self) -> dict[str, Any]:
+        provider_rows = _model_option_providers(
+            current_model="raygent-gateway-fake",
+            current_profile=None,
+        )
+        readiness = [
+            _setup_readiness_row(provider)
+            for provider in provider_rows
+            if provider.get("slug") != "custom"
+        ]
+        ready_profiles = [
+            str(provider["slug"])
+            for provider in readiness
+            if provider.get("ready") is True
+        ]
+        return {
+            "provider_configured": True,
+            "provider_mode": "real" if ready_profiles else "fake",
+            "real_provider_configured": bool(ready_profiles),
+            "ready_provider_profiles": ready_profiles,
+            "provider_readiness": readiness,
+        }
+
     def set_model(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
         parsed = _parse_model_selection(params.get("value"))
@@ -606,16 +635,21 @@ def _close_attached_session(session: object) -> None:
 
 
 def _load_ref(ref: str) -> object:
-    module_name, sep, attr = ref.partition(":")
-    if not sep:
-        module_name, sep, attr = ref.rpartition(".")
-    if not module_name or not attr:
-        raise ValueError(f"provider reference must be 'module:attr' or 'module.attr': {ref}")
+    module_name, attr = _split_ref(ref)
     module = importlib.import_module(module_name)
     target: object = module
     for part in attr.split("."):
         target = getattr(target, part)
     return target
+
+
+def _split_ref(ref: str) -> tuple[str, str]:
+    module_name, sep, attr = ref.partition(":")
+    if not sep:
+        module_name, sep, attr = ref.rpartition(".")
+    if not module_name or not attr:
+        raise ValueError(f"provider reference must be 'module:attr' or 'module.attr': {ref}")
+    return module_name, attr
 
 
 def _provider_ref_from_mapping(spec: Mapping[str, Any]) -> str | None:
@@ -635,21 +669,28 @@ def _model_option_providers(
     for slug, profile in _provider_profiles().items():
         default_model = profile.get("default_model")
         credential_hint = profile.get("credential_hint")
+        provider_import = profile.get("default_provider")
+        readiness = _provider_readiness(slug, profile)
         models = [default_model] if default_model else []
         row: dict[str, Any] = {
+            "authenticated": readiness["authenticated"],
+            "credential_status": readiness["credential_status"],
+            "dependency_status": readiness["dependency_status"],
             "is_current": slug == current_profile or (not current_profile and default_model == current_model),
             "models": models,
             "name": profile.get("label") or slug,
+            "provider_import_status": readiness["provider_import_status"],
+            "ready": readiness["ready"],
+            "setup_hint": readiness["setup_hint"],
             "slug": slug,
             "total_models": len(models),
         }
         if credential_hint:
             row["auth_type"] = "external"
             row["key_env"] = credential_hint
-            row["warning"] = f"credentials stay external; configure {credential_hint} before real runs"
+            row["warning"] = readiness["warning"]
         elif slug == "custom":
-            row["warning"] = "custom providers require explicit model/provider arguments"
-        provider_import = profile.get("default_provider")
+            row["warning"] = readiness["warning"]
         if provider_import:
             row["provider_import"] = provider_import
         sdk_policy = profile.get("provider_sdk_policy")
@@ -657,6 +698,103 @@ def _model_option_providers(
             row["provider_sdk_policy"] = sdk_policy
         providers.append(row)
     return providers
+
+
+def _provider_readiness(
+    slug: str,
+    profile: Mapping[str, str | None],
+) -> dict[str, Any]:
+    credential_hint = profile.get("credential_hint")
+    provider_import = profile.get("default_provider")
+    credential_status = _credential_status(credential_hint)
+    dependency_status = _dependency_status(slug)
+    provider_import_status = _provider_import_status(provider_import)
+
+    ready = (
+        bool(provider_import)
+        and credential_status in {"not_required", "present"}
+        and dependency_status in {"available", "not_required"}
+        and provider_import_status == "available"
+    )
+    authenticated = credential_status != "missing"
+
+    if slug == "custom":
+        setup_hint = "custom providers require explicit model/provider arguments"
+    elif provider_import_status == "invalid":
+        setup_hint = f"provider factory import is invalid: {provider_import}"
+    elif provider_import_status == "missing":
+        setup_hint = f"provider factory import is unavailable: {provider_import}"
+    elif credential_status == "missing" and dependency_status == "missing" and credential_hint:
+        package = _OPTIONAL_PROVIDER_DEPENDENCIES.get(slug, slug)
+        setup_hint = (
+            f"configure {credential_hint} in env or .env and install optional "
+            f"dependency {package!r} before real runs"
+        )
+    elif credential_status == "missing" and credential_hint:
+        setup_hint = f"configure {credential_hint} in env or .env before real runs"
+    elif dependency_status == "missing":
+        package = _OPTIONAL_PROVIDER_DEPENDENCIES.get(slug, slug)
+        setup_hint = f"install optional dependency {package!r} before real runs"
+    elif credential_status == "unknown" and credential_hint:
+        setup_hint = f"could not inspect {credential_hint}; configure it outside the TUI"
+    elif credential_hint:
+        setup_hint = f"{credential_hint} is configured; credentials stay external"
+    else:
+        setup_hint = "provider readiness is operator-owned"
+
+    return {
+        "authenticated": authenticated,
+        "credential_status": credential_status,
+        "dependency_status": dependency_status,
+        "provider_import_status": provider_import_status,
+        "ready": ready,
+        "setup_hint": setup_hint,
+        "warning": "" if ready else setup_hint,
+    }
+
+
+def _setup_readiness_row(provider: Mapping[str, Any]) -> dict[str, Any]:
+    keys = (
+        "credential_status",
+        "dependency_status",
+        "key_env",
+        "name",
+        "provider_import_status",
+        "ready",
+        "setup_hint",
+        "slug",
+    )
+    return {key: provider[key] for key in keys if key in provider}
+
+
+def _credential_status(env_var: str | None) -> str:
+    if not env_var:
+        return "not_required"
+    try:
+        from raygent_tui.providers.common import api_key_configured
+    except ImportError:
+        return "unknown"
+    return "present" if api_key_configured(env_var) else "missing"
+
+
+def _dependency_status(slug: str) -> str:
+    package = _OPTIONAL_PROVIDER_DEPENDENCIES.get(slug)
+    if not package:
+        return "not_required"
+    return "available" if importlib.util.find_spec(package) is not None else "missing"
+
+
+def _provider_import_status(provider_import: str | None) -> str:
+    if not provider_import:
+        return "operator_owned"
+    try:
+        module_name, _attr = _split_ref(provider_import)
+    except ValueError:
+        return "invalid"
+    try:
+        return "available" if importlib.util.find_spec(module_name) is not None else "missing"
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return "missing"
 
 
 def _provider_profiles() -> dict[str, dict[str, str | None]]:

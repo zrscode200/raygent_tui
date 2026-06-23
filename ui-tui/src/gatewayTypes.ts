@@ -125,8 +125,19 @@ export interface ConfigSetResponse {
 }
 
 export interface SetupStatusResponse {
+  provider_readiness?: Array<{
+    credential_status?: string
+    dependency_status?: string
+    key_env?: string
+    name?: string
+    provider_import_status?: string
+    ready?: boolean
+    setup_hint?: string
+    slug?: string
+  }>
   provider_configured?: boolean
   provider_mode?: 'fake' | 'real' | string
+  ready_provider_profiles?: string[]
   real_provider_configured?: boolean
 }
 
@@ -385,10 +396,17 @@ export interface ToolsConfigureResponse {
 export interface ModelOptionProvider {
   auth_type?: string
   authenticated?: boolean
+  credential_status?: string
+  dependency_status?: string
   is_current?: boolean
   key_env?: string
   models?: string[]
   name: string
+  provider_import?: string
+  provider_import_status?: string
+  provider_sdk_policy?: string
+  ready?: boolean
+  setup_hint?: string
   slug: string
   total_models?: number
   warning?: string

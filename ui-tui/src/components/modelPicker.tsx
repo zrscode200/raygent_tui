@@ -20,6 +20,25 @@ type Stage = 'provider' | 'model'
 export const modelPickerSelectionValue = (model: string, providerSlug: string) =>
   `${model} --provider ${providerSlug} ${TUI_SESSION_MODEL_FLAG}`
 
+export const providerNeedsSetup = (provider?: null | ModelOptionProvider) =>
+  provider?.ready === false || provider?.authenticated === false
+
+export const providerSetupSuffix = (provider: ModelOptionProvider, modelCount: number) => {
+  if (!providerNeedsSetup(provider)) {
+    return `${modelCount} models`
+  }
+
+  if (provider.credential_status === 'missing' || provider.auth_type === 'api_key') {
+    return '(no key)'
+  }
+
+  if (provider.dependency_status === 'missing') {
+    return '(needs sdk)'
+  }
+
+  return '(needs setup)'
+}
+
 export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPickerProps) {
   const [providers, setProviders] = useState<ModelOptionProvider[]>([])
   const [currentModel, setCurrentModel] = useState('')
@@ -183,7 +202,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
           return
         }
 
-        if (provider.authenticated === false) {
+        if (providerNeedsSetup(provider)) {
           // Credentials stay outside this picker for Raygent. The selected
           // provider row already shows the env-var/setup warning.
           return
@@ -256,11 +275,10 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
   // ── Provider selection stage ─────────────────────────────────────────
   if (stage === 'provider') {
     const rows = filteredProviderRows.map(({ provider: p, name }) => {
-      const authMark = p.authenticated === false ? '○' : p.is_current ? '*' : '●'
+      const authMark = providerNeedsSetup(p) ? '○' : p.is_current ? '*' : '●'
       const modelCount = p.total_models ?? p.models?.length ?? 0
 
-      const suffix =
-        p.authenticated === false ? (p.auth_type === 'api_key' ? '(no key)' : '(needs setup)') : `${modelCount} models`
+      const suffix = providerSetupSuffix(p, modelCount)
 
       return `${authMark} ${name} · ${suffix}`
     })
@@ -300,7 +318,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
             const row = items[i]
             const idx = offset + i
             const p = filteredProviderRows[idx]?.provider
-            const dimmed = p?.authenticated === false
+            const dimmed = providerNeedsSetup(p)
 
             return row ? (
               <Text

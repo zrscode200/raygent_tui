@@ -279,11 +279,7 @@ class GatewayServer:
             }
 
         if method == "setup.status":
-            return {
-                "provider_configured": True,
-                "provider_mode": "fake",
-                "real_provider_configured": False,
-            }
+            return self._session_manager.setup_status()
 
         if method == "config.get":
             return _config_get(params)

@@ -58,8 +58,11 @@ Core process:
 
 - `gateway.ping`
 - `gateway.info`
-- `setup.status`, currently reporting fake-provider dev mode as configured for
-  local no-network sessions while real provider configuration remains staged
+- `setup.status`, reporting fake-provider availability plus bounded
+  real-provider readiness rows. Readiness may include provider slug/name,
+  `ready`, `credential_status`, `dependency_status`,
+  `provider_import_status`, `key_env`, and `setup_hint`; it never includes
+  secret values or raw `.env` contents.
 
 Configuration and startup compatibility:
 
@@ -81,6 +84,11 @@ Model/provider metadata:
   `custom`, `deepseek`, `openai`, and `anthropic`;
 - provider rows may expose credential env-var names such as
   `DEEPSEEK_API_KEY`, but never secret values or raw `.env` contents;
+- provider rows include safe readiness fields such as `ready`,
+  `authenticated`, `credential_status`, `dependency_status`,
+  `provider_import_status`, and `setup_hint`. These are derived from env/`.env`
+  presence, optional SDK package availability, and provider-import syntax
+  without instantiating provider clients or making network calls;
 - `model.save_key` and `model.disconnect` are intentionally unsupported by the
   gateway. Credential changes must happen outside the picker.
 

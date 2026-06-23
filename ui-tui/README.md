@@ -76,10 +76,13 @@ Current Raygent SDK attach status:
   `session.title` use in-memory shell metadata only, not a durable Raygent
   session catalog or recovery layer. `session.list` returns an empty staged
   history result and `session.delete` does not claim persisted deletion;
-- `setup.status` reports the fake-provider dev mode as configured for local
-  no-network use while real provider credential setup remains staged;
+- `setup.status` reports fake-provider dev mode plus bounded real-provider
+  readiness rows derived from env/`.env` key presence, optional SDK package
+  availability, and provider import availability without exposing secret
+  values;
 - `model.options` returns safe static provider/profile metadata for
-  `custom`, `deepseek`, `openai`, and `anthropic`;
+  `custom`, `deepseek`, `openai`, and `anthropic`, including no-secret
+  readiness fields such as credential/dependency/import status;
 - `config.set key=model` updates only the current gateway session's
   shell-facing model/profile metadata. It does not rebuild the live Raygent
   session, create provider clients, read credentials, or call a model;
@@ -253,7 +256,9 @@ Notes:
   `model.options` and sends selected values through the existing
   `/model <model> --provider <profile> --tui-session-model` command path.
   Credentials stay external; set provider API keys in the environment or repo
-  `.env` before creating real provider-backed sessions.
+  `.env` before creating real provider-backed sessions. Until the provider-
+  backed `session.create` wave lands, picker selection updates session metadata
+  only.
 - Text pastes are inserted inline directly into the draft. Nothing is newline-flattened.
 - Use slash commands such as `/sessions`, `/redraw`, `/voice`, and `/model` instead of relying on global chords while composing.
 - Input history is stored in `~/.raygent/.raygent_history` or under `RAYGENT_HOME`.
