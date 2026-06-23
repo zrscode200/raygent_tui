@@ -277,6 +277,17 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(response["result"]["info"]["model"], "demo-model")
         self.assertEqual(response["result"]["info"]["skills"], {})
         self.assertEqual(response["result"]["info"]["tools"], {})
+        self.assertEqual(
+            response["result"]["info"]["runtime_profile"],
+            {
+                "context": "none",
+                "enable_bash": False,
+                "enable_goal_runtime": False,
+                "goal_runtime_install_on_create": False,
+                "permission_mode": "default",
+                "tools": "none",
+            },
+        )
         self.assertEqual(captured["tools"], "none")
         self.assertEqual(captured["context"], "none")
         self.assertIsInstance(captured["provider"], StaticGatewayProvider)
@@ -288,6 +299,160 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(event["params"]["session_id"], "session-1")
         self.assertEqual(event["params"]["payload"]["model"], "demo-model")
         self.assertEqual(event["params"]["payload"]["profile_name"], "fake")
+
+    def test_session_create_accepts_valid_runtime_profile(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {
+                    "model": "demo-model",
+                    "runtime_profile": {
+                        "context": "project",
+                        "enable_bash": True,
+                        "enable_goal_runtime": True,
+                        "goal_runtime_install_on_create": True,
+                        "permission_mode": "plan",
+                        "tools": "project",
+                    },
+                    "session_id": "profiled-session",
+                },
+            }
+        )
+
+        self.assertEqual(captured["tools"], "project")
+        self.assertEqual(captured["context"], "project")
+        self.assertEqual(
+            response["result"]["info"]["runtime_profile"],
+            {
+                "context": "project",
+                "enable_bash": True,
+                "enable_goal_runtime": True,
+                "goal_runtime_install_on_create": True,
+                "permission_mode": "plan",
+                "tools": "project",
+            },
+        )
+
+    def test_session_create_accepts_top_level_runtime_profile_fields(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {
+                    "context": "environment",
+                    "permission_mode": "dontAsk",
+                    "session_id": "top-level-profile",
+                    "tools": "file",
+                },
+            }
+        )
+
+        self.assertEqual(captured["tools"], "file")
+        self.assertEqual(captured["context"], "environment")
+        self.assertEqual(
+            response["result"]["info"]["runtime_profile"],
+            {
+                "context": "environment",
+                "enable_bash": False,
+                "enable_goal_runtime": False,
+                "goal_runtime_install_on_create": False,
+                "permission_mode": "dontAsk",
+                "tools": "file",
+            },
+        )
+
+    def test_session_create_rejects_unsafe_runtime_profile_before_factory(self) -> None:
+        calls = 0
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            nonlocal calls
+            calls += 1
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        bypass = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {
+                    "runtime_profile": {"permission_mode": "bypassPermissions"},
+                    "session_id": "bad-bypass",
+                },
+            }
+        )
+        bash_without_project = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session.create",
+                "params": {
+                    "runtime_profile": {"enable_bash": True, "tools": "file"},
+                    "session_id": "bad-bash",
+                },
+            }
+        )
+        goal_install_without_goal_runtime = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session.create",
+                "params": {
+                    "runtime_profile": {"goal_runtime_install_on_create": True},
+                    "session_id": "bad-goal",
+                },
+            }
+        )
+
+        self.assertEqual(calls, 0)
+        self.assertEqual(bypass["error"]["code"], -32602)
+        self.assertIn("permission_mode", bypass["error"]["message"])
+        self.assertNotIn("bypassPermissions", bypass["error"]["message"])
+        self.assertEqual(bash_without_project["error"]["code"], -32602)
+        self.assertIn("enable_bash requires tools='project'", bash_without_project["error"]["message"])
+        self.assertEqual(goal_install_without_goal_runtime["error"]["code"], -32602)
+        self.assertIn(
+            "goal_runtime_install_on_create requires enable_goal_runtime=true",
+            goal_install_without_goal_runtime["error"]["message"],
+        )
 
     def test_session_create_resolves_provider_profile_default_provider(self) -> None:
         captured: dict[str, Any] = {}

@@ -159,6 +159,14 @@ export interface SessionInfo {
   profile_name?: string
   reasoning_effort?: string
   release_date?: string
+  runtime_profile?: {
+    context?: string
+    enable_bash?: boolean
+    enable_goal_runtime?: boolean
+    goal_runtime_install_on_create?: boolean
+    permission_mode?: string
+    tools?: string
+  }
   service_tier?: string
   skills: Record<string, string[]>
   system_prompt?: string

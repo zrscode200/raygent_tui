@@ -62,6 +62,19 @@ _OPTIONAL_PROVIDER_DEPENDENCIES = {
     "deepseek": "anthropic",
     "openai": "openai",
 }
+_RUNTIME_PROFILE_KEYS = frozenset(
+    {
+        "context",
+        "enable_bash",
+        "enable_goal_runtime",
+        "goal_runtime_install_on_create",
+        "permission_mode",
+        "tools",
+    }
+)
+_TOOL_PROFILES = frozenset({"file", "none", "project"})
+_CONTEXT_PROFILES = frozenset({"environment", "none", "project"})
+_PERMISSION_MODES = frozenset({"acceptEdits", "default", "dontAsk", "plan"})
 
 
 @dataclass(frozen=True)
@@ -73,6 +86,7 @@ class GatewaySessionInfo:
     cwd: str | None = None
     version: str | None = None
     profile_name: str | None = None
+    runtime_profile: dict[str, Any] | None = None
 
     def payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -86,6 +100,8 @@ class GatewaySessionInfo:
             payload["version"] = self.version
         if self.profile_name:
             payload["profile_name"] = self.profile_name
+        if self.runtime_profile:
+            payload["runtime_profile"] = dict(self.runtime_profile)
         return payload
 
 
@@ -107,6 +123,28 @@ class _ParsedModelSelection:
     model: str
     provider: str | None = None
     warning: str | None = None
+
+
+@dataclass(frozen=True)
+class GatewayRuntimeProfile:
+    """Validated Raygent runtime profile requested by the renewed TUI."""
+
+    tools: str = "none"
+    context: str = "none"
+    permission_mode: str = "default"
+    enable_bash: bool = False
+    enable_goal_runtime: bool = False
+    goal_runtime_install_on_create: bool = False
+
+    def payload(self) -> dict[str, Any]:
+        return {
+            "context": self.context,
+            "enable_bash": self.enable_bash,
+            "enable_goal_runtime": self.enable_goal_runtime,
+            "goal_runtime_install_on_create": self.goal_runtime_install_on_create,
+            "permission_mode": self.permission_mode,
+            "tools": self.tools,
+        }
 
 
 class StaticGatewayProvider:
@@ -186,6 +224,7 @@ class GatewaySessionManager:
 
     def create_session(self, params: Mapping[str, Any] | None) -> GatewaySessionRecord:
         params = params or {}
+        runtime_profile = _runtime_profile_from_params(params)
         profile_name = _non_empty_str(params.get("provider_profile"))
         model = (
             _non_empty_str(params.get("model"))
@@ -201,8 +240,8 @@ class GatewaySessionManager:
             "model": model,
             "session_id": session_id,
             "cwd": cwd,
-            "tools": "none",
-            "context": "none",
+            "tools": runtime_profile.tools,
+            "context": runtime_profile.context,
         }
         if self._permission_handler is not None:
             factory_kwargs["permission_handler"] = self._permission_handler
@@ -217,6 +256,7 @@ class GatewaySessionManager:
             cwd=_session_cwd(session) or cwd,
             version=_raygent_version(),
             profile_name=profile_name,
+            runtime_profile=runtime_profile.payload(),
         )
         now = time.time()
         record = GatewaySessionRecord(
@@ -452,6 +492,7 @@ class GatewaySessionManager:
                 cwd=record.info.cwd,
                 version=record.info.version,
                 profile_name=parsed.provider or record.info.profile_name,
+                runtime_profile=record.info.runtime_profile,
             )
             record.last_active_at = time.time()
             payload = record.info.payload()
@@ -685,6 +726,105 @@ def _provider_ref_from_mapping(spec: Mapping[str, Any]) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
+
+
+def _runtime_profile_from_params(params: Mapping[str, Any]) -> GatewayRuntimeProfile:
+    raw_profile = params.get("runtime_profile")
+    if raw_profile is None:
+        profile_data: dict[str, Any] = {}
+    elif isinstance(raw_profile, Mapping):
+        unknown = sorted(str(key) for key in raw_profile if key not in _RUNTIME_PROFILE_KEYS)
+        if unknown:
+            raise ValueError(
+                "runtime_profile contains unsupported field(s): " + ", ".join(unknown)
+            )
+        profile_data = dict(raw_profile)
+    else:
+        raise ValueError("runtime_profile must be an object")
+
+    merged = {
+        key: params[key]
+        for key in _RUNTIME_PROFILE_KEYS
+        if key in params and key not in profile_data
+    }
+    merged.update(profile_data)
+
+    tools = _runtime_choice(
+        merged.get("tools"),
+        allowed=_TOOL_PROFILES,
+        default="none",
+        field="runtime_profile.tools",
+    )
+    context = _runtime_choice(
+        merged.get("context"),
+        allowed=_CONTEXT_PROFILES,
+        default="none",
+        field="runtime_profile.context",
+    )
+    permission_mode = _runtime_choice(
+        merged.get("permission_mode"),
+        allowed=_PERMISSION_MODES,
+        default="default",
+        field="runtime_profile.permission_mode",
+    )
+    enable_bash = _runtime_bool(
+        merged.get("enable_bash"),
+        default=False,
+        field="runtime_profile.enable_bash",
+    )
+    enable_goal_runtime = _runtime_bool(
+        merged.get("enable_goal_runtime"),
+        default=False,
+        field="runtime_profile.enable_goal_runtime",
+    )
+    goal_runtime_install_on_create = _runtime_bool(
+        merged.get("goal_runtime_install_on_create"),
+        default=False,
+        field="runtime_profile.goal_runtime_install_on_create",
+    )
+
+    if enable_bash and tools != "project":
+        raise ValueError("runtime_profile.enable_bash requires tools='project'")
+    if goal_runtime_install_on_create and not enable_goal_runtime:
+        raise ValueError(
+            "runtime_profile.goal_runtime_install_on_create requires "
+            "enable_goal_runtime=true"
+        )
+
+    return GatewayRuntimeProfile(
+        tools=tools,
+        context=context,
+        permission_mode=permission_mode,
+        enable_bash=enable_bash,
+        enable_goal_runtime=enable_goal_runtime,
+        goal_runtime_install_on_create=goal_runtime_install_on_create,
+    )
+
+
+def _runtime_choice(
+    value: object,
+    *,
+    allowed: frozenset[str],
+    default: str,
+    field: str,
+) -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a string")
+    normalized = value.strip()
+    if normalized not in allowed:
+        choices = ", ".join(sorted(allowed))
+        raise ValueError(f"{field} must be one of: {choices}")
+    return normalized
+
+
+def _runtime_bool(value: object, *, default: bool, field: str) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"{field} must be a boolean")
 
 
 def _model_option_providers(

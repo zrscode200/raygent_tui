@@ -65,6 +65,37 @@ describe('startPromptLiveSession', () => {
     expect(promptSessionCreateParamsFromModelArg()).toEqual({})
   })
 
+  it('parses renewed runtime profile flags for prompt-session create', () => {
+    expect(
+      promptSessionCreateParamsFromModelArg(
+        [
+          'deepseek-v4-flash',
+          '--provider',
+          'deepseek',
+          '--tools',
+          'project',
+          '--context=project',
+          '--permission-mode',
+          'plan',
+          '--enable-bash',
+          '--enable-goal-runtime',
+          '--goal-runtime-install-on-create'
+        ].join(' ')
+      )
+    ).toEqual({
+      model: 'deepseek-v4-flash',
+      provider_profile: 'deepseek',
+      runtime_profile: {
+        context: 'project',
+        enable_bash: true,
+        enable_goal_runtime: true,
+        goal_runtime_install_on_create: true,
+        permission_mode: 'plan',
+        tools: 'project'
+      }
+    })
+  })
+
   it('surfaces provider setup errors without submitting the prompt', async () => {
     const calls: Array<[string, unknown]> = []
 

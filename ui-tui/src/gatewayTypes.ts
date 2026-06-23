@@ -149,7 +149,17 @@ export interface SessionCreateParams {
   model?: string
   provider?: unknown
   provider_profile?: string
+  runtime_profile?: SessionRuntimeProfile
   session_id?: string
+}
+
+export interface SessionRuntimeProfile {
+  context?: 'environment' | 'none' | 'project'
+  enable_bash?: boolean
+  enable_goal_runtime?: boolean
+  goal_runtime_install_on_create?: boolean
+  permission_mode?: 'acceptEdits' | 'default' | 'dontAsk' | 'plan'
+  tools?: 'file' | 'none' | 'project'
 }
 
 export interface SessionCreateResponse {
