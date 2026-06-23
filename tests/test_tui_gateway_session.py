@@ -337,6 +337,11 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
 
         self.assertEqual(captured["tools"], "project")
         self.assertEqual(captured["context"], "project")
+        self.assertTrue(getattr(captured["tool_profile_options"], "enable_bash"))
+        self.assertEqual(getattr(captured["permission_context"], "mode"), "plan")
+        self.assertTrue(
+            getattr(captured["goal_runtime_options"], "install_on_create")
+        )
         self.assertEqual(
             response["result"]["info"]["runtime_profile"],
             {
@@ -380,6 +385,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
 
         self.assertEqual(captured["tools"], "file")
         self.assertEqual(captured["context"], "environment")
+        self.assertEqual(getattr(captured["permission_context"], "mode"), "dontAsk")
         self.assertEqual(
             response["result"]["info"]["runtime_profile"],
             {
@@ -391,6 +397,75 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "tools": "file",
             },
         )
+
+    def test_session_create_keeps_default_runtime_factory_options_absent(self) -> None:
+        captured: dict[str, Any] = {}
+        bridge = object()
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(
+                create_raygent=fake_create_raygent,
+                permission_handler=bridge,
+            ),
+        )
+
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "default-runtime"},
+            }
+        )
+
+        self.assertEqual(captured["tools"], "none")
+        self.assertEqual(captured["context"], "none")
+        self.assertNotIn("permission_handler", captured)
+        self.assertNotIn("permission_context", captured)
+        self.assertNotIn("tool_profile_options", captured)
+        self.assertNotIn("goal_runtime_options", captured)
+
+    def test_session_create_attaches_permission_bridge_for_tool_profiles(self) -> None:
+        captured: dict[str, Any] = {}
+        bridge = object()
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(
+                create_raygent=fake_create_raygent,
+                permission_handler=bridge,
+            ),
+        )
+
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {
+                    "runtime_profile": {"tools": "file"},
+                    "session_id": "tool-runtime",
+                },
+            }
+        )
+
+        self.assertIs(captured["permission_handler"], bridge)
+        self.assertNotIn("permission_context", captured)
 
     def test_session_create_rejects_unsafe_runtime_profile_before_factory(self) -> None:
         calls = 0
@@ -834,7 +909,11 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "session.create",
-                "params": {"session_id": "session-permission", "model": "demo-model"},
+                "params": {
+                    "model": "demo-model",
+                    "runtime_profile": {"tools": "project"},
+                    "session_id": "session-permission",
+                },
             }
         )
         prompt_response = server.dispatch(

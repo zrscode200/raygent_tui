@@ -243,7 +243,8 @@ class GatewaySessionManager:
             "tools": runtime_profile.tools,
             "context": runtime_profile.context,
         }
-        if self._permission_handler is not None:
+        factory_kwargs.update(_runtime_factory_options(runtime_profile))
+        if runtime_profile.tools != "none" and self._permission_handler is not None:
             factory_kwargs["permission_handler"] = self._permission_handler
 
         session = self._raygent_factory()(
@@ -825,6 +826,62 @@ def _runtime_bool(value: object, *, default: bool, field: str) -> bool:
     if isinstance(value, bool):
         return value
     raise ValueError(f"{field} must be a boolean")
+
+
+def _runtime_factory_options(runtime_profile: GatewayRuntimeProfile) -> dict[str, object]:
+    options: dict[str, object] = {}
+    if runtime_profile.enable_bash:
+        options["tool_profile_options"] = _tool_profile_options(enable_bash=True)
+    if runtime_profile.permission_mode != "default":
+        options["permission_context"] = _permission_context(
+            mode=runtime_profile.permission_mode
+        )
+    if runtime_profile.enable_goal_runtime:
+        options["goal_runtime_options"] = _goal_runtime_options(
+            install_on_create=runtime_profile.goal_runtime_install_on_create
+        )
+    return options
+
+
+def _tool_profile_options(*, enable_bash: bool) -> object:
+    try:
+        sdk_module = importlib.import_module("raygent_harness.sdk")
+    except ModuleNotFoundError as exc:
+        raise ValueError(
+            "raygent_harness.sdk is required for Raygent tool profile options"
+        ) from exc
+    options = getattr(sdk_module, "RaygentToolProfileOptions", None)
+    if not callable(options):
+        raise ValueError("raygent_harness.sdk does not expose RaygentToolProfileOptions")
+    return options(enable_bash=enable_bash)
+
+
+def _permission_context(*, mode: str) -> object:
+    try:
+        permissions_module = importlib.import_module("raygent_harness.core.permissions")
+    except ModuleNotFoundError as exc:
+        raise ValueError(
+            "raygent_harness.core.permissions is required for permission mode options"
+        ) from exc
+    context = getattr(permissions_module, "ToolPermissionContext", None)
+    if not callable(context):
+        raise ValueError(
+            "raygent_harness.core.permissions does not expose ToolPermissionContext"
+        )
+    return context(mode=mode)
+
+
+def _goal_runtime_options(*, install_on_create: bool) -> object:
+    try:
+        sdk_module = importlib.import_module("raygent_harness.sdk")
+    except ModuleNotFoundError as exc:
+        raise ValueError(
+            "raygent_harness.sdk is required for Raygent goal runtime options"
+        ) from exc
+    options = getattr(sdk_module, "RaygentGoalRuntimeOptions", None)
+    if not callable(options):
+        raise ValueError("raygent_harness.sdk does not expose RaygentGoalRuntimeOptions")
+    return options(install_on_create=install_on_create)
 
 
 def _model_option_providers(
