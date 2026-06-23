@@ -8,9 +8,9 @@ from raygent_tui.product.shell import run_renewed_product_shell
 
 
 _RENEWED_PRODUCT_MESSAGE = (
-    "The renewed Raygent TUI live control console is being rebuilt on "
-    "epic/renewed. Use live-sdk for local Raygent SDK attach, or control for "
-    "the replay workspace; this command remains staged."
+    "The active Raygent Ink TUI is available through `raygent-tui tui` or "
+    "`raygent-tui control`. This legacy command remains staged for a later "
+    "product surface."
 )
 
 

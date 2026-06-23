@@ -86,6 +86,10 @@ Current Raygent SDK attach status:
 - prompt-session model/profile selections are passed into the next
   `session.create`, so a ready selected provider can back the new Raygent
   session;
+- the sessions overlay `+new` flow can select a new-session Raygent runtime
+  profile after provider/model selection. The selected profile is passed to
+  `session.create` as validated `tools`, `context`, `permission_mode`,
+  restricted Bash, and optional GoalRuntime install intent;
 - provider-backed prompt-session create failures are shown as bounded
   transcript and Activity errors before prompt submission;
 - `config.set key=model` updates only the current gateway session's
@@ -96,16 +100,17 @@ Current Raygent SDK attach status:
   `approval.respond`. Bridge prompts set `allow_session: false`; allow choices
   resolve the current request only, with no durable rule mutation or
   `bypassPermissions` path exposed;
-- the seed keeps `tools="none"` and `context="none"`, so real tool-driven
-  permission asks remain staged until a guarded tool/profile path exists.
+- default sessions keep `tools="none"` and `context="none"`. Tool-enabled
+  runtime profiles explicitly attach the permission bridge and remain guarded
+  by Raygent permission prompts.
 
 Not implemented yet: live token-level deltas, live reasoning deltas, true
 Raygent tool start/progress/complete events, credential save/delete from the
-TUI, provider rebuilds for already-live sessions, real tool-driven permission
-asks, durable session history/recovery, and published install/release packaging
-beyond the local source-checkout launch path. Default rendering events must not
-expose hidden reasoning, raw tool input/result bodies, provider payloads,
-content-opt-in kernel data, or raw local paths.
+TUI, provider/runtime rebuilds for already-live sessions, durable session
+history/recovery, and published install/release packaging beyond the local
+source-checkout launch path. Default rendering events must not expose hidden
+reasoning, raw tool input/result bodies, provider payloads, content-opt-in
+kernel data, or raw local paths.
 
 ## Running it
 
@@ -266,12 +271,16 @@ Notes:
 - Path completion requests are debounced by 60 ms and use gateway `complete.path` for trailing path-like tokens. Slash command completion is local to the TUI command registry; `/model` keeps its dedicated picker flow.
 - `/model` opens the provider/model picker. The picker reads metadata through
   `model.options` and sends selected values through the existing
-  `/model <model> --provider <profile> --tui-session-model` command path.
+  `/model <model> --provider <profile> --tui-session` command path.
   Credentials stay external; set provider API keys in the environment or repo
   `.env` before creating real provider-backed sessions. In the prompt-session
   flow, selected model/profile values are carried into the next
   `session.create`; on an already-live session, `/model` remains metadata-only
   and does not rebuild the attached Raygent provider.
+- In the sessions overlay, selecting a model for the `+new` row continues to a
+  runtime-profile step. The selected runtime profile is shown beside the draft
+  prompt and carried into the next new prompt session. Existing live sessions
+  are not rebuilt by these picker choices.
 - Text pastes are inserted inline directly into the draft. Nothing is newline-flattened.
 - Use slash commands such as `/sessions`, `/redraw`, `/voice`, and `/model` instead of relying on global chords while composing.
 - Input history is stored in `~/.raygent/.raygent_history` or under `RAYGENT_HOME`.

@@ -227,12 +227,27 @@ activity, not raw payload dumps.
 ## Safety Defaults
 
 Default local execution uses `StaticGatewayProvider`, which makes no network
-calls. Gateway-created Raygent sessions pass:
+calls. Gateway-created Raygent sessions default to:
 
 ```text
 tools="none"
 context="none"
 ```
+
+The renewed Ink `session.create` path also accepts a bounded
+`runtime_profile` object for new sessions. Supported fields are `tools`
+(`none`, `file`, `project`), `context` (`none`, `environment`, `project`),
+`permission_mode` (`default`, `acceptEdits`, `dontAsk`, `plan`),
+`enable_bash`, `enable_goal_runtime`, and
+`goal_runtime_install_on_create`. The gateway rejects `bypassPermissions`,
+restricted Bash without `tools="project"`, and GoalRuntime install without
+GoalRuntime attachment before Raygent construction.
+
+The gateway maps accepted runtime profile fields to public Raygent SDK factory
+kwargs: `tools`, `context`, `ToolPermissionContext`, `RaygentToolProfileOptions`,
+and `RaygentGoalRuntimeOptions`. These are creation-time options for new
+sessions. The already-live `/model` path remains shell metadata only and does
+not rebuild provider clients or runtime substrates.
 
 Provider injection is opt-in through an import string or structured
 `{ ref, config }` mapping. Provider SDKs, credentials, clients, and real network
@@ -244,16 +259,16 @@ operators may point `RAYGENT_TUI_ENV_FILE` at another local file. Readiness and
 model metadata may report the env-var name and missing/present state, but not
 the secret value or raw file contents.
 
-The prompt-session model picker path can pass selected `model` and
-`provider_profile` into a new `session.create`. The already-live `/model` path
-updates only shell-facing metadata and does not rebuild the attached Raygent
-session or swap provider clients. Manual real-provider smoke is operator-run
-only; automated verification must remain fake/no-network.
+The prompt-session model picker path can pass selected `model`,
+`provider_profile`, and runtime profile facts into a new `session.create`. The
+already-live `/model` path updates only shell-facing metadata and does not
+rebuild the attached Raygent session, swap provider clients, or change runtime
+profiles. Manual real-provider/tool smoke is operator-run only; automated
+verification must remain fake/no-network.
 
-The permission bridge is installed even in default sessions, but default
-gateway sessions still use `tools="none"` and `context="none"`. That means real
-tool-driven permission asks require a future guarded tool/profile path; current
-coverage exercises the bridge with synthetic/fake-session permission asks only.
+The permission bridge is attached to Raygent only when a tool-enabled runtime
+profile is requested. Default sessions do not pass a permission handler,
+permission context, tool-profile options, or GoalRuntime options.
 
 ## Verification Anchors
 

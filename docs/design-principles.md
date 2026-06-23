@@ -50,20 +50,20 @@ RTUIH-003P1 adds the transport requirement that prompt work must not block the
 gateway reader: interrupt/abort control RPCs need to reach Raygent while a turn
 is still running.
 
-RTUIH-004 through RTUIH-006 add product-layer capability around that core:
+RTUIH-004 through RTUIH-008 add product-layer capability around that core:
 composer safety, local completion/editor/queue controls, overlay focus, safe
 model/session metadata, request-id-scoped approval prompts, the Ink launch
-path, Raygent visual defaults, and local `doctor` diagnostics. These are still
+path, Raygent visual defaults, local `doctor` diagnostics, real provider attach
+at session creation, and explicit new-session runtime profiles. These are still
 presentation, gateway, and local-source-checkout affordances; they do not move
 provider clients, tool execution, durable recovery, or permission policy into
 the TUI.
 
 Live token deltas, live reasoning deltas, true Raygent tool
-start/progress/complete events, real provider activation from the picker, real
-tool-driven permission asks, durable session history/recovery, and published
-install/release packaging remain staged. They should not distort the current
-objective: a usable, quiet, multi-turn Raygent chat shell with truthful
-capability labels.
+start/progress/complete events, provider/runtime rebuilds for already-live
+sessions, durable session history/recovery, and published install/release
+packaging remain staged. They should not distort the current objective: a
+usable, quiet, multi-turn Raygent chat shell with truthful capability labels.
 
 Default rendering must avoid raw hidden reasoning, raw tool input/result
 bodies, provider payloads, content-opt-in kernel data, and raw local paths.

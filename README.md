@@ -13,15 +13,15 @@ fork or a parallel runtime.
 
 ## Current State
 
-The active Hermes-adapted shell has completed the RTUIH-006 local launch,
-visual polish, diagnostic, and docs closeout, and is in the RTUIH-007 real
-provider attach arc:
+The active Hermes-adapted shell has completed the RTUIH-008 renewed runtime
+profile parity arc:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
 - `tui_gateway/` is the Python stdio JSON-RPC gateway spawned by the UI.
-- The gateway can create a fake-provider-safe Raygent SDK session with
-  `tools="none"` and `context="none"`.
+- The gateway can create a fake-provider-safe Raygent SDK session with safe
+  defaults (`tools="none"` and `context="none"`), or a deliberate new-session
+  runtime profile selected by the operator.
 - The UI can create a session, submit prompts with Enter, and render ordered
   user/assistant turns in the main transcript.
 - The gateway exposes the minimal core-chat compatibility RPCs the current
@@ -51,15 +51,22 @@ provider attach arc:
   `model` and `provider_profile` into the next `session.create`. Running
   `/model` on an already-live session still updates shell metadata only; it
   does not rebuild the attached Raygent session or swap provider clients.
+- The sessions overlay `+new` row can select a new-session Raygent runtime
+  profile after provider/model selection. The current choices cover safe chat,
+  project context, file tools, project tools, restricted Bash, and optional
+  GoalRuntime install intent. These are carried into `session.create` as
+  validated `tools`, `context`, `permission_mode`, Bash, and GoalRuntime
+  options.
 - The sessions overlay can switch among already-live gateway sessions and
   restores bounded in-memory prompt/assistant summaries for those live
   sessions. Durable history and recovery remain staged: `session.list` returns
   an empty staged history result, `session.resume` is live-session-only, and
   `session.delete` does not claim persisted deletion.
-- The gateway installs a Raygent `PermissionHandler`-compatible approval bridge
-  and the UI carries `approval.request` request ids back through
-  `approval.respond`. This resolves current-request allow/deny prompts in
-  synthetic/fake-session tests without enabling real tool execution by default.
+- For tool-enabled runtime profiles, the gateway installs a Raygent
+  `PermissionHandler`-compatible approval bridge and the UI carries
+  `approval.request` request ids back through `approval.respond`. This resolves
+  current-request allow/deny prompts without persistent rule mutation or an
+  exposed `bypassPermissions` path.
 - The gateway advertises current rendering capability in `gateway.ready` and
   `gateway.info`. Completed assistant messages, compact-boundary/result status,
   and metadata-only/redacted kernel activity are live today.
@@ -71,13 +78,13 @@ provider attach arc:
   keeps same-name synthetic tool progress routed safely for future public
   Raygent tool stream support.
 
-Still staged after the RTUIH-007 provider attach work:
+Still staged after the RTUIH-008 runtime profile work:
 
 - live token-level deltas, reasoning deltas, and true tool
   start/progress/complete events from Raygent;
 - credential storage/mutation or provider SDK ownership decisions beyond the
   existing optional factories;
-- real tool-driven permission asks;
+- richer tool-progress/reasoning UI once Raygent exposes public stream facts;
 - durable session history/recovery and a persisted session catalog;
 - published install/release packaging beyond the local source-checkout launch
   path.
@@ -120,6 +127,9 @@ never displays secret values or raw `.env` contents. Selecting a provider/model
 for a prompt-created session passes the selected `model` and
 `provider_profile` into `session.create`; running `/model` after a session is
 already live remains metadata-only and does not rebuild that Raygent session.
+Use the sessions overlay `+new` row to choose a runtime profile for the next
+new prompt session. Runtime choices are creation-time only: already-live
+sessions are not rebuilt when `/model` changes shell metadata.
 
 Manual real-provider smoke is operator-run only: build the UI, run
 `raygent-tui doctor`, launch `raygent-tui tui`, choose a ready provider/model,
