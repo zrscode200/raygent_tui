@@ -83,6 +83,11 @@ Current Raygent SDK attach status:
 - `model.options` returns safe static provider/profile metadata for
   `custom`, `deepseek`, `openai`, and `anthropic`, including no-secret
   readiness fields such as credential/dependency/import status;
+- prompt-session model/profile selections are passed into the next
+  `session.create`, so a ready selected provider can back the new Raygent
+  session;
+- provider-backed prompt-session create failures are shown as bounded
+  transcript and Activity errors before prompt submission;
 - `config.set key=model` updates only the current gateway session's
   shell-facing model/profile metadata. It does not rebuild the live Raygent
   session, create provider clients, read credentials, or call a model;
@@ -96,7 +101,7 @@ Current Raygent SDK attach status:
 
 Not implemented yet: live token-level deltas, live reasoning deltas, true
 Raygent tool start/progress/complete events, credential save/delete from the
-TUI, real provider activation from the picker, real tool-driven permission
+TUI, provider rebuilds for already-live sessions, real tool-driven permission
 asks, durable session history/recovery, and published install/release packaging
 beyond the local source-checkout launch path. Default rendering events must not
 expose hidden reasoning, raw tool input/result bodies, provider payloads,
@@ -120,6 +125,13 @@ over stdio.
 `raygent-tui doctor` runs without a TTY and checks the local repo root, Node 20+,
 the built Ink bundle, gateway Python, `tui_gateway`, and `raygent_harness`
 imports before launch.
+
+For real provider smoke, keep credentials outside the UI. Copy `.env.example`
+to `.env`, fill only the provider keys you use, or set `RAYGENT_TUI_ENV_FILE`
+to another local env file before launch. The picker can show safe readiness
+state from env/`.env` presence and optional SDK availability, but it does not
+save, delete, display, or transmit secret values as UI metadata. Automated test
+runs stay fake/no-network.
 
 For direct UI development:
 

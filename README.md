@@ -71,7 +71,7 @@ provider attach arc:
   keeps same-name synthetic tool progress routed safely for future public
   Raygent tool stream support.
 
-Still staged after the local RTUIH-006C baseline:
+Still staged after the RTUIH-007 provider attach work:
 
 - live token-level deltas, reasoning deltas, and true tool
   start/progress/complete events from Raygent;
@@ -100,6 +100,31 @@ root. If the bundle is missing, rebuild it with `cd ui-tui && npm run build`.
 `raygent-tui doctor` runs without a TTY and checks the local repo root, Node 20+,
 the built Ink bundle, gateway Python, `tui_gateway`, and `raygent_harness`
 imports before launch.
+
+## Provider Setup
+
+Default local execution uses the no-network fake provider. For a real provider
+profile, configure credentials outside the TUI before creating the session:
+
+```bash
+cp .env.example .env
+```
+
+Fill only the keys you use, such as `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, or
+`ANTHROPIC_API_KEY`. `.env` is ignored by git. To use another env file, set
+`RAYGENT_TUI_ENV_FILE` to its path before launching the TUI.
+
+The model picker reads safe provider readiness metadata. It may show env-var
+names, missing-key state, missing optional SDK state, and setup hints, but it
+never displays secret values or raw `.env` contents. Selecting a provider/model
+for a prompt-created session passes the selected `model` and
+`provider_profile` into `session.create`; running `/model` after a session is
+already live remains metadata-only and does not rebuild that Raygent session.
+
+Manual real-provider smoke is operator-run only: build the UI, run
+`raygent-tui doctor`, launch `raygent-tui tui`, choose a ready provider/model,
+and send a small prompt. Automated project verification stays fake/no-network
+and must not call provider APIs.
 
 For UI development, run the Ink entrypoint directly:
 

@@ -99,8 +99,9 @@ Session lifecycle:
   `provider_profile` names a built-in profile and explicit `provider` is
   omitted, the gateway resolves that profile's default provider factory for the
   new session. Explicit `provider` values still win. Missing credentials or
-  optional SDK dependencies can fail the create call; polished chat/activity UX
-  for those failures is staged after the creation attach path;
+  optional SDK dependencies can fail the create call; prompt-created sessions
+  surface those failures as bounded transcript and Activity errors before
+  prompt submission;
 - `session.close`;
 - `session.active_list`;
 - `session.activate`;
@@ -236,6 +237,18 @@ context="none"
 Provider injection is opt-in through an import string or structured
 `{ ref, config }` mapping. Provider SDKs, credentials, clients, and real network
 calls remain outside the default RTUIH path.
+
+Built-in provider profiles can read API-key presence from process env or a
+local `.env` file through the provider helper. The default env file is `.env`;
+operators may point `RAYGENT_TUI_ENV_FILE` at another local file. Readiness and
+model metadata may report the env-var name and missing/present state, but not
+the secret value or raw file contents.
+
+The prompt-session model picker path can pass selected `model` and
+`provider_profile` into a new `session.create`. The already-live `/model` path
+updates only shell-facing metadata and does not rebuild the attached Raygent
+session or swap provider clients. Manual real-provider smoke is operator-run
+only; automated verification must remain fake/no-network.
 
 The permission bridge is installed even in default sessions, but default
 gateway sessions still use `tools="none"` and `context="none"`. That means real
