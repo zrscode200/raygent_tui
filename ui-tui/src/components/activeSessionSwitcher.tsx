@@ -14,7 +14,7 @@ import type {
 import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import type { Theme } from '../theme.js'
 
-import { ModelPicker } from './modelPicker.js'
+import { ModelPicker, runtimeProfileLabelFromArg } from './modelPicker.js'
 import { windowOffset } from './overlayControls.js'
 import { TextInput } from './textInput.js'
 
@@ -247,6 +247,8 @@ export const draftModelDisplayLabel = (value: string) => {
 
   return modelName ? shortModel(modelName) : 'current/default'
 }
+
+export const draftRuntimeProfileDisplayLabel = (value: string) => runtimeProfileLabelFromArg(value)
 
 export type OrchestratorRowClickAction = { action: 'activate'; sessionId: string } | { action: 'select-new' }
 
@@ -666,6 +668,7 @@ export function ActiveSessionSwitcher({
           setDraftModel(draftModelArgFromPickerValue(value))
           setPickingModel(false)
         }}
+        runtimeProfiles
         sessionId={currentSessionId}
         t={t}
       />
@@ -876,7 +879,7 @@ export function ActiveSessionSwitcher({
           </Box>
           <OrchestratorHintText segments={orchestratorContextHintSegments(true)} t={t} />
           <Text color={t.color.muted} wrap="truncate-end">
-            model: {draftModelDisplayLabel(draftModel)}
+            model: {draftModelDisplayLabel(draftModel)} · runtime: {draftRuntimeProfileDisplayLabel(draftModel)}
           </Text>
         </>
       ) : (

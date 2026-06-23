@@ -4,6 +4,7 @@ import {
   boundedProviderSetupText,
   promptSessionCreateParamsFromModelArg,
   providerSessionCreateErrorMessage,
+  runtimeProfileActivityLine,
   startPromptLiveSession
 } from '../app/useMainApp.js'
 import { getTurnState, resetTurnState } from '../app/turnStore.js'
@@ -94,6 +95,57 @@ describe('startPromptLiveSession', () => {
         tools: 'project'
       }
     })
+  })
+
+  it('surfaces selected runtime profiles as launch activity', async () => {
+    const calls: Array<[string, unknown]> = []
+
+    const sid = await startPromptLiveSession({
+      dispatchSubmission: prompt => calls.push(['dispatch', prompt]),
+      maybeWarn: value => calls.push(['warn', value]),
+      modelArg: [
+        'deepseek-v4-flash',
+        '--provider',
+        'deepseek',
+        '--tools',
+        'project',
+        '--context',
+        'project',
+        '--permission-mode',
+        'plan',
+        '--enable-bash'
+      ].join(' '),
+      newLiveSession: async (_message, _title, createParams) => {
+        calls.push(['new', createParams])
+
+        return 'profiled-session'
+      },
+      prompt: '  Build the thing  ',
+      rpc: async () => ({ value: 'unused' }),
+      sys: text => calls.push(['sys', text])
+    })
+
+    expect(sid).toBe('profiled-session')
+    expect(calls[0]).toEqual([
+      'new',
+      {
+        model: 'deepseek-v4-flash',
+        provider_profile: 'deepseek',
+        runtime_profile: {
+          context: 'project',
+          enable_bash: true,
+          permission_mode: 'plan',
+          tools: 'project'
+        }
+      }
+    ])
+    expect(runtimeProfileActivityLine(promptSessionCreateParamsFromModelArg('x --tools file').runtime_profile)).toBe(
+      'tools file · context none'
+    )
+    expect(getTurnState().activity).toMatchObject([
+      { text: 'provider profile: deepseek', tone: 'info' },
+      { text: 'runtime profile: tools project · context project · permission plan · bash enabled', tone: 'info' }
+    ])
   })
 
   it('surfaces provider setup errors without submitting the prompt', async () => {

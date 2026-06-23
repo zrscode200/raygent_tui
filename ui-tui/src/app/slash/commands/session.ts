@@ -20,8 +20,36 @@ import type { SlashCommand } from '../types.js'
 
 const TUI_SESSION_MODEL_RE = new RegExp(`(?:^|\\s)${TUI_SESSION_MODEL_FLAG}(?:\\s|$)`)
 const TUI_SESSION_STRIP_RE = new RegExp(`\\s*${TUI_SESSION_MODEL_FLAG}\\b\\s*`, 'g')
+const TUI_CREATE_VALUE_FLAGS = new Set(['--context', '--permission-mode', '--tools'])
+const TUI_CREATE_BOOL_FLAGS = new Set(['--enable-bash', '--enable-goal-runtime', '--goal-runtime-install-on-create'])
 
 const stripTuiSessionFlag = (trimmed: string) => trimmed.replace(TUI_SESSION_STRIP_RE, ' ').replace(/\s+/g, ' ').trim()
+
+const stripTuiCreateOnlyFlags = (trimmed: string) => {
+  const parts = stripTuiSessionFlag(trimmed).split(/\s+/).filter(Boolean)
+  const kept: string[] = []
+
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!
+
+    if (TUI_CREATE_BOOL_FLAGS.has(part)) {
+      continue
+    }
+
+    if (TUI_CREATE_VALUE_FLAGS.has(part)) {
+      i++
+      continue
+    }
+
+    if ([...TUI_CREATE_VALUE_FLAGS].some(flag => part.startsWith(`${flag}=`))) {
+      continue
+    }
+
+    kept.push(part)
+  }
+
+  return kept.join(' ')
+}
 
 const modelValueForConfigSet = (arg: string) => {
   const trimmed = arg.trim()
@@ -31,7 +59,7 @@ const modelValueForConfigSet = (arg: string) => {
   }
 
   if (TUI_SESSION_MODEL_RE.test(trimmed)) {
-    return stripTuiSessionFlag(trimmed)
+    return stripTuiCreateOnlyFlags(trimmed)
   }
 
   return trimmed

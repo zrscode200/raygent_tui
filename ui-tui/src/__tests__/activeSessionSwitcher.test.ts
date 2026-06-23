@@ -8,6 +8,7 @@ import {
   currentSessionSelectionIndex,
   draftModelArgFromPickerValue,
   draftModelDisplayLabel,
+  draftRuntimeProfileDisplayLabel,
   draftTitleFromPrompt,
   fixedSessionColumnStyle,
   isNewSessionRow,
@@ -91,6 +92,11 @@ describe('session orchestrator helpers', () => {
     expect(draftModelArgFromPickerValue('openai/gpt-5.5 --provider openai-codex --global')).toBe(
       'openai/gpt-5.5 --provider openai-codex'
     )
+    expect(
+      draftModelArgFromPickerValue(
+        'deepseek-v4-flash --provider deepseek --tools project --context project --permission-mode plan --enable-bash --tui-session'
+      )
+    ).toBe('deepseek-v4-flash --provider deepseek --tools project --context project --permission-mode plan --enable-bash')
   })
 
   it('highlights the current live session when the picker opens', () => {
@@ -137,6 +143,9 @@ describe('session orchestrator helpers', () => {
     expect(draftModelDisplayLabel('kimi-k2.6 --provider ollama-cloud --tui-session')).toBe('kimi-k2.6')
     expect(draftModelDisplayLabel('openai/gpt-5.5 --provider openai-codex --global')).toBe('gpt-5.5')
     expect(draftModelDisplayLabel('')).toBe('current/default')
+    expect(
+      draftRuntimeProfileDisplayLabel('--tools project --context project --permission-mode plan --enable-bash')
+    ).toBe('tools project · ctx project · perm plan · bash')
   })
 
   it('maps row clicks to existing-session activation or New-row focus', () => {

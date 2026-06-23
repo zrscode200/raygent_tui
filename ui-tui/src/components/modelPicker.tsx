@@ -15,10 +15,95 @@ const VISIBLE = 12
 const MIN_WIDTH = 40
 const MAX_WIDTH = 90
 
-type Stage = 'provider' | 'model'
+type Stage = 'provider' | 'model' | 'runtime'
 
-export const modelPickerSelectionValue = (model: string, providerSlug: string) =>
-  `${model} --provider ${providerSlug} ${TUI_SESSION_MODEL_FLAG}`
+export interface RuntimeProfileChoice {
+  detail: string
+  flags: string
+  id: string
+  label: string
+}
+
+export const RUNTIME_PROFILE_CHOICES: RuntimeProfileChoice[] = [
+  {
+    detail: 'no tools · no project context',
+    flags: '--tools none --context none --permission-mode default',
+    id: 'safe',
+    label: 'Safe chat'
+  },
+  {
+    detail: 'read project instructions/context only',
+    flags: '--tools none --context project --permission-mode default',
+    id: 'project-context',
+    label: 'Project context'
+  },
+  {
+    detail: 'file tools · permission prompts',
+    flags: '--tools file --context project --permission-mode plan',
+    id: 'file-tools',
+    label: 'File tools'
+  },
+  {
+    detail: 'project tools · permission prompts',
+    flags: '--tools project --context project --permission-mode plan',
+    id: 'project-tools',
+    label: 'Project tools'
+  },
+  {
+    detail: 'project tools + restricted Bash',
+    flags: '--tools project --context project --permission-mode plan --enable-bash',
+    id: 'project-bash',
+    label: 'Project tools + Bash'
+  },
+  {
+    detail: 'project tools + GoalRuntime install',
+    flags: '--tools project --context project --permission-mode plan --enable-goal-runtime --goal-runtime-install-on-create',
+    id: 'goal-runtime',
+    label: 'Goal runtime'
+  }
+]
+
+const valueAfterFlag = (parts: readonly string[], flag: string) => {
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!
+
+    if (part === flag) {
+      return parts[i + 1]
+    }
+
+    if (part.startsWith(`${flag}=`)) {
+      return part.split('=', 2)[1]
+    }
+  }
+
+  return undefined
+}
+
+export const runtimeProfileLabelFromArg = (value: string) => {
+  const parts = value.trim().split(/\s+/).filter(Boolean)
+  const tools = valueAfterFlag(parts, '--tools') ?? 'none'
+  const context = valueAfterFlag(parts, '--context') ?? 'none'
+  const permission = valueAfterFlag(parts, '--permission-mode') ?? 'default'
+  const flags = new Set(parts)
+  const detail = [`tools ${tools}`, `ctx ${context}`]
+
+  if (permission !== 'default') {
+    detail.push(`perm ${permission}`)
+  }
+
+  if (flags.has('--enable-bash')) {
+    detail.push('bash')
+  }
+
+  if (flags.has('--enable-goal-runtime')) {
+    detail.push(flags.has('--goal-runtime-install-on-create') ? 'goal install' : 'goal')
+  }
+
+  return detail.join(' · ')
+}
+
+export const modelPickerSelectionValue = (model: string, providerSlug: string, runtimeFlags = '') =>
+  `${model} --provider ${providerSlug}${runtimeFlags ? ` ${runtimeFlags}` : ''} ${TUI_SESSION_MODEL_FLAG}`
 
 export const providerNeedsSetup = (provider?: null | ModelOptionProvider) =>
   provider?.ready === false || provider?.authenticated === false
@@ -39,13 +124,15 @@ export const providerSetupSuffix = (provider: ModelOptionProvider, modelCount: n
   return '(needs setup)'
 }
 
-export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPickerProps) {
+export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, sessionId, t }: ModelPickerProps) {
   const [providers, setProviders] = useState<ModelOptionProvider[]>([])
   const [currentModel, setCurrentModel] = useState('')
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
   const [providerIdx, setProviderIdx] = useState(0)
   const [modelIdx, setModelIdx] = useState(0)
+  const [runtimeIdx, setRuntimeIdx] = useState(0)
+  const [selectedModel, setSelectedModel] = useState('')
   const [stage, setStage] = useState<Stage>('provider')
   // Type-to-filter query, scoped per stage (cleared on stage change).
   const [filter, setFilter] = useState('')
@@ -149,6 +236,14 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
       return
     }
 
+    if (stage === 'runtime') {
+      setStage('model')
+      setRuntimeIdx(0)
+      setFilter('')
+
+      return
+    }
+
     if (stage === 'model') {
       setStage('provider')
       setModelIdx(0)
@@ -162,7 +257,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
 
   // On the list stages we capture printable keys (including 'q') into the
   // filter, so the shared overlay q/Esc handler must yield to our own handler.
-  const listStage = stage === 'provider' || stage === 'model'
+  const listStage = stage === 'provider' || stage === 'model' || stage === 'runtime'
   useOverlayKeys({ disabled: listStage, onBack: back, onClose: onCancel })
 
   useInput((ch, key) => {
@@ -180,9 +275,14 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
       return
     }
 
-    const count = stage === 'provider' ? filteredProviderRows.length : models.length
-    const sel = stage === 'provider' ? providerIdx : modelIdx
-    const setSel = stage === 'provider' ? setProviderIdx : setModelIdx
+    const count =
+      stage === 'provider'
+        ? filteredProviderRows.length
+        : stage === 'model'
+          ? models.length
+          : RUNTIME_PROFILE_CHOICES.length
+    const sel = stage === 'provider' ? providerIdx : stage === 'model' ? modelIdx : runtimeIdx
+    const setSel = stage === 'provider' ? setProviderIdx : stage === 'model' ? setModelIdx : setRuntimeIdx
 
     if (key.upArrow && sel > 0) {
       setSel(v => v - 1)
@@ -215,10 +315,28 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
         return
       }
 
+      if (stage === 'runtime') {
+        const flags = RUNTIME_PROFILE_CHOICES[runtimeIdx]?.flags ?? ''
+
+        if (provider && selectedModel) {
+          onSelect(modelPickerSelectionValue(selectedModel, provider.slug, flags))
+        } else {
+          setStage('provider')
+        }
+
+        return
+      }
+
       const model = models[modelIdx]
 
       if (provider && model) {
-        onSelect(modelPickerSelectionValue(model, provider.slug))
+        if (runtimeProfiles) {
+          setSelectedModel(model)
+          setStage('runtime')
+          setRuntimeIdx(0)
+        } else {
+          onSelect(modelPickerSelectionValue(model, provider.slug))
+        }
       } else {
         setStage('provider')
       }
@@ -228,7 +346,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
 
     // Backspace removes the last filter character; Esc (above) clears a
     // non-empty filter before navigating back.
-    if (key.backspace || key.delete) {
+    if ((key.backspace || key.delete) && stage !== 'runtime') {
       setFilter(v => v.slice(0, -1))
       setSel(0)
 
@@ -236,7 +354,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
     }
 
     // Ctrl+U clears the filter. (Ctrl held → ch is the key name 'u'.)
-    if (key.ctrl && ch === 'u') {
+    if (key.ctrl && ch === 'u' && stage !== 'runtime') {
       setFilter('')
       setSel(0)
 
@@ -244,7 +362,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
     }
 
     // Any other printable single character extends the filter.
-    if (ch && !key.ctrl && !key.meta && ch.length === 1 && ch >= ' ') {
+    if (stage !== 'runtime' && ch && !key.ctrl && !key.meta && ch.length === 1 && ch >= ' ') {
       setFilter(v => v + ch)
       setSel(0)
     }
@@ -289,7 +407,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
     return (
       <Box flexDirection="column" width={width}>
         <Text bold color={t.color.accent} wrap="truncate-end">
-          Select provider (step 1/2)
+          Select provider (step 1/{runtimeProfiles ? '3' : '2'})
         </Text>
 
         <Text color={t.color.muted} wrap="truncate-end">
@@ -351,6 +469,60 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
     )
   }
 
+  if (stage === 'runtime') {
+    const runtimeRows = RUNTIME_PROFILE_CHOICES.map(choice => `${choice.label} · ${choice.detail}`)
+    const { items, offset } = windowItems(runtimeRows, runtimeIdx, VISIBLE)
+
+    return (
+      <Box flexDirection="column" width={width}>
+        <Text bold color={t.color.accent} wrap="truncate-end">
+          Select runtime (step 3/3)
+        </Text>
+
+        <Text color={t.color.muted} wrap="truncate-end">
+          {selectedModel || '(unknown model)'} · Esc back
+        </Text>
+        <Text color={t.color.label} wrap="truncate-end">
+          Raygent session profile for the new prompt
+        </Text>
+        <Text color={t.color.muted} wrap="truncate-end">
+          {offset > 0 ? ` ↑ ${offset} more` : ' '}
+        </Text>
+
+        {Array.from({ length: VISIBLE }, (_, i) => {
+          const row = items[i]
+          const idx = offset + i
+
+          return row ? (
+            <Text
+              bold={runtimeIdx === idx}
+              color={runtimeIdx === idx ? t.color.accent : t.color.muted}
+              inverse={runtimeIdx === idx}
+              key={RUNTIME_PROFILE_CHOICES[idx]?.id ?? `runtime-${idx}`}
+              wrap="truncate-end"
+            >
+              {runtimeIdx === idx ? '▸ ' : '  '}
+              {idx + 1}. {row}
+            </Text>
+          ) : (
+            <Text color={t.color.muted} key={`pad-${i}`} wrap="truncate-end">
+              {' '}
+            </Text>
+          )
+        })}
+
+        <Text color={t.color.muted} wrap="truncate-end">
+          {offset + VISIBLE < runtimeRows.length ? ` ↓ ${runtimeRows.length - offset - VISIBLE} more` : ' '}
+        </Text>
+
+        <Text color={t.color.muted} wrap="truncate-end">
+          profile: {runtimeProfileLabelFromArg(RUNTIME_PROFILE_CHOICES[runtimeIdx]?.flags ?? '')}
+        </Text>
+        <OverlayHint t={t}>↑/↓ select · Enter start profile · Esc back · q close</OverlayHint>
+      </Box>
+    )
+  }
+
   // ── Model selection stage ────────────────────────────────────────────
   const { items, offset } = windowItems(models, modelIdx, VISIBLE)
   const noModelMatches = !!filter.trim() && models.length === 0
@@ -358,7 +530,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
   return (
     <Box flexDirection="column" width={width}>
       <Text bold color={t.color.accent} wrap="truncate-end">
-        Select model (step 2/2)
+        Select model (step 2/{runtimeProfiles ? '3' : '2'})
       </Text>
 
       <Text color={t.color.muted} wrap="truncate-end">
@@ -414,7 +586,9 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionId, t }: ModelPicke
         persist: session only
       </Text>
       <OverlayHint t={t}>
-        {models.length ? '↑/↓ select · Enter switch · Esc clear/back · q close' : 'Esc back · q close'}
+        {models.length
+          ? `↑/↓ select · Enter ${runtimeProfiles ? 'choose runtime' : 'switch'} · Esc clear/back · q close`
+          : 'Esc back · q close'}
       </OverlayHint>
     </Box>
   )
@@ -424,6 +598,7 @@ interface ModelPickerProps {
   gw: GatewayClient
   onCancel: () => void
   onSelect: (value: string) => void
+  runtimeProfiles?: boolean
   sessionId: string | null
   t: Theme
 }

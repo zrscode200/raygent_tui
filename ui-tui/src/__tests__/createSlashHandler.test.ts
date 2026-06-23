@@ -188,7 +188,9 @@ describe('createSlashHandler', () => {
     })
 
     expect(
-      createSlashHandler(ctx)(`/model anthropic/claude-sonnet-4.6 --provider openrouter ${TUI_SESSION_MODEL_FLAG}`)
+      createSlashHandler(ctx)(
+        `/model anthropic/claude-sonnet-4.6 --provider openrouter --tools project --context project --permission-mode plan --enable-bash ${TUI_SESSION_MODEL_FLAG}`
+      )
     ).toBe(true)
     expect(ctx.gateway.rpc).toHaveBeenCalledWith('config.set', {
       confirm_expensive_model: false,

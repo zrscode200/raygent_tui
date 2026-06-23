@@ -235,6 +235,31 @@ export const providerSessionCreateErrorMessage = (err: unknown) => {
   return `${providerSetup ? 'provider setup failed' : 'session start failed'}: ${message}`
 }
 
+export const runtimeProfileActivityLine = (runtimeProfile?: SessionCreateParams['runtime_profile']) => {
+  if (!runtimeProfile) {
+    return ''
+  }
+
+  const tools = runtimeProfile.tools ?? 'none'
+  const context = runtimeProfile.context ?? 'none'
+  const permission = runtimeProfile.permission_mode ?? 'default'
+  const parts = [`tools ${tools}`, `context ${context}`]
+
+  if (permission !== 'default') {
+    parts.push(`permission ${permission}`)
+  }
+
+  if (runtimeProfile.enable_bash) {
+    parts.push('bash enabled')
+  }
+
+  if (runtimeProfile.enable_goal_runtime) {
+    parts.push(runtimeProfile.goal_runtime_install_on_create ? 'goal runtime install' : 'goal runtime')
+  }
+
+  return parts.join(' · ')
+}
+
 export async function startPromptLiveSession({
   dispatchSubmission,
   maybeWarn,
@@ -281,6 +306,12 @@ export async function startPromptLiveSession({
 
   if (sessionCreateParams.provider_profile) {
     turnController.pushActivity(`provider profile: ${sessionCreateParams.provider_profile}`)
+  }
+
+  const runtimeLine = runtimeProfileActivityLine(sessionCreateParams.runtime_profile)
+
+  if (runtimeLine) {
+    turnController.pushActivity(`runtime profile: ${runtimeLine}`)
   }
 
   if (requestedModel) {
