@@ -51,6 +51,7 @@ const GOOD_VIBES_RE = /\b(good bot|thanks|thank you|thx|ty|ily|love you)\b/i
 const BRACKET_PASTE_ON = '\x1b[?2004h'
 const BRACKET_PASTE_OFF = '\x1b[?2004l'
 const MAX_HEIGHT_CACHE_BUCKETS = 12
+const PROVIDER_SETUP_ERROR_LIMIT = 240
 
 const capHistory = (items: Msg[]): Msg[] => {
   if (items.length <= MAX_HISTORY) {
@@ -131,6 +132,26 @@ export const promptSessionCreateParamsFromModelArg = (value?: string): SessionCr
   return params
 }
 
+export const boundedProviderSetupText = (value: string) => {
+  const normalized = value.replace(/\s+/g, ' ').trim() || 'request failed'
+
+  return normalized.length <= PROVIDER_SETUP_ERROR_LIMIT
+    ? normalized
+    : `${normalized.slice(0, PROVIDER_SETUP_ERROR_LIMIT - 1)}…`
+}
+
+export const providerSessionCreateErrorMessage = (err: unknown) => {
+  const message = boundedProviderSetupText(rpcErrorMessage(err))
+  const lower = message.toLowerCase()
+  const providerSetup =
+    lower.includes('api_key') ||
+    lower.includes('credential') ||
+    lower.includes('optional dependency') ||
+    lower.includes('provider')
+
+  return `${providerSetup ? 'provider setup failed' : 'session start failed'}: ${message}`
+}
+
 export async function startPromptLiveSession({
   dispatchSubmission,
   maybeWarn,
@@ -151,15 +172,33 @@ export async function startPromptLiveSession({
   // response; pre-queuing prompt text here causes duplicate-title errors when
   // users dispatch common prompts like "Hello, what model are you?".
   const sessionCreateParams = promptSessionCreateParamsFromModelArg(modelArg)
-  const sid = (await newLiveSession('new live session started', undefined, sessionCreateParams)) ?? null
+  let sid: null | string
+
+  try {
+    sid = (await newLiveSession('new live session started', undefined, sessionCreateParams)) ?? null
+  } catch (err: unknown) {
+    const message = providerSessionCreateErrorMessage(err)
+
+    turnController.pushActivity(message, 'error')
+    sys(`error: ${message}`)
+
+    return null
+  }
 
   if (!sid) {
-    sys('error: failed to start new live session')
+    const message = 'session start failed: failed to start new live session'
+
+    turnController.pushActivity(message, 'error')
+    sys(`error: ${message}`)
 
     return null
   }
 
   const requestedModel = sessionCreateParams.model
+
+  if (sessionCreateParams.provider_profile) {
+    turnController.pushActivity(`provider profile: ${sessionCreateParams.provider_profile}`)
+  }
 
   if (requestedModel) {
     const result: ConfigSetResponse = { value: requestedModel }

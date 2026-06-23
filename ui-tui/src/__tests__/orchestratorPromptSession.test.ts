@@ -1,8 +1,18 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 
-import { promptSessionCreateParamsFromModelArg, startPromptLiveSession } from '../app/useMainApp.js'
+import {
+  boundedProviderSetupText,
+  promptSessionCreateParamsFromModelArg,
+  providerSessionCreateErrorMessage,
+  startPromptLiveSession
+} from '../app/useMainApp.js'
+import { getTurnState, resetTurnState } from '../app/turnStore.js'
 
 describe('startPromptLiveSession', () => {
+  beforeEach(() => {
+    resetTurnState()
+  })
+
   it('starts a kept-live session with selected model/profile, then dispatches the prompt', async () => {
     const calls: Array<[string, unknown]> = []
 
@@ -40,6 +50,7 @@ describe('startPromptLiveSession', () => {
       ['model-switched', { result: { value: 'kimi-k2.6' }, value: 'kimi-k2.6' }],
       ['dispatch', 'Build the thing']
     ])
+    expect(getTurnState().activity).toMatchObject([{ text: 'provider profile: ollama-cloud', tone: 'info' }])
   })
 
   it('parses prompt-session model args without session-scope flags', () => {
@@ -52,6 +63,45 @@ describe('startPromptLiveSession', () => {
       provider_profile: 'openai'
     })
     expect(promptSessionCreateParamsFromModelArg()).toEqual({})
+  })
+
+  it('surfaces provider setup errors without submitting the prompt', async () => {
+    const calls: Array<[string, unknown]> = []
+
+    const sid = await startPromptLiveSession({
+      dispatchSubmission: prompt => calls.push(['dispatch', prompt]),
+      maybeWarn: value => calls.push(['warn', value]),
+      modelArg: 'deepseek-v4-flash --provider deepseek',
+      newLiveSession: async () => {
+        throw new Error('DeepSeek provider requires api_key, DEEPSEEK_API_KEY, or .env DEEPSEEK_API_KEY.')
+      },
+      prompt: '  Build the thing  ',
+      rpc: async () => ({ value: 'unused' }),
+      sys: text => calls.push(['sys', text])
+    })
+
+    expect(sid).toBeNull()
+    expect(calls).toEqual([
+      [
+        'sys',
+        'error: provider setup failed: DeepSeek provider requires api_key, DEEPSEEK_API_KEY, or .env DEEPSEEK_API_KEY.'
+      ]
+    ])
+    expect(getTurnState().activity).toMatchObject([
+      {
+        text: 'provider setup failed: DeepSeek provider requires api_key, DEEPSEEK_API_KEY, or .env DEEPSEEK_API_KEY.',
+        tone: 'error'
+      }
+    ])
+  })
+
+  it('bounds provider setup error text', () => {
+    const long = `provider ${'x'.repeat(400)}`
+
+    expect(boundedProviderSetupText(long)).toHaveLength(240)
+    expect(providerSessionCreateErrorMessage(new Error('Install optional dependency "openai" to use this provider.'))).toBe(
+      'provider setup failed: Install optional dependency "openai" to use this provider.'
+    )
   })
 
   it('does not start a session for an empty prompt', async () => {
