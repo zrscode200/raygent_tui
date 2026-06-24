@@ -8,6 +8,7 @@ import { hasLeadGap, prevRenderedMsg } from '../domain/blockLayout.js'
 import { SECTION_NAMES, sectionMode } from '../domain/details.js'
 import { attachedImageNotice, imageTokenMeta } from '../domain/messages.js'
 import { composeTabTitle, fmtCwdBranch, shortCwd } from '../domain/paths.js'
+import { promptSessionCreateParamsFromModelArg } from '../domain/sessionCreateParams.js'
 import { type GatewayClient } from '../gatewayClient.js'
 import type {
   ClarifyRespondResponse,
@@ -53,6 +54,8 @@ const BRACKET_PASTE_OFF = '\x1b[?2004l'
 const MAX_HEIGHT_CACHE_BUCKETS = 12
 const PROVIDER_SETUP_ERROR_LIMIT = 240
 
+export { promptSessionCreateParamsFromModelArg } from '../domain/sessionCreateParams.js'
+
 const capHistory = (items: Msg[]): Msg[] => {
   if (items.length <= MAX_HISTORY) {
     return items
@@ -90,129 +93,6 @@ export interface PromptLiveSessionOptions {
   prompt: string
   rpc: GatewayRpc
   sys: (text: string) => void
-}
-
-export const promptSessionCreateParamsFromModelArg = (value?: string): SessionCreateParams => {
-  const parts = value?.trim().split(/\s+/).filter(Boolean) ?? []
-  const params: SessionCreateParams = {}
-  const runtimeProfile: NonNullable<SessionCreateParams['runtime_profile']> = {}
-
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i]!
-
-    if (part === '--provider') {
-      const provider = parts[i + 1]?.trim()
-
-      if (provider) {
-        params.provider_profile = provider
-      }
-
-      i++
-      continue
-    }
-
-    if (part.startsWith('--provider=')) {
-      const provider = part.split('=', 2)[1]?.trim()
-
-      if (provider) {
-        params.provider_profile = provider
-      }
-
-      continue
-    }
-
-    if (part === '--tools') {
-      const tools = parts[i + 1]?.trim()
-
-      if (tools === 'none' || tools === 'file' || tools === 'project') {
-        runtimeProfile.tools = tools
-      }
-
-      i++
-      continue
-    }
-
-    if (part.startsWith('--tools=')) {
-      const tools = part.split('=', 2)[1]?.trim()
-
-      if (tools === 'none' || tools === 'file' || tools === 'project') {
-        runtimeProfile.tools = tools
-      }
-
-      continue
-    }
-
-    if (part === '--context') {
-      const context = parts[i + 1]?.trim()
-
-      if (context === 'none' || context === 'environment' || context === 'project') {
-        runtimeProfile.context = context
-      }
-
-      i++
-      continue
-    }
-
-    if (part.startsWith('--context=')) {
-      const context = part.split('=', 2)[1]?.trim()
-
-      if (context === 'none' || context === 'environment' || context === 'project') {
-        runtimeProfile.context = context
-      }
-
-      continue
-    }
-
-    if (part === '--permission-mode') {
-      const mode = parts[i + 1]?.trim()
-
-      if (mode === 'default' || mode === 'acceptEdits' || mode === 'dontAsk' || mode === 'plan') {
-        runtimeProfile.permission_mode = mode
-      }
-
-      i++
-      continue
-    }
-
-    if (part.startsWith('--permission-mode=')) {
-      const mode = part.split('=', 2)[1]?.trim()
-
-      if (mode === 'default' || mode === 'acceptEdits' || mode === 'dontAsk' || mode === 'plan') {
-        runtimeProfile.permission_mode = mode
-      }
-
-      continue
-    }
-
-    if (part === '--enable-bash') {
-      runtimeProfile.enable_bash = true
-      continue
-    }
-
-    if (part === '--enable-goal-runtime') {
-      runtimeProfile.enable_goal_runtime = true
-      continue
-    }
-
-    if (part === '--goal-runtime-install-on-create') {
-      runtimeProfile.goal_runtime_install_on_create = true
-      continue
-    }
-
-    if (part === '--global' || part === '--tui-session' || part === '--tui-session-model' || part.startsWith('--')) {
-      continue
-    }
-
-    if (!params.model) {
-      params.model = part
-    }
-  }
-
-  if (Object.keys(runtimeProfile).length > 0) {
-    params.runtime_profile = runtimeProfile
-  }
-
-  return params
 }
 
 export const boundedProviderSetupText = (value: string) => {
@@ -1222,7 +1102,8 @@ export function useMainApp(gw: GatewayClient) {
       answerSecret,
       answerSudo,
       clearSelection,
-      newLiveSession: () => session.newLiveSession(),
+      newLiveSession: (modelArg?: string) =>
+        session.newLiveSession('new live session started', undefined, promptSessionCreateParamsFromModelArg(modelArg)),
       newPromptSession,
       onModelSelect,
       // Resuming a cold session from the overlay CLOSES the current one, so it

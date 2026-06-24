@@ -1,4 +1,5 @@
 import { attachedImageNotice, introMsg, toTranscriptMessages } from '../../../domain/messages.js'
+import { promptSessionCreateParamsFromModelArg } from '../../../domain/sessionCreateParams.js'
 import { TUI_SESSION_MODEL_FLAG } from '../../../domain/slash.js'
 import type {
   BackgroundStartResponse,
@@ -11,12 +12,13 @@ import type {
   VoiceToggleResponse
 } from '../../../gatewayTypes.js'
 import { formatVoiceRecordKey, parseVoiceRecordKey } from '../../../lib/platform.js'
+import { rpcErrorMessage } from '../../../lib/rpc.js'
 import { fmtK } from '../../../lib/text.js'
-import type { PanelSection } from '../../../types.js'
+import type { Msg, PanelSection } from '../../../types.js'
 import { DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES, type IndicatorStyle } from '../../interfaces.js'
 import { openModelPickerOverlay, openSessionsOverlay, patchOverlayState } from '../../overlayStore.js'
 import { patchUiState } from '../../uiStore.js'
-import type { SlashCommand } from '../types.js'
+import type { SlashCommand, SlashRunCtx } from '../types.js'
 
 const TUI_SESSION_MODEL_RE = new RegExp(`(?:^|\\s)${TUI_SESSION_MODEL_FLAG}(?:\\s|$)`)
 const TUI_SESSION_STRIP_RE = new RegExp(`\\s*${TUI_SESSION_MODEL_FLAG}\\b\\s*`, 'g')
@@ -65,6 +67,30 @@ const modelValueForConfigSet = (arg: string) => {
   return trimmed
 }
 
+const hasConversationMessages = (items: readonly Msg[]) =>
+  items.some(item => (item.role === 'assistant' || item.role === 'user') && item.kind !== 'slash')
+
+const isConfiguredSessionSelection = (arg: string) => {
+  const params = promptSessionCreateParamsFromModelArg(arg)
+
+  return Boolean(params.provider_profile || params.runtime_profile || TUI_SESSION_MODEL_RE.test(arg))
+}
+
+const attachModelToEmptySession = (arg: string, ctx: SlashRunCtx) => {
+  if (!isConfiguredSessionSelection(arg) || hasConversationMessages(ctx.local.getHistoryItems())) {
+    return false
+  }
+
+  const createParams = promptSessionCreateParamsFromModelArg(arg)
+  const result = ctx.session.newSession('model session started', undefined, createParams)
+
+  if (result && typeof result === 'object' && 'then' in result) {
+    void result.catch((e: unknown) => ctx.transcript.sys(`error: ${rpcErrorMessage(e)}`))
+  }
+
+  return true
+}
+
 export const sessionCommands: SlashCommand[] = [
   {
     aliases: ['bg', 'btw'],
@@ -100,6 +126,10 @@ export const sessionCommands: SlashCommand[] = [
         return patchOverlayState(openModelPickerOverlay)
       }
 
+      if (attachModelToEmptySession(arg, ctx)) {
+        return
+      }
+
       const switchModel = (confirmExpensiveModel = false) => ctx.gateway
         .rpc<ConfigSetResponse>('config.set', { confirm_expensive_model: confirmExpensiveModel, key: 'model', session_id: ctx.sid, value: modelValueForConfigSet(arg) })
         .then(
@@ -124,6 +154,9 @@ export const sessionCommands: SlashCommand[] = [
             }
 
             ctx.transcript.sys(`model → ${r.value}`)
+            if (isConfiguredSessionSelection(arg)) {
+              ctx.transcript.sys('model metadata only; start an empty/new session to attach a provider')
+            }
             ctx.local.maybeWarn(r)
 
             patchUiState(state => ({
@@ -147,8 +180,16 @@ export const sessionCommands: SlashCommand[] = [
       // A new *live* session keeps the current one running in the background
       // (it doesn't close it), so fanning out while busy is allowed — that's
       // the whole point of multiple live sessions.
-      if (trimmed.toLowerCase() === 'new') {
-        return ctx.session.newLiveSession()
+      if (trimmed.toLowerCase() === 'new' || trimmed.toLowerCase().startsWith('new ')) {
+        const createArg = trimmed.slice(3).trim()
+        const createParams = promptSessionCreateParamsFromModelArg(createArg)
+        const result = ctx.session.newLiveSession('new live session started', undefined, createParams)
+
+        if (result && typeof result === 'object' && 'then' in result) {
+          void result.catch((e: unknown) => ctx.transcript.sys(`error: ${rpcErrorMessage(e)}`))
+        }
+
+        return
       }
 
       // `/resume <id|title>` (and `/sessions <id>`) load a cold session and

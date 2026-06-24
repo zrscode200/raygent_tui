@@ -48,9 +48,12 @@ profile parity arc:
   Provider rows include readiness fields such as credential/dependency/import
   status and remain no-secret.
   Selecting a model/profile in the prompt-session flow sends the selected
-  `model` and `provider_profile` into the next `session.create`. Running
-  `/model` on an already-live session still updates shell metadata only; it
-  does not rebuild the attached Raygent session or swap provider clients.
+  `model` and `provider_profile` into the next `session.create`. Selecting a
+  provider-backed model with `/model` while the current session is still empty
+  recreates that empty session with the selected provider/model. Running
+  `/model` after real user/assistant conversation has started updates shell
+  metadata only; it does not rebuild the attached Raygent session or swap
+  provider clients.
 - The sessions overlay `+new` row can select a new-session Raygent runtime
   profile after provider/model selection. The current choices cover safe chat,
   project context, file tools, project tools, restricted Bash, and optional
@@ -131,6 +134,14 @@ Use the sessions overlay `+new` row to choose a runtime profile for the next
 new prompt session. Runtime choices are creation-time only: already-live
 sessions are not rebuilt when `/model` changes shell metadata.
 
+The typed equivalent for a new provider-backed session is:
+
+```text
+/sessions new deepseek-v4-flash --provider deepseek --tools none --context none --permission-mode default
+```
+
+After that command creates the new live session, enter the prompt normally.
+
 Manual real-provider smoke is operator-run only: build the UI, run
 `raygent-tui doctor`, launch `raygent-tui tui`, choose a ready provider/model,
 and send a small prompt. Automated project verification stays fake/no-network
@@ -199,3 +210,9 @@ tests/
 - Default events do not expose raw hidden reasoning, tool input/result bodies,
   provider payloads, content-opt-in kernel data, or raw local paths.
 - Hermes attribution remains in the adapted UI tree where required.
+
+## License
+
+Raygent TUI is licensed under the MIT License. The adapted Ink UI subtree keeps
+its upstream MIT license and attribution in `ui-tui/LICENSE` and
+`ui-tui/NOTICE.md`.

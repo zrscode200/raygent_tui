@@ -236,7 +236,8 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
   )
 
   const newSession = useCallback(
-    (msg?: string, title?: string) => startNewSession(msg, title, false),
+    (msg?: string, title?: string, createParams: SessionCreateParams = {}) =>
+      startNewSession(msg, title, false, createParams),
     [startNewSession]
   )
 

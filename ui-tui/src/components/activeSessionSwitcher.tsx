@@ -110,11 +110,11 @@ export const orchestratorContextHintSegments = (newSelected: boolean): Orchestra
   newSelected
     ? [
         { role: 'label', text: 'New row:' },
-        { role: 'text', text: ' type prompt · ' },
-        { role: 'hotkey', text: 'Enter' },
-        { role: 'text', text: ' start · ' },
+        { role: 'text', text: ' ' },
         { role: 'hotkey', text: 'Tab' },
-        { role: 'text', text: ' model' }
+        { role: 'text', text: ' model · type prompt optional · ' },
+        { role: 'hotkey', text: 'Enter' },
+        { role: 'text', text: ' start' }
       ]
     : [
         { role: 'label', text: 'Session row:' },
@@ -568,6 +568,14 @@ export function ActiveSessionSwitcher({
   const newSelected = selectedKind === 'new'
   const draftHasText = Boolean(draft.trim())
 
+  const startNewWithSelectedModel = useCallback(() => {
+    const result = onNew(draftModel || undefined)
+
+    if (result && typeof result === 'object' && 'then' in result) {
+      void result.catch((e: unknown) => setErr(rpcErrorMessage(e)))
+    }
+  }, [draftModel, onNew])
+
   useInput((ch, key) => {
     if (pickingModel || deleting) {
       return
@@ -595,7 +603,7 @@ export function ActiveSessionSwitcher({
     }
 
     if (isCtrl('n')) {
-      return onNew()
+      return startNewWithSelectedModel()
     }
 
     if (isCtrl('r')) {
@@ -643,7 +651,7 @@ export function ActiveSessionSwitcher({
     if (key.return) {
       if (newSelected) {
         if (!draftHasText) {
-          return onNew()
+          return startNewWithSelectedModel()
         }
 
         return
@@ -909,7 +917,7 @@ interface ActiveSessionSwitcherProps {
   gw: GatewayClient
   onCancel: () => void
   onClose: (id: string) => Promise<null | SessionCloseResponse>
-  onNew: () => void
+  onNew: (modelArg?: string) => Promise<null | string> | null | string | void
   onNewPrompt: (prompt: string, modelArg?: string) => void
   onResume: (id: string) => void
   onSelect: (id: string) => void

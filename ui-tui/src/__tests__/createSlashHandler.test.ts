@@ -184,6 +184,10 @@ describe('createSlashHandler', () => {
       gateway: {
         ...buildGateway(),
         rpc: vi.fn(() => Promise.resolve({ value: 'anthropic/claude-sonnet-4.6' }))
+      },
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [{ role: 'user', text: 'hello' }])
       }
     })
 
@@ -198,6 +202,58 @@ describe('createSlashHandler', () => {
       session_id: 'sid-abc',
       value: 'anthropic/claude-sonnet-4.6 --provider openrouter'
     })
+    expect(ctx.session.newSession).not.toHaveBeenCalled()
+  })
+
+  it('reattaches an empty TUI session when /model selects a provider-backed model', () => {
+    patchUiState({ sid: 'sid-abc' })
+
+    const ctx = buildCtx({
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [
+          { kind: 'intro', role: 'system', text: 'Raygent TUI' },
+          { role: 'system', text: 'new live session started' },
+          { kind: 'slash', role: 'system', text: '/model deepseek-v4-flash' }
+        ])
+      }
+    })
+
+    expect(
+      createSlashHandler(ctx)(
+        `/model deepseek-v4-flash --provider deepseek --tools none --context none --permission-mode default ${TUI_SESSION_MODEL_FLAG}`
+      )
+    ).toBe(true)
+    expect(ctx.session.newSession).toHaveBeenCalledWith('model session started', undefined, {
+      model: 'deepseek-v4-flash',
+      provider_profile: 'deepseek',
+      runtime_profile: {
+        context: 'none',
+        permission_mode: 'default',
+        tools: 'none'
+      }
+    })
+    expect(ctx.gateway.rpc).not.toHaveBeenCalledWith('config.set', expect.anything())
+  })
+
+  it('creates a new live session with model/provider args from /sessions new', () => {
+    const ctx = buildCtx()
+
+    expect(
+      createSlashHandler(ctx)(
+        '/sessions new deepseek-v4-flash --provider deepseek --tools none --context none --permission-mode default'
+      )
+    ).toBe(true)
+    expect(ctx.session.newLiveSession).toHaveBeenCalledWith('new live session started', undefined, {
+      model: 'deepseek-v4-flash',
+      provider_profile: 'deepseek',
+      runtime_profile: {
+        context: 'none',
+        permission_mode: 'default',
+        tools: 'none'
+      }
+    })
+    expect(ctx.session.resumeById).not.toHaveBeenCalled()
   })
 
   it('does not duplicate --global for explicit persistent model switches', () => {

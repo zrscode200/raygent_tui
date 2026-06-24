@@ -41,7 +41,7 @@ describe('session orchestrator helpers', () => {
 
   it('keeps session orchestrator hotkey hints short and contextual', () => {
     expect(orchestratorContextHint(false)).toBe('Session row: Enter switch · Ctrl+D close')
-    expect(orchestratorContextHint(true)).toBe('New row: type prompt · Enter start · Tab model')
+    expect(orchestratorContextHint(true)).toBe('New row: Tab model · type prompt optional · Enter start')
     expect(orchestratorGlobalHotkeyHint).toBe('↑↓ move · Ctrl+N new · Ctrl+R refresh · Esc close')
     expect(orchestratorGlobalHotkeyHint.length).toBeLessThanOrEqual(56)
   })
@@ -57,11 +57,11 @@ describe('session orchestrator helpers', () => {
     ])
     expect(orchestratorContextHintSegments(true)).toEqual([
       { role: 'label', text: 'New row:' },
-      { role: 'text', text: ' type prompt · ' },
-      { role: 'hotkey', text: 'Enter' },
-      { role: 'text', text: ' start · ' },
+      { role: 'text', text: ' ' },
       { role: 'hotkey', text: 'Tab' },
-      { role: 'text', text: ' model' }
+      { role: 'text', text: ' model · type prompt optional · ' },
+      { role: 'hotkey', text: 'Enter' },
+      { role: 'text', text: ' start' }
     ])
     expect(orchestratorGlobalHotkeyHintSegments.filter(s => s.role === 'hotkey').map(s => s.text)).toEqual([
       '↑↓',

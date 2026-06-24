@@ -3,7 +3,7 @@ import type { MutableRefObject, ReactNode, RefObject, SetStateAction } from 'rea
 
 import type { PasteEvent } from '../components/textInput.js'
 import type { GatewayClient } from '../gatewayClient.js'
-import type { ImageAttachResponse, SessionCloseResponse } from '../gatewayTypes.js'
+import type { ImageAttachResponse, SessionCloseResponse, SessionCreateParams } from '../gatewayTypes.js'
 import type { ParsedVoiceRecordKey } from '../lib/platform.js'
 import type { RpcResult } from '../lib/rpc.js'
 import type { Theme } from '../theme.js'
@@ -308,8 +308,16 @@ export interface SlashHandlerContext {
     die: () => void
     dieWithCode: (code: number) => void
     guardBusySessionSwitch: (what?: string) => boolean
-    newLiveSession: (msg?: string, title?: string) => void
-    newSession: (msg?: string, title?: string) => void
+    newLiveSession: (
+      msg?: string,
+      title?: string,
+      createParams?: SessionCreateParams
+    ) => Promise<null | string> | null | string | void
+    newSession: (
+      msg?: string,
+      title?: string,
+      createParams?: SessionCreateParams
+    ) => Promise<null | string> | null | string | void
     resetVisibleHistory: (info?: null | SessionInfo) => void
     resumeById: (id: string) => void
     setSessionStartedAt: StateSetter<number>
@@ -338,7 +346,7 @@ export interface AppLayoutActions {
   clearSelection: () => void
   activateLiveSession: (id: string) => void
   closeLiveSession: (id: string) => Promise<null | SessionCloseResponse>
-  newLiveSession: () => void
+  newLiveSession: (modelArg?: string) => void
   newPromptSession: (prompt: string, modelArg?: string) => void
   onModelSelect: (value: string) => void
   resumeById: (id: string) => void
@@ -402,7 +410,7 @@ export interface AppOverlaysProps {
   onActiveSessionSelect: (sessionId: string) => void
   onActiveSessionClose: (sessionId: string) => Promise<null | SessionCloseResponse>
   onModelSelect: (value: string) => void
-  onNewLiveSession: () => void
+  onNewLiveSession: (modelArg?: string) => void
   onNewPromptSession: (prompt: string, modelArg?: string) => void
   onResumeSelect: (sessionId: string) => void
   onSecretSubmit: (value: string) => void

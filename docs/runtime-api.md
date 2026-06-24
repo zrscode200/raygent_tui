@@ -246,8 +246,10 @@ GoalRuntime attachment before Raygent construction.
 The gateway maps accepted runtime profile fields to public Raygent SDK factory
 kwargs: `tools`, `context`, `ToolPermissionContext`, `RaygentToolProfileOptions`,
 and `RaygentGoalRuntimeOptions`. These are creation-time options for new
-sessions. The already-live `/model` path remains shell metadata only and does
-not rebuild provider clients or runtime substrates.
+sessions. The `/model` picker can recreate an empty current TUI session with
+the selected provider/model/runtime profile before conversation starts. Once a
+session has real user/assistant conversation, `/model` remains shell metadata
+only and does not rebuild provider clients or runtime substrates.
 
 Provider injection is opt-in through an import string or structured
 `{ ref, config }` mapping. Provider SDKs, credentials, clients, and real network
@@ -261,9 +263,14 @@ the secret value or raw file contents.
 
 The prompt-session model picker path can pass selected `model`,
 `provider_profile`, and runtime profile facts into a new `session.create`. The
-already-live `/model` path updates only shell-facing metadata and does not
-rebuild the attached Raygent session, swap provider clients, or change runtime
-profiles. Manual real-provider/tool smoke is operator-run only; automated
+empty-session `/model` picker path uses the same creation contract so operators
+can start an empty session, choose a provider/model, and then chat against the
+selected Raygent runtime. After conversation starts, `/model` updates only
+shell-facing metadata and does not rebuild the attached Raygent session, swap
+provider clients, or change runtime profiles. The typed
+`/sessions new <model> --provider <profile> ...` path uses the same
+new-session creation contract for operators who want to avoid the overlay
+picker. Manual real-provider/tool smoke is operator-run only; automated
 verification must remain fake/no-network.
 
 The permission bridge is attached to Raygent only when a tool-enabled runtime
