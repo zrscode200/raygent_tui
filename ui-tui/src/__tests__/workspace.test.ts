@@ -30,6 +30,12 @@ describe('workspace cwd defaults', () => {
     })
   })
 
+  it('does not inject fallback cwd into session.create params', () => {
+    expect(withDefaultSessionCwd({ model: 'deepseek-v4-flash' }, {} as NodeJS.ProcessEnv)).toEqual({
+      model: 'deepseek-v4-flash'
+    })
+  })
+
   it('preserves explicit session.create cwd', () => {
     expect(
       withDefaultSessionCwd(

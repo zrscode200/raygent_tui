@@ -49,6 +49,11 @@ const resolveSidecarUrl = () => {
   return raw ? raw : null
 }
 
+export const resolveGatewayRoot = (
+  env: NodeJS.ProcessEnv = process.env,
+  bundleRoot = resolve(import.meta.dirname, '../../')
+) => env.RAYGENT_TUI_APP_ROOT?.trim() || env.RAYGENT_PYTHON_SRC_ROOT?.trim() || bundleRoot
+
 const resolvePython = (root: string) => {
   const configured = process.env.RAYGENT_PYTHON?.trim() || process.env.PYTHON?.trim()
 
@@ -517,7 +522,7 @@ export class GatewayClient extends EventEmitter {
   }
 
   start() {
-    const root = process.env.RAYGENT_PYTHON_SRC_ROOT ?? resolve(import.meta.dirname, '../../')
+    const root = resolveGatewayRoot()
     const attachUrl = resolveGatewayAttachUrl()
     const sidecarUrl = resolveSidecarUrl()
 

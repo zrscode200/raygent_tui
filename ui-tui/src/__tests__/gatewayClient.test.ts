@@ -97,7 +97,36 @@ const { FakeWebSocket } = vi.hoisted(() => {
 
 vi.mock('undici', () => ({ WebSocket: FakeWebSocket }))
 
-import { GatewayClient } from '../gatewayClient.js'
+import { GatewayClient, resolveGatewayRoot } from '../gatewayClient.js'
+
+describe('GatewayClient root resolution', () => {
+  it('prefers the launcher app root over bundle-relative paths', () => {
+    expect(
+      resolveGatewayRoot(
+        {
+          RAYGENT_TUI_APP_ROOT: '/raygent-tui',
+          RAYGENT_PYTHON_SRC_ROOT: '/legacy-python-root'
+        } as NodeJS.ProcessEnv,
+        '/bundle-root'
+      )
+    ).toBe('/raygent-tui')
+  })
+
+  it('keeps the legacy python source root fallback', () => {
+    expect(
+      resolveGatewayRoot(
+        {
+          RAYGENT_PYTHON_SRC_ROOT: '/python-root'
+        } as NodeJS.ProcessEnv,
+        '/bundle-root'
+      )
+    ).toBe('/python-root')
+  })
+
+  it('falls back to the bundle root when no root env is configured', () => {
+    expect(resolveGatewayRoot({} as NodeJS.ProcessEnv, '/bundle-root')).toBe('/bundle-root')
+  })
+})
 
 describe('GatewayClient websocket attach mode', () => {
   const originalWebSocket = globalThis.WebSocket
