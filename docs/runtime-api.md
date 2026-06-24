@@ -1,8 +1,8 @@
 # Raygent TUI Runtime API
 
-This document describes the active `epic/hermes_tui_adaption` runtime boundary:
-an Ink/TypeScript UI talks to a thin Python gateway over newline-delimited
-JSON-RPC, and the gateway wraps Raygent SDK sessions.
+This document describes the active RTUIH runtime boundary: an Ink/TypeScript UI
+talks to a thin Python gateway over newline-delimited JSON-RPC, and the gateway
+wraps Raygent SDK sessions.
 
 The old RTUIR/Textual runtime contract is superseded on this branch. It remains
 recoverable from git history, not as the active API.

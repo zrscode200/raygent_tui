@@ -1,9 +1,9 @@
 # Raygent TUI
 
 Raygent TUI is a Hermes-style terminal UI for the Raygent headless agent
-harness. The active product direction is the `epic/hermes_tui_adaption` branch:
-an Ink/TypeScript terminal interface backed by a thin Python gateway over the
-Raygent SDK.
+harness. The active product direction is the RTUIH line on the current
+development branch: an Ink/TypeScript terminal interface backed by a thin
+Python gateway over the Raygent SDK.
 
 The TUI is a product shell. Raygent remains the runtime/kernel owner for model
 calls, sessions, tools, permissions, transcripts, task output, and future
@@ -13,8 +13,8 @@ fork or a parallel runtime.
 
 ## Current State
 
-The active Hermes-adapted shell has completed the RTUIH-008 renewed runtime
-profile parity arc:
+The active Hermes-adapted shell has completed the RTUIH-009 local launcher and
+workspace-cwd arc:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
