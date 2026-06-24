@@ -11,8 +11,9 @@ bundle:
 cd ui-tui
 npm run build
 cd ..
-.venv/bin/raygent-tui doctor
-.venv/bin/raygent-tui tui
+.venv/bin/raygent doctor
+cd /path/to/your/project
+/path/to/raygent_TUI/.venv/bin/raygent
 ```
 
 ## What runs
@@ -120,16 +121,24 @@ Preferred local source-checkout launch after building the bundle:
 cd ui-tui
 npm run build
 cd ..
-.venv/bin/raygent-tui doctor
-.venv/bin/raygent-tui tui
+.venv/bin/raygent doctor
+cd /path/to/your/project
+/path/to/raygent_TUI/.venv/bin/raygent
 ```
 
-`raygent-tui control` is an alias for the same active Ink shell. The Python CLI
-launches `node ui-tui/dist/entry.js`, and the Ink app starts the Python gateway
-over stdio.
-`raygent-tui doctor` runs without a TTY and checks the local repo root, Node 20+,
-the built Ink bundle, gateway Python, `tui_gateway`, and `raygent_harness`
-imports before launch.
+`raygent` is the preferred local source-checkout / editable-install command.
+`raygent-tui tui` and `raygent-tui control` remain compatibility aliases for the
+same active Ink shell. The Python CLI launches `node ui-tui/dist/entry.js` from
+the TUI app root, and the Ink app starts the Python gateway over stdio. The
+Raygent workspace cwd is separate: by default it is the directory where the
+operator invoked `raygent`, and `--cwd <path>` selects another existing readable
+project directory.
+
+`raygent doctor` runs without a TTY and checks the TUI app root, workspace cwd,
+Node 20+, the built Ink bundle, gateway Python, `tui_gateway`, and
+`raygent_harness` imports before launch. Published wheel/pipx-style packaging
+that embeds or locates the Ink bundle outside the source checkout remains
+staged.
 
 For real provider smoke, keep credentials outside the UI. Copy `.env.example`
 to `.env`, fill only the provider keys you use, or set `RAYGENT_TUI_ENV_FILE`

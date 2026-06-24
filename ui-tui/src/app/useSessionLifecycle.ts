@@ -7,6 +7,7 @@ import { type RefObject, useCallback } from 'react'
 import { buildSetupRequiredSections, SETUP_REQUIRED_TITLE } from '../content/setup.js'
 import { introMsg, toTranscriptMessages } from '../domain/messages.js'
 import { ZERO } from '../domain/usage.js'
+import { withDefaultSessionCwd } from '../domain/workspace.js'
 import { type GatewayClient } from '../gatewayClient.js'
 import type {
   SessionActivateResponse,
@@ -195,7 +196,11 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
 
       const r = await createSessionThenClosePrevious({
         closePreviousSession: closeSession,
-        createSession: () => rpc<SessionCreateResponse>('session.create', { cols: colsRef.current, ...createParams }),
+        createSession: () =>
+          rpc<SessionCreateResponse>('session.create', {
+            cols: colsRef.current,
+            ...withDefaultSessionCwd(createParams)
+          }),
         currentSessionId: () => getUiState().sid,
         keepCurrent,
         onClosePreviousError: (error, sessionId) => {

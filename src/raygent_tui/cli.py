@@ -20,9 +20,8 @@ from .runtime import RuntimeCommand
 
 
 _STAGED_PRODUCT_MESSAGE = (
-    "The active Raygent Ink TUI is available through `raygent-tui tui` or "
-    "`raygent-tui control`. This command remains staged for a later product "
-    "surface."
+    "The active Raygent Ink TUI is available through `raygent` or "
+    "`raygent-tui tui`. This command remains staged for a later product surface."
 )
 
 
@@ -41,11 +40,16 @@ def _terminal_available() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="raygent-tui")
+def build_parser(*, prog: str = "raygent-tui") -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog)
     parser.add_argument(
         "--runtime-url",
         help="Future attach target for a Raygent runtime daemon. Omit to use demo runtime.",
+    )
+    parser.add_argument(
+        "--cwd",
+        dest="global_cwd",
+        help="Raygent workspace cwd for the Ink TUI when launching without a subcommand.",
     )
     subparsers = parser.add_subparsers(dest="command")
 
@@ -60,6 +64,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo-root",
         help="override the Raygent TUI source checkout for diagnostics",
     )
+    doctor.add_argument(
+        "--cwd",
+        dest="command_cwd",
+        help="Raygent workspace cwd to validate in diagnostics",
+    )
 
     tui = subparsers.add_parser(
         "tui",
@@ -70,6 +79,11 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         default=".raygent/transcripts",
         help="legacy Raygent transcript base directory; ignored by the Ink launcher",
+    )
+    tui.add_argument(
+        "--cwd",
+        dest="command_cwd",
+        help="Raygent workspace cwd for new gateway sessions",
     )
 
     events = subparsers.add_parser("events", help="print recent runtime events")
@@ -139,6 +153,11 @@ def build_parser() -> argparse.ArgumentParser:
     control.add_argument(
         "--session-id",
         help="legacy replay session id; ignored by the Ink launcher",
+    )
+    control.add_argument(
+        "--cwd",
+        dest="command_cwd",
+        help="Raygent workspace cwd for new gateway sessions",
     )
 
     live_sdk = subparsers.add_parser(
@@ -213,10 +232,12 @@ def _client(runtime_url: str | None) -> DemoRuntimeClient:
     return DemoRuntimeClient()
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    command = args.command or "status"
+def main(argv: list[str] | None = None, *, prog: str | None = None) -> int:
+    effective_argv = sys.argv[1:] if argv is None else argv
+    effective_prog = prog or (Path(sys.argv[0]).name if argv is None else "raygent-tui")
+    parser = build_parser(prog=effective_prog)
+    args = parser.parse_args(effective_argv)
+    command = args.command or ("tui" if _is_raygent_command(effective_prog) else "status")
 
     use_rich = _use_rich()
 
@@ -225,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
 
         checks = diagnose_ink_environment(
             repo_root=Path(args.repo_root) if args.repo_root else None,
+            workspace_cwd=_workspace_arg(args),
         )
         print(format_ink_diagnostics(checks))
         return 0 if all(check.ok for check in checks) else 2
@@ -303,7 +325,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         from .ink_launcher import launch_ink_tui
 
-        return launch_ink_tui()
+        return launch_ink_tui(workspace_cwd=_workspace_arg(args))
 
     if command == "live":
         return _renewed_product_unavailable("live")
@@ -314,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         from .ink_launcher import launch_ink_tui
 
-        return launch_ink_tui()
+        return launch_ink_tui(workspace_cwd=_workspace_arg(args))
 
     if command == "live-sdk":
         if not _terminal_available():
@@ -420,6 +442,14 @@ def _resolve_review_session_id(
     print("multiple sessions found; pass --session-id", file=sys.stderr)
     print(f"available sessions: {', '.join(available)}", file=sys.stderr)
     return None
+
+
+def _is_raygent_command(prog: str) -> bool:
+    return Path(prog).name == "raygent"
+
+
+def _workspace_arg(args: argparse.Namespace) -> str | None:
+    return getattr(args, "command_cwd", None) or getattr(args, "global_cwd", None)
 
 
 def _control_row_for_export(path: str, summary: object) -> ControlSessionRow:

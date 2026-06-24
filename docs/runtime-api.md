@@ -46,11 +46,13 @@ JSON frames guarded by the gateway transport lock.
 
 ## Local Diagnostics
 
-`raygent-tui doctor` is a local CLI preflight outside the JSON-RPC transport. It
-runs without a TTY and checks the source checkout path, Node 20+, the built Ink
-bundle, gateway Python, `tui_gateway`, and `raygent_harness` importability. It
-does not start the TUI, install dependencies, call providers, execute tools,
-read credentials, mutate permission policy, or edit Raygent source.
+`raygent doctor` is a local CLI preflight outside the JSON-RPC transport. It
+runs without a TTY and checks the TUI app root, Raygent workspace cwd, Node 20+,
+the built Ink bundle, gateway Python, `tui_gateway`, and `raygent_harness`
+importability. It does not start the TUI, install dependencies, call providers,
+execute tools, read credentials, mutate permission policy, or edit Raygent
+source. `raygent-tui doctor` remains a compatibility entrypoint for the same
+preflight.
 
 ## Implemented RPC Surface
 
@@ -95,13 +97,15 @@ Model/provider metadata:
 Session lifecycle:
 
 - `session.create`, accepting safe local creation fields such as `model`,
-  `provider_profile`, explicit `provider`, `cwd`, and `session_id`. If
-  `provider_profile` names a built-in profile and explicit `provider` is
-  omitted, the gateway resolves that profile's default provider factory for the
-  new session. Explicit `provider` values still win. Missing credentials or
-  optional SDK dependencies can fail the create call; prompt-created sessions
-  surface those failures as bounded transcript and Activity errors before
-  prompt submission;
+  `provider_profile`, explicit `provider`, `cwd`, and `session_id`. If `cwd` is
+  omitted, the UI injects the launcher workspace cwd from
+  `RAYGENT_TUI_WORKSPACE_CWD`, falling back to legacy `RAYGENT_CWD` and then the
+  gateway process cwd for attached/no-launch cases. If `provider_profile` names
+  a built-in profile and explicit `provider` is omitted, the gateway resolves
+  that profile's default provider factory for the new session. Explicit
+  `provider` values still win. Missing credentials or optional SDK dependencies
+  can fail the create call; prompt-created sessions surface those failures as
+  bounded transcript and Activity errors before prompt submission;
 - `session.close`;
 - `session.active_list`;
 - `session.activate`;

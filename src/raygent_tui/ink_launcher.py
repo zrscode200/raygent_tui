@@ -16,11 +16,26 @@ _MAX_PROBE_TEXT = 500
 class InkLaunchPlan:
     node: str
     entry: Path
-    cwd: Path
+    app_root: Path
+    workspace_cwd: Path
 
     @property
     def argv(self) -> list[str]:
         return [self.node, str(self.entry)]
+
+    @property
+    def cwd(self) -> Path:
+        return self.app_root
+
+    @property
+    def env(self) -> dict[str, str]:
+        workspace = str(self.workspace_cwd)
+        return {
+            "RAYGENT_TUI_APP_ROOT": str(self.app_root),
+            "RAYGENT_TUI_WORKSPACE_CWD": workspace,
+            # Legacy compatibility for the current GatewayClient and older dev shells.
+            "RAYGENT_CWD": workspace,
+        }
 
 
 class InkLaunchError(RuntimeError):
@@ -35,15 +50,25 @@ class InkDiagnosticCheck:
     remedy: str = ""
 
 
-def launch_ink_tui(*, env: Mapping[str, str] | None = None) -> int:
+def launch_ink_tui(
+    *,
+    env: Mapping[str, str] | None = None,
+    workspace_cwd: Path | str | None = None,
+    invocation_cwd: Path | None = None,
+) -> int:
     launch_env = dict(os.environ if env is None else env)
     try:
-        plan = create_ink_launch_plan(env=launch_env)
+        plan = create_ink_launch_plan(
+            env=launch_env,
+            workspace_cwd=workspace_cwd,
+            invocation_cwd=invocation_cwd,
+        )
     except InkLaunchError as exc:
         print(f"could not launch Raygent Ink TUI: {exc}", file=sys.stderr)
         return 2
 
     try:
+        launch_env.update(plan.env)
         return subprocess.call(plan.argv, cwd=str(plan.cwd), env=launch_env)
     except OSError as exc:
         print(
@@ -58,13 +83,16 @@ def create_ink_launch_plan(
     *,
     env: Mapping[str, str] | None = None,
     repo_root: Path | None = None,
+    workspace_cwd: Path | str | None = None,
+    invocation_cwd: Path | None = None,
 ) -> InkLaunchPlan:
     launch_env = os.environ if env is None else env
     root = _repo_root(launch_env, repo_root)
+    workspace = _workspace_cwd(workspace_cwd, invocation_cwd=invocation_cwd)
     node = _resolve_node(launch_env)
     entry = _resolve_entry(launch_env, root)
 
-    return InkLaunchPlan(node=node, entry=entry, cwd=root)
+    return InkLaunchPlan(node=node, entry=entry, app_root=root, workspace_cwd=workspace)
 
 
 def _repo_root(env: Mapping[str, str], repo_root: Path | None) -> Path:
@@ -76,6 +104,26 @@ def _repo_root(env: Mapping[str, str], repo_root: Path | None) -> Path:
         return Path(configured).expanduser().resolve()
 
     return Path(__file__).resolve().parents[2]
+
+
+def _workspace_cwd(
+    workspace_cwd: Path | str | None,
+    *,
+    invocation_cwd: Path | None = None,
+) -> Path:
+    base = (invocation_cwd or Path.cwd()).expanduser().resolve()
+    raw = Path(workspace_cwd).expanduser() if workspace_cwd is not None else base
+    candidate = raw if raw.is_absolute() else base / raw
+    resolved = candidate.resolve()
+
+    if not resolved.exists():
+        raise InkLaunchError(f"workspace cwd does not exist: {resolved}")
+    if not resolved.is_dir():
+        raise InkLaunchError(f"workspace cwd is not a directory: {resolved}")
+    if not os.access(resolved, os.R_OK | os.X_OK):
+        raise InkLaunchError(f"workspace cwd is not readable: {resolved}")
+
+    return resolved
 
 
 def _resolve_node(env: Mapping[str, str]) -> str:
@@ -139,12 +187,15 @@ def diagnose_ink_environment(
     *,
     env: Mapping[str, str] | None = None,
     repo_root: Path | None = None,
+    workspace_cwd: Path | str | None = None,
+    invocation_cwd: Path | None = None,
 ) -> list[InkDiagnosticCheck]:
     launch_env = os.environ if env is None else env
     root = _repo_root(launch_env, repo_root)
     checks: list[InkDiagnosticCheck] = []
 
-    checks.append(_check_repo_root(root))
+    checks.append(_check_app_root(root))
+    checks.append(_check_workspace_cwd(workspace_cwd, invocation_cwd=invocation_cwd))
 
     try:
         node = _resolve_node(launch_env)
@@ -210,16 +261,34 @@ def format_ink_diagnostics(checks: list[InkDiagnosticCheck]) -> str:
     return "\n".join(lines)
 
 
-def _check_repo_root(root: Path) -> InkDiagnosticCheck:
+def _check_app_root(root: Path) -> InkDiagnosticCheck:
     if root.exists():
-        return InkDiagnosticCheck(name="repo root", ok=True, detail=str(root))
+        return InkDiagnosticCheck(name="app root", ok=True, detail=str(root))
 
     return InkDiagnosticCheck(
-        name="repo root",
+        name="app root",
         ok=False,
         detail=f"missing at {root}",
         remedy="Set RAYGENT_TUI_REPO_ROOT to the raygent_TUI source checkout.",
     )
+
+
+def _check_workspace_cwd(
+    workspace_cwd: Path | str | None,
+    *,
+    invocation_cwd: Path | None = None,
+) -> InkDiagnosticCheck:
+    try:
+        resolved = _workspace_cwd(workspace_cwd, invocation_cwd=invocation_cwd)
+    except InkLaunchError as exc:
+        return InkDiagnosticCheck(
+            name="workspace cwd",
+            ok=False,
+            detail=str(exc),
+            remedy="Pass --cwd with an existing readable project directory.",
+        )
+
+    return InkDiagnosticCheck(name="workspace cwd", ok=True, detail=str(resolved))
 
 
 def _check_node_version(argv: list[str]) -> InkDiagnosticCheck:

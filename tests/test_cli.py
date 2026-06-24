@@ -99,7 +99,55 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(stream.getvalue(), "")
         self.assertEqual(error_stream.getvalue(), "")
-        launch_ink_tui.assert_called_once_with()
+        launch_ink_tui.assert_called_once_with(workspace_cwd=None)
+
+    def test_raygent_command_defaults_to_ink_launcher_when_terminal_is_available(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch("raygent_tui.ink_launcher.launch_ink_tui", return_value=0) as launch_ink_tui,
+        ):
+            code = main([], prog="raygent")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertEqual(error_stream.getvalue(), "")
+        launch_ink_tui.assert_called_once_with(workspace_cwd=None)
+
+    def test_raygent_command_cwd_option_routes_to_ink_launcher(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch("raygent_tui.ink_launcher.launch_ink_tui", return_value=0) as launch_ink_tui,
+        ):
+            code = main(["--cwd", "/tmp/workspace"], prog="raygent")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertEqual(error_stream.getvalue(), "")
+        launch_ink_tui.assert_called_once_with(workspace_cwd="/tmp/workspace")
+
+    def test_tui_cwd_option_routes_to_ink_launcher(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with (
+            redirect_stdout(stream),
+            redirect_stderr(error_stream),
+            patch("raygent_tui.cli._terminal_available", return_value=True),
+            patch("raygent_tui.ink_launcher.launch_ink_tui", return_value=0) as launch_ink_tui,
+        ):
+            code = main(["tui", "--cwd", "/tmp/workspace"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stream.getvalue(), "")
+        self.assertEqual(error_stream.getvalue(), "")
+        launch_ink_tui.assert_called_once_with(workspace_cwd="/tmp/workspace")
 
     def test_control_requires_terminal_before_launching(self) -> None:
         stream = io.StringIO()
@@ -125,7 +173,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(stream.getvalue(), "")
         self.assertEqual(error_stream.getvalue(), "")
-        launch_ink_tui.assert_called_once_with()
+        launch_ink_tui.assert_called_once_with(workspace_cwd=None)
 
     def test_control_ignores_legacy_selected_session_id_for_ink_launcher(self) -> None:
         stream = io.StringIO()
@@ -149,7 +197,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(stream.getvalue(), "")
         self.assertEqual(error_stream.getvalue(), "")
-        launch_ink_tui.assert_called_once_with()
+        launch_ink_tui.assert_called_once_with(workspace_cwd=None)
 
     def test_ink_launch_plan_reports_missing_node(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -165,8 +213,9 @@ class CliTests(unittest.TestCase):
                 )
 
     def test_ink_launch_plan_uses_built_bundle(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as workspace_dir:
             root = Path(tmpdir).resolve()
+            workspace = Path(workspace_dir).resolve()
             entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
             entry.parent.mkdir(parents=True)
             entry.write_text("console.log('ok')\n", encoding="utf-8")
@@ -174,12 +223,95 @@ class CliTests(unittest.TestCase):
             plan = create_ink_launch_plan(
                 env={"PATH": "", "RAYGENT_TUI_NODE": "/opt/local/bin/node"},
                 repo_root=root,
+                workspace_cwd=workspace,
             )
 
         self.assertEqual(plan.node, "/opt/local/bin/node")
         self.assertEqual(plan.entry, entry)
+        self.assertEqual(plan.app_root, root)
+        self.assertEqual(plan.workspace_cwd, workspace)
         self.assertEqual(plan.cwd, root)
         self.assertEqual(plan.argv, ["/opt/local/bin/node", str(entry)])
+        self.assertEqual(plan.env["RAYGENT_TUI_APP_ROOT"], str(root))
+        self.assertEqual(plan.env["RAYGENT_TUI_WORKSPACE_CWD"], str(workspace))
+        self.assertEqual(plan.env["RAYGENT_CWD"], str(workspace))
+
+    def test_ink_launch_plan_resolves_relative_workspace_against_invocation_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir).resolve()
+            root = base / "app"
+            workspace = base / "work"
+            workspace.mkdir()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+
+            plan = create_ink_launch_plan(
+                env={"PATH": "", "RAYGENT_TUI_NODE": "/opt/local/bin/node"},
+                repo_root=root,
+                workspace_cwd="work",
+                invocation_cwd=base,
+            )
+
+        self.assertEqual(plan.workspace_cwd, workspace)
+
+    def test_ink_launch_plan_rejects_missing_workspace_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(InkLaunchError, "workspace cwd does not exist"):
+                create_ink_launch_plan(
+                    env={"PATH": "", "RAYGENT_TUI_NODE": "/opt/local/bin/node"},
+                    repo_root=root,
+                    workspace_cwd=root / "missing",
+                )
+
+    def test_ink_launch_plan_rejects_file_workspace_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+            workspace_file = root / "not-a-dir"
+            workspace_file.write_text("x", encoding="utf-8")
+
+            with self.assertRaisesRegex(InkLaunchError, "workspace cwd is not a directory"):
+                create_ink_launch_plan(
+                    env={"PATH": "", "RAYGENT_TUI_NODE": "/opt/local/bin/node"},
+                    repo_root=root,
+                    workspace_cwd=workspace_file,
+                )
+
+    def test_ink_launcher_overrides_stale_raygent_cwd_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as workspace_dir:
+            root = Path(tmpdir).resolve()
+            workspace = Path(workspace_dir).resolve()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+
+            with patch("raygent_tui.ink_launcher.subprocess.call", return_value=0) as call:
+                code = launch_ink_tui(
+                    env={
+                        "PATH": "",
+                        "RAYGENT_TUI_NODE": "/opt/local/bin/node",
+                        "RAYGENT_TUI_REPO_ROOT": str(root),
+                        "RAYGENT_CWD": "/stale/workspace",
+                    },
+                    workspace_cwd=workspace,
+                )
+
+        self.assertEqual(code, 0)
+        call.assert_called_once()
+        _, kwargs = call.call_args
+        self.assertEqual(kwargs["cwd"], str(root))
+        launched_env = kwargs["env"]
+        self.assertEqual(launched_env["RAYGENT_TUI_APP_ROOT"], str(root))
+        self.assertEqual(launched_env["RAYGENT_TUI_WORKSPACE_CWD"], str(workspace))
+        self.assertEqual(launched_env["RAYGENT_CWD"], str(workspace))
 
     def test_ink_launcher_prints_missing_build_diagnostic(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -239,6 +371,8 @@ class CliTests(unittest.TestCase):
 
         self.assertIn("Raygent Ink TUI diagnostics", output)
         self.assertIn("OK node: /fake/node (v20.0.0)", output)
+        self.assertIn("OK app root:", output)
+        self.assertIn("OK workspace cwd:", output)
         self.assertIn("OK ink bundle:", output)
         self.assertIn("OK gateway python: /fake/python (Python 3.12.12)", output)
         self.assertIn("OK tui_gateway: import ok", output)

@@ -100,16 +100,24 @@ From the repository root:
 cd ui-tui
 npm run build
 cd ..
-.venv/bin/raygent-tui doctor
-.venv/bin/raygent-tui tui
+.venv/bin/raygent doctor
+cd /path/to/your/project
+/path/to/raygent_TUI/.venv/bin/raygent
 ```
 
-`raygent-tui control` is an alias for the same active Ink shell. The launcher
-requires a real TTY, finds `node`, and runs `ui-tui/dist/entry.js` from the repo
-root. If the bundle is missing, rebuild it with `cd ui-tui && npm run build`.
-`raygent-tui doctor` runs without a TTY and checks the local repo root, Node 20+,
-the built Ink bundle, gateway Python, `tui_gateway`, and `raygent_harness`
-imports before launch.
+`raygent` is the preferred local source-checkout / editable-install command.
+`raygent-tui tui` and `raygent-tui control` remain compatibility aliases for the
+same active Ink shell. The launcher requires a real TTY, finds `node`, runs
+`ui-tui/dist/entry.js` from the TUI app root, and keeps the Raygent workspace cwd
+separate from that app root. By default, the workspace cwd is the directory where
+the operator invoked `raygent`; pass `--cwd <path>` to select a different
+project directory. `--cwd` must point to an existing readable directory.
+
+`raygent doctor` runs without a TTY and checks the TUI app root, workspace cwd,
+Node 20+, the built Ink bundle, gateway Python, `tui_gateway`, and
+`raygent_harness` imports before launch. If the bundle is missing, rebuild it
+with `cd ui-tui && npm run build`. Published wheel/pipx-style packaging that
+embeds or locates the Ink bundle outside the source checkout remains staged.
 
 ## Provider Setup
 
@@ -144,9 +152,9 @@ The typed equivalent for a new provider-backed session is:
 After that command creates the new live session, enter the prompt normally.
 
 Manual real-provider smoke is operator-run only: build the UI, run
-`raygent-tui doctor`, launch `raygent-tui tui`, choose a ready provider/model,
-and send a small prompt. Automated project verification stays fake/no-network
-and must not call provider APIs.
+`raygent doctor`, launch `raygent` from the target project directory, choose a
+ready provider/model, and send a small prompt. Automated project verification
+stays fake/no-network and must not call provider APIs.
 
 For UI development, run the Ink entrypoint directly:
 

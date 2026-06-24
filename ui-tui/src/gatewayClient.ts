@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline'
 import { WebSocket as UndiciWebSocket } from 'undici'
 
 import './config/envCompat.js'
+import { resolveWorkspaceCwd } from './domain/workspace.js'
 import type { GatewayEvent } from './gatewayTypes.js'
 import { CircularBuffer } from './lib/circularBuffer.js'
 import { recordParentLifecycle } from './lib/parentLog.js'
@@ -340,8 +341,12 @@ export class GatewayClient extends EventEmitter {
 
   private startSpawnedGateway(root: string) {
     const python = resolvePython(root)
-    const cwd = process.env.RAYGENT_CWD || root
-    const env = { ...process.env }
+    const cwd = resolveWorkspaceCwd(process.env, root)
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      RAYGENT_CWD: cwd,
+      RAYGENT_TUI_WORKSPACE_CWD: cwd
+    }
     const pyPath = env.PYTHONPATH?.trim()
 
     env.PYTHONPATH = pyPath ? `${root}${delimiter}${pyPath}` : root

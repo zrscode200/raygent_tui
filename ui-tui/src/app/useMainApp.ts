@@ -9,6 +9,7 @@ import { SECTION_NAMES, sectionMode } from '../domain/details.js'
 import { attachedImageNotice, imageTokenMeta } from '../domain/messages.js'
 import { composeTabTitle, fmtCwdBranch, shortCwd } from '../domain/paths.js'
 import { promptSessionCreateParamsFromModelArg } from '../domain/sessionCreateParams.js'
+import { resolveWorkspaceCwd } from '../domain/workspace.js'
 import { type GatewayClient } from '../gatewayClient.js'
 import type {
   ClarifyRespondResponse,
@@ -1159,7 +1160,7 @@ export function useMainApp(gw: GatewayClient) {
   // randomly disappear when the live tail scrolls offscreen.
   const appProgress = useMemo(() => ({ showProgressArea }), [showProgressArea])
 
-  const cwd = ui.info?.cwd || process.env.RAYGENT_CWD || process.cwd()
+  const cwd = ui.info?.cwd || resolveWorkspaceCwd()
   const gitBranch = useGitBranch(cwd)
 
   const appStatus = useMemo(
