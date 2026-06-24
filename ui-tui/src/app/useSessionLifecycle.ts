@@ -83,6 +83,35 @@ const trimTail = (items: Msg[]) => {
   return q
 }
 
+export interface CreateSessionThenClosePreviousOptions<T extends { session_id: string }> {
+  closePreviousSession: (sessionId: string) => Promise<unknown>
+  createSession: () => Promise<null | T>
+  currentSessionId: () => null | string
+  keepCurrent?: boolean
+  onClosePreviousError?: (error: unknown, sessionId: string) => void
+}
+
+export const createSessionThenClosePrevious = async <T extends { session_id: string }>({
+  closePreviousSession,
+  createSession,
+  currentSessionId,
+  keepCurrent = false,
+  onClosePreviousError
+}: CreateSessionThenClosePreviousOptions<T>): Promise<null | T> => {
+  const previousSid = currentSessionId()
+  const result = await createSession()
+
+  if (!result || keepCurrent || !previousSid || previousSid === result.session_id) {
+    return result
+  }
+
+  void closePreviousSession(previousSid).catch((error: unknown) => {
+    onClosePreviousError?.(error, previousSid)
+  })
+
+  return result
+}
+
 export interface UseSessionLifecycleOptions {
   colsRef: { current: number }
   composerActions: ComposerActions
@@ -164,11 +193,16 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
         return null
       }
 
-      if (!keepCurrent) {
-        await closeSession(getUiState().sid)
-      }
-
-      const r = await rpc<SessionCreateResponse>('session.create', { cols: colsRef.current, ...createParams })
+      const r = await createSessionThenClosePrevious({
+        closePreviousSession: closeSession,
+        createSession: () => rpc<SessionCreateResponse>('session.create', { cols: colsRef.current, ...createParams }),
+        currentSessionId: () => getUiState().sid,
+        keepCurrent,
+        onClosePreviousError: (error, sessionId) => {
+          const message = error instanceof Error ? error.message : String(error)
+          sys(`warning: failed to close previous session ${sessionId}: ${message}`)
+        }
+      })
 
       if (!r) {
         patchUiState({ status: 'ready' })

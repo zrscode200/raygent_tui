@@ -2,12 +2,17 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { turnController } from '../app/turnController.js'
 import { getTurnState, resetTurnState } from '../app/turnStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
-import { hydrateLiveSessionInflight, liveSessionInflightMessages, writeActiveSessionFile } from '../app/useSessionLifecycle.js'
+import {
+  createSessionThenClosePrevious,
+  hydrateLiveSessionInflight,
+  liveSessionInflightMessages,
+  writeActiveSessionFile
+} from '../app/useSessionLifecycle.js'
 
 describe('writeActiveSessionFile', () => {
   let dir = ''
@@ -26,6 +31,59 @@ describe('writeActiveSessionFile', () => {
     writeActiveSessionFile('actual_session', path)
 
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ session_id: 'actual_session' })
+  })
+})
+
+describe('createSessionThenClosePrevious', () => {
+  it('closes the previous session only after replacement create succeeds', async () => {
+    const events: string[] = []
+    const closePreviousSession = vi.fn(async (sessionId: string) => {
+      events.push(`close:${sessionId}`)
+    })
+
+    const result = await createSessionThenClosePrevious({
+      closePreviousSession,
+      createSession: async () => {
+        events.push('create')
+
+        return { session_id: 'new-session' }
+      },
+      currentSessionId: () => 'old-session'
+    })
+
+    expect(result).toEqual({ session_id: 'new-session' })
+    expect(events).toEqual(['create', 'close:old-session'])
+    expect(closePreviousSession).toHaveBeenCalledWith('old-session')
+  })
+
+  it('keeps the previous session open when replacement create fails', async () => {
+    const closePreviousSession = vi.fn(async () => {})
+
+    await expect(
+      createSessionThenClosePrevious({
+        closePreviousSession,
+        createSession: async () => {
+          throw new Error('missing credentials')
+        },
+        currentSessionId: () => 'old-session'
+      })
+    ).rejects.toThrow('missing credentials')
+
+    expect(closePreviousSession).not.toHaveBeenCalled()
+  })
+
+  it('keeps live sessions open when requested', async () => {
+    const closePreviousSession = vi.fn(async () => {})
+
+    const result = await createSessionThenClosePrevious({
+      closePreviousSession,
+      createSession: async () => ({ session_id: 'new-session' }),
+      currentSessionId: () => 'old-session',
+      keepCurrent: true
+    })
+
+    expect(result).toEqual({ session_id: 'new-session' })
+    expect(closePreviousSession).not.toHaveBeenCalled()
   })
 })
 

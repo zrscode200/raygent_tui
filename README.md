@@ -128,8 +128,9 @@ The model picker reads safe provider readiness metadata. It may show env-var
 names, missing-key state, missing optional SDK state, and setup hints, but it
 never displays secret values or raw `.env` contents. Selecting a provider/model
 for a prompt-created session passes the selected `model` and
-`provider_profile` into `session.create`; running `/model` after a session is
-already live remains metadata-only and does not rebuild that Raygent session.
+`provider_profile` into `session.create`; running `/model` after real
+user/assistant conversation has started remains metadata-only and does not
+rebuild that Raygent session.
 Use the sessions overlay `+new` row to choose a runtime profile for the next
 new prompt session. Runtime choices are creation-time only: already-live
 sessions are not rebuilt when `/model` changes shell metadata.
