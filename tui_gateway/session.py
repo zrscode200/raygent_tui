@@ -75,6 +75,41 @@ _RUNTIME_PROFILE_KEYS = frozenset(
 _TOOL_PROFILES = frozenset({"file", "none", "project"})
 _CONTEXT_PROFILES = frozenset({"environment", "none", "project"})
 _PERMISSION_MODES = frozenset({"acceptEdits", "default", "dontAsk", "plan"})
+_CURATED_PRESETS = frozenset({"chat", "full_developer", "long_running_task"})
+_SAFE_PRESET_OVERLAYS = frozenset(
+    {"compaction", "observability", "recovery", "task_output", "transcripts"}
+)
+_FULL_DEVELOPER_ACK_KEYS = (
+    "allow_full_developer",
+    "allow_filesystem_mutation",
+    "allow_shell",
+    "allow_agents",
+    "allow_mcp",
+    "allow_worktree",
+)
+_PRESET_CAPABILITIES: dict[str, tuple[str, ...]] = {
+    "chat": ("transcripts",),
+    "long_running_task": ("transcripts", "task_output", "compaction", "recovery"),
+    "full_developer": (
+        "project_tools",
+        "transcripts",
+        "task_output",
+        "agents_ready",
+        "mcp_ready",
+        "worktree_ready",
+    ),
+}
+_PRESET_CONTEXT_PROFILE = {
+    "chat": "none",
+    "long_running_task": "project",
+    "full_developer": "project",
+}
+_PRESET_TOOL_PROFILE = {
+    "chat": "none",
+    "long_running_task": "none",
+    "full_developer": "project",
+}
+_PRESETS_WITH_TASK_OUTPUT_DIR = frozenset({"full_developer", "long_running_task"})
 
 
 @dataclass(frozen=True)
@@ -145,6 +180,38 @@ class GatewayRuntimeProfile:
             "permission_mode": self.permission_mode,
             "tools": self.tools,
         }
+
+
+@dataclass(frozen=True)
+class GatewayPresetProfile:
+    """Validated Raygent SDK preset requested by the renewed TUI."""
+
+    preset: str | None = None
+    overlays: tuple[str, ...] = ()
+    safety_acknowledgements: Mapping[str, bool] = field(default_factory=dict)
+
+    @property
+    def enabled(self) -> bool:
+        return self.preset is not None
+
+    @property
+    def requires_permission_handler(self) -> bool:
+        return self.preset == "full_developer"
+
+    def payload(self) -> dict[str, Any]:
+        if self.preset is None:
+            return {}
+        payload: dict[str, Any] = {
+            "context": _PRESET_CONTEXT_PROFILE[self.preset],
+            "preset": self.preset,
+            "preset_capabilities": list(_PRESET_CAPABILITIES[self.preset]),
+            "tools": _PRESET_TOOL_PROFILE[self.preset],
+        }
+        if self.overlays:
+            payload["preset_overlays"] = list(self.overlays)
+        if self.safety_acknowledgements:
+            payload["preset_options"] = dict(self.safety_acknowledgements)
+        return payload
 
 
 class StaticGatewayProvider:
@@ -225,6 +292,8 @@ class GatewaySessionManager:
     def create_session(self, params: Mapping[str, Any] | None) -> GatewaySessionRecord:
         params = params or {}
         runtime_profile = _runtime_profile_from_params(params)
+        preset_profile = _preset_profile_from_params(params)
+        _validate_runtime_profile_preset_boundary(params, preset_profile)
         profile_name = _non_empty_str(params.get("provider_profile"))
         model = (
             _non_empty_str(params.get("model"))
@@ -234,18 +303,31 @@ class GatewaySessionManager:
         cwd = _non_empty_str(params.get("cwd")) or str(Path.cwd())
         requested_session_id = _non_empty_str(params.get("session_id"))
         session_id = requested_session_id or f"raygent-tui-{uuid.uuid4().hex}"
+        if preset_profile.requires_permission_handler and self._permission_handler is None:
+            raise ValueError(
+                "Raygent preset 'full_developer' requires a permission handler"
+            )
         provider = self._provider_resolver(_session_create_provider_spec(params, profile_name))
         factory_kwargs: dict[str, object] = {
             "provider": provider,
             "model": model,
             "session_id": session_id,
             "cwd": cwd,
-            "tools": runtime_profile.tools,
-            "context": runtime_profile.context,
         }
-        factory_kwargs.update(_runtime_factory_options(runtime_profile))
-        if runtime_profile.tools != "none" and self._permission_handler is not None:
-            factory_kwargs["permission_handler"] = self._permission_handler
+        if preset_profile.enabled:
+            if preset_profile.requires_permission_handler:
+                factory_kwargs["permission_handler"] = self._permission_handler
+            factory_kwargs.update(_preset_factory_options(preset_profile, cwd=cwd))
+        else:
+            factory_kwargs.update(
+                {
+                    "tools": runtime_profile.tools,
+                    "context": runtime_profile.context,
+                }
+            )
+            factory_kwargs.update(_runtime_factory_options(runtime_profile))
+            if runtime_profile.tools != "none" and self._permission_handler is not None:
+                factory_kwargs["permission_handler"] = self._permission_handler
 
         session = self._raygent_factory()(
             **factory_kwargs,
@@ -257,7 +339,10 @@ class GatewaySessionManager:
             cwd=_session_cwd(session) or cwd,
             version=_raygent_version(),
             profile_name=profile_name,
-            runtime_profile=runtime_profile.payload(),
+            runtime_profile=_session_runtime_profile_payload(
+                runtime_profile,
+                preset_profile,
+            ),
         )
         now = time.time()
         record = GatewaySessionRecord(
@@ -727,6 +812,148 @@ def _provider_ref_from_mapping(spec: Mapping[str, Any]) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
+
+
+def _preset_profile_from_params(params: Mapping[str, Any]) -> GatewayPresetProfile:
+    preset = _non_empty_str(params.get("preset"))
+    overlays = _preset_overlays_from_params(params.get("overlays"))
+    safety_acknowledgements = _preset_options_from_params(params.get("preset_options"))
+    if preset is None:
+        if overlays:
+            raise ValueError("Raygent preset overlays require preset")
+        if safety_acknowledgements:
+            raise ValueError("Raygent preset_options require preset")
+        return GatewayPresetProfile()
+
+    if preset not in _CURATED_PRESETS:
+        choices = ", ".join(sorted(_CURATED_PRESETS))
+        raise ValueError(f"Raygent preset must be one of: {choices}")
+
+    if preset == "full_developer":
+        missing = [
+            key
+            for key in _FULL_DEVELOPER_ACK_KEYS
+            if safety_acknowledgements.get(key) is not True
+        ]
+        if missing:
+            raise ValueError(
+                "Raygent preset 'full_developer' requires explicit preset_options: "
+                + ", ".join(missing)
+            )
+
+    return GatewayPresetProfile(
+        preset=preset,
+        overlays=overlays,
+        safety_acknowledgements=safety_acknowledgements,
+    )
+
+
+def _preset_overlays_from_params(value: object) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        raw_values = tuple(part.strip() for part in value.split(",") if part.strip())
+    elif isinstance(value, (list, tuple)):
+        raw_values = tuple(value)
+    else:
+        raise ValueError("Raygent preset overlays must be an array or comma string")
+
+    overlays: list[str] = []
+    for raw in raw_values:
+        if not isinstance(raw, str):
+            raise ValueError("Raygent preset overlays must be strings")
+        overlay = raw.strip()
+        if not overlay:
+            continue
+        if overlay not in _SAFE_PRESET_OVERLAYS:
+            choices = ", ".join(sorted(_SAFE_PRESET_OVERLAYS))
+            raise ValueError(f"Raygent preset overlays must be one of: {choices}")
+        if overlay not in overlays:
+            overlays.append(overlay)
+    return tuple(overlays)
+
+
+def _preset_options_from_params(value: object) -> dict[str, bool]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ValueError("Raygent preset_options must be an object")
+    unknown = sorted(str(key) for key in value if key not in _FULL_DEVELOPER_ACK_KEYS)
+    if unknown:
+        raise ValueError(
+            "Raygent preset_options contains unsupported field(s): "
+            + ", ".join(unknown)
+        )
+
+    options: dict[str, bool] = {}
+    for key in _FULL_DEVELOPER_ACK_KEYS:
+        if key not in value:
+            continue
+        raw = value[key]
+        if not isinstance(raw, bool):
+            raise ValueError(f"Raygent preset_options.{key} must be a boolean")
+        options[key] = raw
+    return options
+
+
+def _validate_runtime_profile_preset_boundary(
+    params: Mapping[str, Any],
+    preset_profile: GatewayPresetProfile,
+) -> None:
+    if not preset_profile.enabled:
+        return
+    if "runtime_profile" in params or any(key in params for key in _RUNTIME_PROFILE_KEYS):
+        raise ValueError(
+            "Raygent preset session.create cannot be combined with runtime_profile "
+            "or manual tools/context fields"
+        )
+
+
+def _preset_factory_options(
+    preset_profile: GatewayPresetProfile,
+    *,
+    cwd: str,
+) -> dict[str, object]:
+    if preset_profile.preset is None:
+        return {}
+    return {
+        "overlays": preset_profile.overlays,
+        "preset": preset_profile.preset,
+        "preset_options": _raygent_preset_options(preset_profile, cwd=cwd),
+    }
+
+
+def _raygent_preset_options(
+    preset_profile: GatewayPresetProfile,
+    *,
+    cwd: str,
+) -> object:
+    try:
+        sdk_module = importlib.import_module("raygent_harness.sdk")
+    except ModuleNotFoundError as exc:
+        raise ValueError(
+            "raygent_harness.sdk is required for Raygent preset options"
+        ) from exc
+    options_type = getattr(sdk_module, "RaygentPresetOptions", None)
+    if not callable(options_type):
+        raise ValueError("raygent_harness.sdk does not expose RaygentPresetOptions")
+
+    kwargs: dict[str, object] = {
+        "project_root": cwd,
+        **dict(preset_profile.safety_acknowledgements),
+    }
+    if preset_profile.preset in _PRESETS_WITH_TASK_OUTPUT_DIR:
+        kwargs["task_output_dir"] = Path(cwd).expanduser() / ".raygent" / "task-output"
+    return options_type(**kwargs)
+
+
+def _session_runtime_profile_payload(
+    runtime_profile: GatewayRuntimeProfile,
+    preset_profile: GatewayPresetProfile,
+) -> dict[str, Any]:
+    if preset_profile.enabled:
+        return preset_profile.payload()
+    return runtime_profile.payload()
 
 
 def _runtime_profile_from_params(params: Mapping[str, Any]) -> GatewayRuntimeProfile:

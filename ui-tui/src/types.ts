@@ -165,6 +165,10 @@ export interface SessionInfo {
     enable_goal_runtime?: boolean
     goal_runtime_install_on_create?: boolean
     permission_mode?: string
+    preset?: string
+    preset_capabilities?: string[]
+    preset_options?: Record<string, boolean>
+    preset_overlays?: string[]
     tools?: string
   }
   service_tier?: string

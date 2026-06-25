@@ -147,10 +147,31 @@ export interface SessionCreateParams {
   cols?: number
   cwd?: string
   model?: string
+  overlays?: RaygentPresetOverlay[]
+  preset?: RaygentPreset
+  preset_options?: RaygentPresetOptions
   provider?: unknown
   provider_profile?: string
   runtime_profile?: SessionRuntimeProfile
   session_id?: string
+}
+
+export type RaygentPreset = 'chat' | 'full_developer' | 'long_running_task'
+
+export type RaygentPresetOverlay =
+  | 'compaction'
+  | 'observability'
+  | 'recovery'
+  | 'task_output'
+  | 'transcripts'
+
+export interface RaygentPresetOptions {
+  allow_agents?: boolean
+  allow_filesystem_mutation?: boolean
+  allow_full_developer?: boolean
+  allow_mcp?: boolean
+  allow_shell?: boolean
+  allow_worktree?: boolean
 }
 
 export interface SessionRuntimeProfile {

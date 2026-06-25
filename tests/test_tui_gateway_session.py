@@ -123,6 +123,17 @@ class FakeRaygentSession:
         self.closed = True
 
 
+def _full_developer_acknowledgements() -> dict[str, bool]:
+    return {
+        "allow_agents": True,
+        "allow_filesystem_mutation": True,
+        "allow_full_developer": True,
+        "allow_mcp": True,
+        "allow_shell": True,
+        "allow_worktree": True,
+    }
+
+
 class AbortAwareSlowSession(FakeRaygentSession):
     def __init__(
         self,
@@ -432,6 +443,280 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertNotIn("permission_context", captured)
         self.assertNotIn("tool_profile_options", captured)
         self.assertNotIn("goal_runtime_options", captured)
+
+    def test_session_create_accepts_chat_preset(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {
+                    "cwd": "/tmp/raygent-chat",
+                    "model": "demo-model",
+                    "preset": "chat",
+                    "session_id": "preset-chat",
+                },
+            }
+        )
+
+        self.assertEqual(captured["preset"], "chat")
+        self.assertEqual(captured["overlays"], ())
+        self.assertNotIn("tools", captured)
+        self.assertNotIn("context", captured)
+        preset_options = captured["preset_options"]
+        self.assertEqual(str(getattr(preset_options, "project_root")), "/tmp/raygent-chat")
+        self.assertIsNone(getattr(preset_options, "task_output_dir"))
+        self.assertEqual(
+            response["result"]["info"]["runtime_profile"],
+            {
+                "context": "none",
+                "preset": "chat",
+                "preset_capabilities": ["transcripts"],
+                "tools": "none",
+            },
+        )
+
+    def test_session_create_accepts_long_running_task_preset_with_safe_options(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {
+                    "cwd": "/tmp/raygent-long",
+                    "model": "demo-model",
+                    "overlays": ["task_output", "recovery", "task_output"],
+                    "preset": "long_running_task",
+                    "session_id": "preset-long",
+                },
+            }
+        )
+
+        self.assertEqual(captured["preset"], "long_running_task")
+        self.assertEqual(captured["overlays"], ("task_output", "recovery"))
+        preset_options = captured["preset_options"]
+        self.assertEqual(str(getattr(preset_options, "project_root")), "/tmp/raygent-long")
+        self.assertEqual(
+            str(getattr(preset_options, "task_output_dir")),
+            "/tmp/raygent-long/.raygent/task-output",
+        )
+        self.assertEqual(
+            response["result"]["info"]["runtime_profile"],
+            {
+                "context": "project",
+                "preset": "long_running_task",
+                "preset_capabilities": [
+                    "transcripts",
+                    "task_output",
+                    "compaction",
+                    "recovery",
+                ],
+                "preset_overlays": ["task_output", "recovery"],
+                "tools": "none",
+            },
+        )
+
+    def test_session_create_rejects_unsafe_preset_inputs_before_factory(self) -> None:
+        calls = 0
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            nonlocal calls
+            calls += 1
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        unknown = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"preset": "repo_maintainer", "session_id": "bad-preset"},
+            }
+        )
+        overlay = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session.create",
+                "params": {
+                    "overlays": ["bash"],
+                    "preset": "chat",
+                    "session_id": "bad-overlay",
+                },
+            }
+        )
+        mixed = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session.create",
+                "params": {
+                    "preset": "chat",
+                    "runtime_profile": {"tools": "file"},
+                    "session_id": "bad-mix",
+                },
+            }
+        )
+
+        self.assertEqual(calls, 0)
+        self.assertEqual(unknown["error"]["code"], -32602)
+        self.assertIn("Raygent preset must be one of", unknown["error"]["message"])
+        self.assertEqual(overlay["error"]["code"], -32602)
+        self.assertIn("preset overlays must be one of", overlay["error"]["message"])
+        self.assertNotIn("bash", overlay["error"]["message"])
+        self.assertEqual(mixed["error"]["code"], -32602)
+        self.assertIn("cannot be combined with runtime_profile", mixed["error"]["message"])
+
+    def test_session_create_requires_full_developer_acknowledgements_and_permission_handler(self) -> None:
+        calls = 0
+        provider_calls = 0
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            nonlocal calls
+            calls += 1
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        def fake_provider_resolver(spec: object | None) -> StaticGatewayProvider:
+            nonlocal provider_calls
+            provider_calls += 1
+            return StaticGatewayProvider(response_text="should not resolve")
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(
+                create_raygent=fake_create_raygent,
+                provider_resolver=fake_provider_resolver,
+            ),
+        )
+        missing_ack = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {
+                    "preset": "full_developer",
+                    "session_id": "missing-ack",
+                },
+            }
+        )
+        missing_handler = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session.create",
+                "params": {
+                    "preset": "full_developer",
+                    "preset_options": _full_developer_acknowledgements(),
+                    "session_id": "missing-handler",
+                },
+            }
+        )
+
+        self.assertEqual(calls, 0)
+        self.assertEqual(provider_calls, 0)
+        self.assertEqual(missing_ack["error"]["code"], -32602)
+        self.assertIn("allow_full_developer", missing_ack["error"]["message"])
+        self.assertEqual(missing_handler["error"]["code"], -32602)
+        self.assertIn("requires a permission handler", missing_handler["error"]["message"])
+
+    def test_session_create_accepts_guarded_full_developer_preset(self) -> None:
+        captured: dict[str, Any] = {}
+        bridge = object()
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(
+                create_raygent=fake_create_raygent,
+                permission_handler=bridge,
+            ),
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {
+                    "cwd": "/tmp/raygent-dev",
+                    "model": "demo-model",
+                    "preset": "full_developer",
+                    "preset_options": _full_developer_acknowledgements(),
+                    "session_id": "preset-dev",
+                },
+            }
+        )
+
+        self.assertEqual(captured["preset"], "full_developer")
+        self.assertIs(captured["permission_handler"], bridge)
+        preset_options = captured["preset_options"]
+        for key in _full_developer_acknowledgements():
+            self.assertTrue(getattr(preset_options, key))
+        self.assertEqual(
+            str(getattr(preset_options, "task_output_dir")),
+            "/tmp/raygent-dev/.raygent/task-output",
+        )
+        self.assertEqual(
+            response["result"]["info"]["runtime_profile"],
+            {
+                "context": "project",
+                "preset": "full_developer",
+                "preset_capabilities": [
+                    "project_tools",
+                    "transcripts",
+                    "task_output",
+                    "agents_ready",
+                    "mcp_ready",
+                    "worktree_ready",
+                ],
+                "preset_options": _full_developer_acknowledgements(),
+                "tools": "project",
+            },
+        )
 
     def test_session_create_attaches_permission_bridge_for_tool_profiles(self) -> None:
         captured: dict[str, Any] = {}
