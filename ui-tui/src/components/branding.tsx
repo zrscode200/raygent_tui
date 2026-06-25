@@ -9,6 +9,46 @@ import type { PanelSection, SessionInfo } from '../types.js'
 
 const LOADER_TICK_MS = 120
 
+export const presetDisplayName = (preset?: string) => {
+  if (preset === 'chat') {
+    return 'Chat'
+  }
+
+  if (preset === 'long_running_task') {
+    return 'Long-running task'
+  }
+
+  if (preset === 'full_developer') {
+    return 'Full developer'
+  }
+
+  return ''
+}
+
+export const presetCapabilityLines = (info: SessionInfo): string[] => {
+  const preset = info.runtime_profile?.preset
+
+  if (preset === 'chat') {
+    return ['active: transcripts · no tools · no project context']
+  }
+
+  if (preset === 'long_running_task') {
+    return [
+      'active: project context · transcripts · task-output store intent',
+      'staged: durable recovery browser · task-output browser · rich live stream'
+    ]
+  }
+
+  if (preset === 'full_developer') {
+    return [
+      'active: project tools · permission bridge · explicit safety acknowledgements',
+      'staged: persistent permission rules · raw tool body streaming · durable catalog'
+    ]
+  }
+
+  return []
+}
+
 function InlineLoader({ label, t }: { label: string; t: Theme }) {
   const [tick, setTick] = useState(0)
   const spinner = unicodeSpinners.braille
@@ -222,6 +262,8 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
   // ── Collapsible tools section ──
   const toolEntries = Object.entries(info.tools).sort()
   const toolsTotal = flat(info.tools).length
+  const presetName = presetDisplayName(info.runtime_profile?.preset)
+  const presetLines = presetCapabilityLines(info)
 
   // MCP headline counts *connected* servers, not configured-but-disabled ones,
   // so it matches the classic CLI banner (`sum(s.connected)` in
@@ -340,6 +382,22 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
                 <Text color={t.color.sessionBorder}>{sid}</Text>
               </Text>
             )}
+          </Box>
+        )}
+
+        {presetName && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold color={t.color.accent}>
+              Raygent Preset
+            </Text>
+            <Text color={t.color.text} wrap="truncate">
+              {presetName}
+            </Text>
+            {presetLines.map(line => (
+              <Text color={line.startsWith('staged:') ? t.color.muted : t.color.label} key={line} wrap="truncate">
+                {line}
+              </Text>
+            ))}
           </Box>
         )}
 

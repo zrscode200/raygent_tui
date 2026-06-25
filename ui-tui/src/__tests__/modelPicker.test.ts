@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   RAYGENT_PRESET_CHOICES,
   modelPickerSelectionValue,
+  presetAcknowledgementText,
+  presetRequiresAcknowledgement,
   providerNeedsSetup,
   providerSetupSuffix,
   runtimeProfileLabelFromArg
@@ -30,6 +32,9 @@ describe('model picker helpers', () => {
     expect(modelPickerSelectionValue('deepseek-v4-flash', 'deepseek', fullDeveloper!.flags)).toContain(
       '--allow-full-developer'
     )
+    expect(presetRequiresAcknowledgement(longRunning)).toBe(false)
+    expect(presetRequiresAcknowledgement(fullDeveloper)).toBe(true)
+    expect(presetAcknowledgementText).toContain('shell')
   })
 
   it('labels provider readiness without exposing credential values', () => {

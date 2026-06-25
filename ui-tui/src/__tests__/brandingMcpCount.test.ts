@@ -4,7 +4,7 @@ import { renderSync } from '@raygent/ink'
 import React from 'react'
 import { describe, expect, it } from 'vitest'
 
-import { SessionPanel } from '../components/branding.js'
+import { presetCapabilityLines, presetDisplayName, SessionPanel } from '../components/branding.js'
 import { DEFAULT_THEME } from '../theme.js'
 import type { McpServerStatus, SessionInfo } from '../types.js'
 
@@ -107,5 +107,53 @@ describe('branding MCP headline count', () => {
 
     expect(frame).toContain('2 MCP')
     expect(frame).not.toContain('3 MCP')
+  })
+})
+
+describe('branding Raygent preset summary', () => {
+  it('summarizes long-running task capability truth in the intro panel', async () => {
+    const info = {
+      ...baseInfo([]),
+      runtime_profile: {
+        preset: 'long_running_task',
+        preset_capabilities: ['transcripts', 'task_output', 'compaction', 'recovery'],
+        preset_overlays: ['task_output']
+      }
+    } satisfies SessionInfo
+
+    const frame = await renderFooter(info)
+
+    expect(presetDisplayName(info.runtime_profile.preset)).toBe('Long-running task')
+    expect(presetCapabilityLines(info)).toContain('staged: durable recovery browser · task-output browser · rich live stream')
+    expect(frame).toContain('Raygent Preset')
+    expect(frame).toContain('Long-running task')
+    expect(frame).toContain('staged: durable recovery browser')
+  })
+
+  it('does not expose raw full-developer acknowledgement field names', async () => {
+    const info = {
+      ...baseInfo([]),
+      runtime_profile: {
+        preset: 'full_developer',
+        preset_options: {
+          allow_agents: true,
+          allow_filesystem_mutation: true,
+          allow_full_developer: true,
+          allow_mcp: true,
+          allow_shell: true,
+          allow_worktree: true
+        }
+      }
+    } satisfies SessionInfo
+
+    const frame = await renderFooter(info)
+
+    expect(presetCapabilityLines(info)).toContain(
+      'active: project tools · permission bridge · explicit safety acknowledgements'
+    )
+    expect(frame).toContain('Full developer')
+    expect(frame).toContain('active: project tools')
+    expect(frame).not.toContain('allow_shell')
+    expect(frame).not.toContain('allow_full_developer')
   })
 })

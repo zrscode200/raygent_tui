@@ -46,6 +46,11 @@ export const RAYGENT_PRESET_CHOICES: RaygentPresetChoice[] = [
   }
 ]
 
+export const presetRequiresAcknowledgement = (choice?: null | RaygentPresetChoice) => choice?.id === 'full-developer'
+
+export const presetAcknowledgementText =
+  'Full developer enables project tools, shell, agents, MCP, and worktree acknowledgement flags.'
+
 const valueAfterFlag = (parts: readonly string[], flag: string) => {
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]!
@@ -129,6 +134,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
   const [providerIdx, setProviderIdx] = useState(0)
   const [modelIdx, setModelIdx] = useState(0)
   const [presetIdx, setPresetIdx] = useState(0)
+  const [acknowledgingPresetId, setAcknowledgingPresetId] = useState('')
   const [selectedModel, setSelectedModel] = useState('')
   const [stage, setStage] = useState<Stage>('provider')
   // Type-to-filter query, scoped per stage (cleared on stage change).
@@ -223,6 +229,10 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
     }
   }, [models.length, modelIdx])
 
+  useEffect(() => {
+    setAcknowledgingPresetId('')
+  }, [presetIdx, stage])
+
   const back = () => {
     // Esc first clears an active filter on the list stages, before navigating.
     if ((stage === 'provider' || stage === 'model') && filter.trim()) {
@@ -313,7 +323,15 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
       }
 
       if (stage === 'preset') {
-        const flags = RAYGENT_PRESET_CHOICES[presetIdx]?.flags ?? ''
+        const choice = RAYGENT_PRESET_CHOICES[presetIdx]
+
+        if (presetRequiresAcknowledgement(choice) && acknowledgingPresetId !== choice?.id) {
+          setAcknowledgingPresetId(choice?.id ?? '')
+
+          return
+        }
+
+        const flags = choice?.flags ?? ''
 
         if (provider && selectedModel) {
           onSelect(modelPickerSelectionValue(selectedModel, provider.slug, flags))
@@ -469,6 +487,8 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
   if (stage === 'preset') {
     const presetRows = RAYGENT_PRESET_CHOICES.map(choice => `${choice.label} · ${choice.detail}`)
     const { items, offset } = windowItems(presetRows, presetIdx, VISIBLE)
+    const selectedPreset = RAYGENT_PRESET_CHOICES[presetIdx]
+    const acknowledging = presetRequiresAcknowledgement(selectedPreset) && acknowledgingPresetId === selectedPreset?.id
 
     return (
       <Box flexDirection="column" width={width}>
@@ -480,7 +500,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
           {selectedModel || '(unknown model)'} · Esc back
         </Text>
         <Text color={t.color.label} wrap="truncate-end">
-          Raygent-owned construction profile for the new session
+          {acknowledging ? presetAcknowledgementText : 'Raygent-owned construction profile for the new session'}
         </Text>
         <Text color={t.color.muted} wrap="truncate-end">
           {offset > 0 ? ` ↑ ${offset} more` : ' '}
@@ -515,7 +535,9 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
         <Text color={t.color.muted} wrap="truncate-end">
           preset: {runtimeProfileLabelFromArg(RAYGENT_PRESET_CHOICES[presetIdx]?.flags ?? '')}
         </Text>
-        <OverlayHint t={t}>↑/↓ select · Enter start preset · Esc back · q close</OverlayHint>
+        <OverlayHint t={t}>
+          {acknowledging ? 'Enter acknowledge · Esc back · q close' : '↑/↓ select · Enter start preset · Esc back · q close'}
+        </OverlayHint>
       </Box>
     )
   }
