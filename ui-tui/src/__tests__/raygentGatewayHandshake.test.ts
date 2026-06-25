@@ -132,8 +132,12 @@ describe('Raygent gateway handshake (Node <-> Python)', () => {
     expect(ready.params.type).toBe('gateway.ready')
     expect(ready.params.payload.gateway).toBe('raygent')
     expect(ready.params.payload.rendering.assistant_complete).toBe(true)
-    expect(ready.params.payload.rendering.message_delta).toBe(false)
-    expect(ready.params.payload.rendering.tool_progress).toBe(false)
+    // RTUIH-011: Raygent's opt-in display-safe stream surface is now live.
+    expect(ready.params.payload.rendering.message_delta).toBe(true)
+    expect(ready.params.payload.rendering.tool_progress).toBe(true)
+    expect(ready.params.payload.rendering.reasoning_available).toBe(true)
+    // reasoning CONTENT/deltas stay gated (availability only, no hidden CoT)
+    expect(ready.params.payload.rendering.reasoning_delta).toBe(false)
 
     const pong = JSON.parse(lines[1])
     expect(pong.id).toBe(7)

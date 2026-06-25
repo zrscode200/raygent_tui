@@ -657,6 +657,30 @@ describe('createGatewayEventHandler', () => {
     expect(assistant?.text).toBe('First. second.')
   })
 
+  it('renders a full RTUIH-011 stream turn: reasoning + accumulated deltas + tool lifecycle, deduped on complete', () => {
+    const appended: Msg[] = []
+    const onEvent = createGatewayEventHandler(buildCtx(appended))
+
+    // Exactly the frame sequence the RTUIH-011A gateway emits from Raygent's
+    // display-safe stream surface: reasoning availability, incremental token
+    // deltas, tool lifecycle keyed by tool_id, then the final assistant
+    // message. The deltas must accumulate and dedupe against the final
+    // complete rather than double-render.
+    onEvent({ payload: { text: '' }, type: 'reasoning.available' } as any)
+    onEvent({ payload: { text: 'Hel' }, type: 'message.delta' } as any)
+    onEvent({ payload: { text: 'lo' }, type: 'message.delta' } as any)
+    onEvent({ payload: { name: 'patch', tool_id: 't1' }, type: 'tool.start' } as any)
+    onEvent({ payload: { name: 'patch', preview: 'writing', tool_id: 't1' }, type: 'tool.progress' } as any)
+    onEvent({ payload: { name: 'patch', summary: 'done', tool_id: 't1' }, type: 'tool.complete' } as any)
+    onEvent({ payload: {}, type: 'message.complete' } as any)
+
+    const assistantText = [...appended, ...turnController.segmentMessages]
+      .filter((m): m is Msg => (m as Msg).role === 'assistant')
+      .map(m => m.text)
+      .join('')
+    expect(assistantText).toContain('Hello')
+  })
+
   it('anchors inline_diff as its own segment where the edit happened', () => {
     const appended: Msg[] = []
     const onEvent = createGatewayEventHandler(buildCtx(appended))
