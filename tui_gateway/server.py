@@ -18,6 +18,7 @@ from tui_gateway.rendering_events import (
     kernel_event_to_ui_events,
     rendering_capabilities_payload,
     sdk_message_to_ui_events,
+    stream_event_to_ui_events,
 )
 from tui_gateway.permissions import GatewayPermissionBridge
 from tui_gateway.session import GatewaySessionManager
@@ -357,6 +358,7 @@ class GatewayServer:
                     params,
                     on_message=self._handle_sdk_message,
                     on_kernel_event=self._handle_kernel_event,
+                    on_stream_event=self._handle_stream_event,
                 )
             except Exception as exc:
                 self._emit("error", {"message": str(exc)})
@@ -390,6 +392,10 @@ class GatewayServer:
 
     def _handle_kernel_event(self, event: object) -> None:
         for mapped in kernel_event_to_ui_events(event):
+            self._emit(mapped.type, mapped.payload, session_id=mapped.session_id)
+
+    def _handle_stream_event(self, event: object) -> None:
+        for mapped in stream_event_to_ui_events(event):
             self._emit(mapped.type, mapped.payload, session_id=mapped.session_id)
 
 

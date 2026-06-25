@@ -17,15 +17,20 @@ RICH_STREAM_CAPABILITY_STATUS: dict[str, bool] = {
     "compact_boundary": True,
     "result_status": True,
     "kernel_metadata_activity": True,
-    "message_delta": False,
+    "message_delta": True,
+    # Raygent's stream surface exposes reasoning AVAILABILITY, not reasoning
+    # content/deltas — keep `reasoning_delta` false and report availability
+    # separately so the capability map stays truthful.
     "reasoning_delta": False,
-    "tool_start": False,
-    "tool_progress": False,
-    "tool_complete": False,
+    "reasoning_available": True,
+    "tool_start": True,
+    "tool_progress": True,
+    "tool_complete": True,
 }
 
 _MAX_TEXT_CHARS = 4000
 _MAX_ACTIVITY_CHARS = 160
+_MAX_TOOL_PREVIEW_CHARS = 512
 _SAFE_KERNEL_POLICIES = {"metadata_only", "redacted"}
 _UNSUPPORTED_STREAM_TYPES = {
     "model_stream_event",
@@ -60,6 +65,98 @@ def rendering_capabilities_payload() -> dict[str, bool]:
     """Return a JSON-compatible snapshot of current rendering capability."""
 
     return dict(RICH_STREAM_CAPABILITY_STATUS)
+
+
+def stream_event_to_ui_events(event: object) -> tuple[GatewayRenderingEvent, ...]:
+    """Map a public, display-safe Raygent SDK stream event to gateway UI events.
+
+    Raygent's opt-in stream surface (`on_stream_event`) is already display-safe
+    and bounded: text deltas carry display text only, reasoning is
+    availability-only (no hidden chain-of-thought), and tool lifecycle events
+    carry a stable `tool_use_id` plus bounded public fields. This forwards those
+    facts onto the existing UI event contract; it never reads raw provider
+    payloads, tool input/result bodies, or hidden reasoning, and re-bounds text
+    defensively even though the SDK already caps it.
+    """
+
+    event_type = _string_field(event, "type")
+    session_id = _session_id(event)
+
+    if event_type == "message.delta":
+        text = _field(event, "text")
+        if not isinstance(text, str) or not text:
+            return ()
+        return (
+            GatewayRenderingEvent(
+                "message.delta",
+                {"text": _bounded_text(text, _MAX_TEXT_CHARS)},
+                session_id=session_id,
+            ),
+        )
+
+    if event_type == "reasoning.available":
+        if not bool(_field(event, "available")):
+            return ()
+        # Availability marker only: Raygent exposes no reasoning content here,
+        # so forward an empty-text availability signal rather than fabricate a
+        # summary.
+        return (
+            GatewayRenderingEvent(
+                "reasoning.available",
+                {"text": ""},
+                session_id=session_id,
+            ),
+        )
+
+    if event_type == "tool.start":
+        tool_id = _string_field(event, "tool_use_id")
+        if not tool_id:
+            return ()
+        return (
+            GatewayRenderingEvent(
+                "tool.start",
+                {"tool_id": tool_id, "name": _string_field(event, "tool_name") or "tool"},
+                session_id=session_id,
+            ),
+        )
+
+    if event_type == "tool.progress":
+        tool_id = _string_field(event, "tool_use_id")
+        message = _string_field(event, "message")
+        if not tool_id or not message:
+            return ()
+        return (
+            GatewayRenderingEvent(
+                "tool.progress",
+                {
+                    "tool_id": tool_id,
+                    "name": _string_field(event, "tool_name") or "",
+                    "preview": _bounded_text(message, _MAX_TOOL_PREVIEW_CHARS),
+                },
+                session_id=session_id,
+            ),
+        )
+
+    if event_type == "tool.complete":
+        tool_id = _string_field(event, "tool_use_id")
+        if not tool_id:
+            return ()
+        status = _string_field(event, "status") or "completed"
+        payload: dict[str, Any] = {
+            "tool_id": tool_id,
+            "name": _string_field(event, "tool_name") or "",
+        }
+        if status != "completed":
+            payload["error"] = _string_field(event, "error_type") or status
+        summary = _string_field(event, "summary")
+        if summary:
+            payload["summary"] = _bounded_text(summary, _MAX_ACTIVITY_CHARS)
+        duration = _field(event, "duration_s")
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+            payload["duration_s"] = duration
+        return (GatewayRenderingEvent("tool.complete", payload, session_id=session_id),)
+
+    return ()
 
 
 def sdk_message_to_ui_events(message: object) -> tuple[GatewayRenderingEvent, ...]:
@@ -230,4 +327,5 @@ __all__ = [
     "kernel_event_to_ui_events",
     "rendering_capabilities_payload",
     "sdk_message_to_ui_events",
+    "stream_event_to_ui_events",
 ]

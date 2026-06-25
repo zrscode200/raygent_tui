@@ -25,6 +25,7 @@ ProviderResolver = Callable[[object | None], object]
 RaygentCreateFactory = Callable[..., object]
 SDKMessageCallback = Callable[[object], None]
 KernelEventCallback = Callable[[object], None]
+SDKStreamEventCallback = Callable[[object], None]
 
 _FALLBACK_PROVIDER_PROFILES: dict[str, dict[str, str | None]] = {
     "custom": {
@@ -363,6 +364,7 @@ class GatewaySessionManager:
         *,
         on_message: SDKMessageCallback | None = None,
         on_kernel_event: KernelEventCallback | None = None,
+        on_stream_event: SDKStreamEventCallback | None = None,
     ) -> dict[str, Any]:
         params = params or {}
         text = _non_empty_str(params.get("text")) or _non_empty_str(params.get("prompt"))
@@ -374,7 +376,7 @@ class GatewaySessionManager:
                 raise RuntimeError("session already has a running prompt")
             _append_transcript_message(record, "user", text)
             record.running = True
-        callbacks = _run_callbacks(on_message, on_kernel_event)
+        callbacks = _run_callbacks(on_message, on_kernel_event, on_stream_event)
         try:
             result = _run_blocking(_run_until_result(record.session, text, callbacks=callbacks))
             with self._lock:
@@ -757,14 +759,30 @@ async def _run_until_result(
 def _run_callbacks(
     on_message: SDKMessageCallback | None,
     on_kernel_event: KernelEventCallback | None,
+    on_stream_event: SDKStreamEventCallback | None = None,
 ) -> object | None:
-    if on_message is None and on_kernel_event is None:
+    if on_message is None and on_kernel_event is None and on_stream_event is None:
         return None
     try:
         from raygent_harness.sdk import RaygentRunCallbacks
     except ImportError:  # pragma: no cover - fallback for injected fake sessions
-        return SimpleNamespace(on_message=on_message, on_kernel_event=on_kernel_event)
-    return RaygentRunCallbacks(on_message=on_message, on_kernel_event=on_kernel_event)
+        return SimpleNamespace(
+            on_message=on_message,
+            on_kernel_event=on_kernel_event,
+            on_stream_event=on_stream_event,
+        )
+    kwargs: dict[str, Any] = {
+        "on_message": on_message,
+        "on_kernel_event": on_kernel_event,
+    }
+    # `on_stream_event` + the default `SDKStreamOptions` (text deltas, reasoning
+    # availability, and tool lifecycle on) light up Raygent's opt-in display-safe
+    # stream surface. Guard for older SDKs that predate the stream callback.
+    if on_stream_event is not None and "on_stream_event" in getattr(
+        RaygentRunCallbacks, "__dataclass_fields__", {}
+    ):
+        kwargs["on_stream_event"] = on_stream_event
+    return RaygentRunCallbacks(**kwargs)
 
 
 def _run_blocking(coro: Any) -> object:

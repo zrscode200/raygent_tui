@@ -65,6 +65,7 @@ class FakeRaygentSession:
         assistant_text: str | None = None,
         callback_messages: list[object] | None = None,
         kernel_events: list[object] | None = None,
+        stream_events: list[object] | None = None,
         failure: BaseException | None = None,
         close_failure: BaseException | None = None,
     ) -> None:
@@ -73,6 +74,7 @@ class FakeRaygentSession:
         self.assistant_text = assistant_text
         self.callback_messages = callback_messages or []
         self.kernel_events = kernel_events or []
+        self.stream_events = stream_events or []
         self.failure = failure
         self.close_failure = close_failure
         self.prompts: list[str] = []
@@ -88,6 +90,10 @@ class FakeRaygentSession:
             if callable(on_kernel_event):
                 for event in self.kernel_events:
                     on_kernel_event(event)
+            on_stream_event = getattr(callbacks, "on_stream_event", None)
+            if callable(on_stream_event):
+                for stream_event in self.stream_events:
+                    on_stream_event(stream_event)
             on_message = getattr(callbacks, "on_message", None)
             if callable(on_message):
                 for message in self.callback_messages:
@@ -937,6 +943,55 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(frames[1]["params"]["payload"]["kind"], "busy")
         self.assertEqual(frames[2]["params"]["payload"]["kind"], "idle")
+
+    def test_prompt_forwards_stream_events_as_live_ui_frames(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = FakeRaygentSession(
+            session_id="session-stream",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            stream_events=[
+                {"type": "message.delta", "session_id": "session-stream", "text": "Hel"},
+                {"type": "message.delta", "session_id": "session-stream", "text": "lo"},
+                {"type": "tool.start", "tool_use_id": "t1", "tool_name": "patch"},
+                {"type": "tool.progress", "tool_use_id": "t1", "tool_name": "patch", "message": "writing"},
+                {"type": "tool.complete", "tool_use_id": "t1", "tool_name": "patch", "status": "completed"},
+                # raw internal payload must not leak through the gateway
+                {
+                    "type": "tool.complete", "tool_use_id": "t1", "tool_name": "patch",
+                    "status": "completed", "raw_tool_input": "rm -rf /",
+                },
+            ],
+        )
+        server = GatewayServer(
+            event_sink=frames.append,
+            session_manager=GatewaySessionManager(create_raygent=lambda **_kwargs: session),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0", "id": 1, "method": "session.create",
+                "params": {"session_id": "session-stream", "model": "demo-model"},
+            }
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0", "id": 2, "method": "prompt.submit",
+                "params": {"session_id": "session-stream", "text": "hi"},
+            }
+        )
+
+        types = [frame["params"]["type"] for frame in frames]
+        self.assertEqual(types[0], "session.info")
+        self.assertEqual(frames[1]["params"]["payload"]["kind"], "busy")
+        self.assertEqual(frames[-1]["params"]["payload"]["kind"], "idle")
+        self.assertEqual(
+            types[2:-1],
+            ["message.delta", "message.delta", "tool.start", "tool.progress", "tool.complete", "tool.complete"],
+        )
+        delta = next(f for f in frames if f["params"]["type"] == "message.delta")
+        self.assertEqual(delta["params"]["payload"], {"text": "Hel"})
+        for frame in frames:
+            self.assertNotIn("raw_tool_input", frame["params"].get("payload") or {})
 
     def test_two_prompts_share_one_session_and_update_active_list(self) -> None:
         session = FakeRaygentSession(
