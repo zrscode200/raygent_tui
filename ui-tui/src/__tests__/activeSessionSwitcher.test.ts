@@ -94,9 +94,9 @@ describe('session orchestrator helpers', () => {
     )
     expect(
       draftModelArgFromPickerValue(
-        'deepseek-v4-flash --provider deepseek --tools project --context project --permission-mode plan --enable-bash --tui-session'
+        'deepseek-v4-flash --provider deepseek --preset long_running_task --overlay task_output --tui-session'
       )
-    ).toBe('deepseek-v4-flash --provider deepseek --tools project --context project --permission-mode plan --enable-bash')
+    ).toBe('deepseek-v4-flash --provider deepseek --preset long_running_task --overlay task_output')
   })
 
   it('highlights the current live session when the picker opens', () => {
@@ -142,7 +142,13 @@ describe('session orchestrator helpers', () => {
   it('shows clean draft model labels without picker flags or provider params', () => {
     expect(draftModelDisplayLabel('kimi-k2.6 --provider ollama-cloud --tui-session')).toBe('kimi-k2.6')
     expect(draftModelDisplayLabel('openai/gpt-5.5 --provider openai-codex --global')).toBe('gpt-5.5')
+    expect(draftModelDisplayLabel('deepseek-v4-flash --provider deepseek --preset long_running_task')).toBe(
+      'deepseek-v4-flash'
+    )
     expect(draftModelDisplayLabel('')).toBe('current/default')
+    expect(draftRuntimeProfileDisplayLabel('--preset long_running_task --overlay task_output')).toBe(
+      'preset long-running task'
+    )
     expect(
       draftRuntimeProfileDisplayLabel('--tools project --context project --permission-mode plan --enable-bash')
     ).toBe('tools project · ctx project · perm plan · bash')

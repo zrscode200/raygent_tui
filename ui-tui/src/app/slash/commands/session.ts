@@ -22,8 +22,18 @@ import type { SlashCommand, SlashRunCtx } from '../types.js'
 
 const TUI_SESSION_MODEL_RE = new RegExp(`(?:^|\\s)${TUI_SESSION_MODEL_FLAG}(?:\\s|$)`)
 const TUI_SESSION_STRIP_RE = new RegExp(`\\s*${TUI_SESSION_MODEL_FLAG}\\b\\s*`, 'g')
-const TUI_CREATE_VALUE_FLAGS = new Set(['--context', '--permission-mode', '--tools'])
-const TUI_CREATE_BOOL_FLAGS = new Set(['--enable-bash', '--enable-goal-runtime', '--goal-runtime-install-on-create'])
+const TUI_CREATE_VALUE_FLAGS = new Set(['--context', '--overlay', '--overlays', '--permission-mode', '--preset', '--tools'])
+const TUI_CREATE_BOOL_FLAGS = new Set([
+  '--allow-agents',
+  '--allow-filesystem-mutation',
+  '--allow-full-developer',
+  '--allow-mcp',
+  '--allow-shell',
+  '--allow-worktree',
+  '--enable-bash',
+  '--enable-goal-runtime',
+  '--goal-runtime-install-on-create'
+])
 
 const stripTuiSessionFlag = (trimmed: string) => trimmed.replace(TUI_SESSION_STRIP_RE, ' ').replace(/\s+/g, ' ').trim()
 

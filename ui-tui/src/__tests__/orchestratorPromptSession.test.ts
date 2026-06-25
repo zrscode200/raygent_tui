@@ -97,7 +97,42 @@ describe('startPromptLiveSession', () => {
     })
   })
 
-  it('surfaces selected runtime profiles as launch activity', async () => {
+  it('parses Raygent preset flags for prompt-session create', () => {
+    expect(
+      promptSessionCreateParamsFromModelArg(
+        [
+          'deepseek-v4-flash',
+          '--provider',
+          'deepseek',
+          '--preset',
+          'full_developer',
+          '--allow-full-developer',
+          '--allow-filesystem-mutation',
+          '--allow-shell',
+          '--allow-agents',
+          '--allow-mcp',
+          '--allow-worktree',
+          '--overlay',
+          'task_output,recovery'
+        ].join(' ')
+      )
+    ).toEqual({
+      model: 'deepseek-v4-flash',
+      overlays: ['task_output', 'recovery'],
+      preset: 'full_developer',
+      preset_options: {
+        allow_agents: true,
+        allow_filesystem_mutation: true,
+        allow_full_developer: true,
+        allow_mcp: true,
+        allow_shell: true,
+        allow_worktree: true
+      },
+      provider_profile: 'deepseek'
+    })
+  })
+
+  it('surfaces selected Raygent presets as launch activity', async () => {
     const calls: Array<[string, unknown]> = []
 
     const sid = await startPromptLiveSession({
@@ -107,13 +142,10 @@ describe('startPromptLiveSession', () => {
         'deepseek-v4-flash',
         '--provider',
         'deepseek',
-        '--tools',
-        'project',
-        '--context',
-        'project',
-        '--permission-mode',
-        'plan',
-        '--enable-bash'
+        '--preset',
+        'long_running_task',
+        '--overlay',
+        'task_output'
       ].join(' '),
       newLiveSession: async (_message, _title, createParams) => {
         calls.push(['new', createParams])
@@ -130,13 +162,9 @@ describe('startPromptLiveSession', () => {
       'new',
       {
         model: 'deepseek-v4-flash',
+        overlays: ['task_output'],
+        preset: 'long_running_task',
         provider_profile: 'deepseek',
-        runtime_profile: {
-          context: 'project',
-          enable_bash: true,
-          permission_mode: 'plan',
-          tools: 'project'
-        }
       }
     ])
     expect(runtimeProfileActivityLine(promptSessionCreateParamsFromModelArg('x --tools file').runtime_profile)).toBe(
@@ -144,7 +172,7 @@ describe('startPromptLiveSession', () => {
     )
     expect(getTurnState().activity).toMatchObject([
       { text: 'provider profile: deepseek', tone: 'info' },
-      { text: 'runtime profile: tools project · context project · permission plan · bash enabled', tone: 'info' }
+      { text: 'Raygent preset: long-running task · project context · task output intent', tone: 'info' }
     ])
   })
 

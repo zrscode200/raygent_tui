@@ -15,51 +15,34 @@ const VISIBLE = 12
 const MIN_WIDTH = 40
 const MAX_WIDTH = 90
 
-type Stage = 'provider' | 'model' | 'runtime'
+type Stage = 'preset' | 'provider' | 'model'
 
-export interface RuntimeProfileChoice {
+export interface RaygentPresetChoice {
   detail: string
   flags: string
   id: string
   label: string
 }
 
-export const RUNTIME_PROFILE_CHOICES: RuntimeProfileChoice[] = [
+export const RAYGENT_PRESET_CHOICES: RaygentPresetChoice[] = [
   {
-    detail: 'no tools · no project context',
-    flags: '--tools none --context none --permission-mode default',
-    id: 'safe',
-    label: 'Safe chat'
+    detail: 'no tools · no project context · transcripts',
+    flags: '--preset chat',
+    id: 'chat',
+    label: 'Chat'
   },
   {
-    detail: 'read project instructions/context only',
-    flags: '--tools none --context project --permission-mode default',
-    id: 'project-context',
-    label: 'Project context'
+    detail: 'project context · task output intent · recovery ready',
+    flags: '--preset long_running_task --overlay task_output --overlay recovery',
+    id: 'long-running-task',
+    label: 'Long-running task'
   },
   {
-    detail: 'file tools · permission prompts',
-    flags: '--tools file --context project --permission-mode plan',
-    id: 'file-tools',
-    label: 'File tools'
-  },
-  {
-    detail: 'project tools · permission prompts',
-    flags: '--tools project --context project --permission-mode plan',
-    id: 'project-tools',
-    label: 'Project tools'
-  },
-  {
-    detail: 'project tools + restricted Bash',
-    flags: '--tools project --context project --permission-mode plan --enable-bash',
-    id: 'project-bash',
-    label: 'Project tools + Bash'
-  },
-  {
-    detail: 'project tools + GoalRuntime install',
-    flags: '--tools project --context project --permission-mode plan --enable-goal-runtime --goal-runtime-install-on-create',
-    id: 'goal-runtime',
-    label: 'Goal runtime'
+    detail: 'project tools · permission prompts · explicit safety acks',
+    flags:
+      '--preset full_developer --allow-full-developer --allow-filesystem-mutation --allow-shell --allow-agents --allow-mcp --allow-worktree',
+    id: 'full-developer',
+    label: 'Full developer'
   }
 ]
 
@@ -81,6 +64,20 @@ const valueAfterFlag = (parts: readonly string[], flag: string) => {
 
 export const runtimeProfileLabelFromArg = (value: string) => {
   const parts = value.trim().split(/\s+/).filter(Boolean)
+  const preset = valueAfterFlag(parts, '--preset')
+
+  if (preset === 'chat') {
+    return 'preset chat'
+  }
+
+  if (preset === 'long_running_task') {
+    return 'preset long-running task'
+  }
+
+  if (preset === 'full_developer') {
+    return 'preset full developer'
+  }
+
   const tools = valueAfterFlag(parts, '--tools') ?? 'none'
   const context = valueAfterFlag(parts, '--context') ?? 'none'
   const permission = valueAfterFlag(parts, '--permission-mode') ?? 'default'
@@ -124,14 +121,14 @@ export const providerSetupSuffix = (provider: ModelOptionProvider, modelCount: n
   return '(needs setup)'
 }
 
-export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, sessionId, t }: ModelPickerProps) {
+export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, sessionId, t }: ModelPickerProps) {
   const [providers, setProviders] = useState<ModelOptionProvider[]>([])
   const [currentModel, setCurrentModel] = useState('')
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
   const [providerIdx, setProviderIdx] = useState(0)
   const [modelIdx, setModelIdx] = useState(0)
-  const [runtimeIdx, setRuntimeIdx] = useState(0)
+  const [presetIdx, setPresetIdx] = useState(0)
   const [selectedModel, setSelectedModel] = useState('')
   const [stage, setStage] = useState<Stage>('provider')
   // Type-to-filter query, scoped per stage (cleared on stage change).
@@ -236,9 +233,9 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
       return
     }
 
-    if (stage === 'runtime') {
+    if (stage === 'preset') {
       setStage('model')
-      setRuntimeIdx(0)
+      setPresetIdx(0)
       setFilter('')
 
       return
@@ -257,7 +254,7 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
 
   // On the list stages we capture printable keys (including 'q') into the
   // filter, so the shared overlay q/Esc handler must yield to our own handler.
-  const listStage = stage === 'provider' || stage === 'model' || stage === 'runtime'
+  const listStage = stage === 'provider' || stage === 'model' || stage === 'preset'
   useOverlayKeys({ disabled: listStage, onBack: back, onClose: onCancel })
 
   useInput((ch, key) => {
@@ -280,9 +277,9 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
         ? filteredProviderRows.length
         : stage === 'model'
           ? models.length
-          : RUNTIME_PROFILE_CHOICES.length
-    const sel = stage === 'provider' ? providerIdx : stage === 'model' ? modelIdx : runtimeIdx
-    const setSel = stage === 'provider' ? setProviderIdx : stage === 'model' ? setModelIdx : setRuntimeIdx
+          : RAYGENT_PRESET_CHOICES.length
+    const sel = stage === 'provider' ? providerIdx : stage === 'model' ? modelIdx : presetIdx
+    const setSel = stage === 'provider' ? setProviderIdx : stage === 'model' ? setModelIdx : setPresetIdx
 
     if (key.upArrow && sel > 0) {
       setSel(v => v - 1)
@@ -315,8 +312,8 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
         return
       }
 
-      if (stage === 'runtime') {
-        const flags = RUNTIME_PROFILE_CHOICES[runtimeIdx]?.flags ?? ''
+      if (stage === 'preset') {
+        const flags = RAYGENT_PRESET_CHOICES[presetIdx]?.flags ?? ''
 
         if (provider && selectedModel) {
           onSelect(modelPickerSelectionValue(selectedModel, provider.slug, flags))
@@ -330,10 +327,10 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
       const model = models[modelIdx]
 
       if (provider && model) {
-        if (runtimeProfiles) {
+        if (sessionPresets) {
           setSelectedModel(model)
-          setStage('runtime')
-          setRuntimeIdx(0)
+          setStage('preset')
+          setPresetIdx(0)
         } else {
           onSelect(modelPickerSelectionValue(model, provider.slug))
         }
@@ -346,7 +343,7 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
 
     // Backspace removes the last filter character; Esc (above) clears a
     // non-empty filter before navigating back.
-    if ((key.backspace || key.delete) && stage !== 'runtime') {
+    if ((key.backspace || key.delete) && stage !== 'preset') {
       setFilter(v => v.slice(0, -1))
       setSel(0)
 
@@ -354,7 +351,7 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
     }
 
     // Ctrl+U clears the filter. (Ctrl held → ch is the key name 'u'.)
-    if (key.ctrl && ch === 'u' && stage !== 'runtime') {
+    if (key.ctrl && ch === 'u' && stage !== 'preset') {
       setFilter('')
       setSel(0)
 
@@ -362,7 +359,7 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
     }
 
     // Any other printable single character extends the filter.
-    if (stage !== 'runtime' && ch && !key.ctrl && !key.meta && ch.length === 1 && ch >= ' ') {
+    if (stage !== 'preset' && ch && !key.ctrl && !key.meta && ch.length === 1 && ch >= ' ') {
       setFilter(v => v + ch)
       setSel(0)
     }
@@ -407,7 +404,7 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
     return (
       <Box flexDirection="column" width={width}>
         <Text bold color={t.color.accent} wrap="truncate-end">
-          Select provider (step 1/{runtimeProfiles ? '3' : '2'})
+          Select provider (step 1/{sessionPresets ? '3' : '2'})
         </Text>
 
         <Text color={t.color.muted} wrap="truncate-end">
@@ -469,21 +466,21 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
     )
   }
 
-  if (stage === 'runtime') {
-    const runtimeRows = RUNTIME_PROFILE_CHOICES.map(choice => `${choice.label} · ${choice.detail}`)
-    const { items, offset } = windowItems(runtimeRows, runtimeIdx, VISIBLE)
+  if (stage === 'preset') {
+    const presetRows = RAYGENT_PRESET_CHOICES.map(choice => `${choice.label} · ${choice.detail}`)
+    const { items, offset } = windowItems(presetRows, presetIdx, VISIBLE)
 
     return (
       <Box flexDirection="column" width={width}>
         <Text bold color={t.color.accent} wrap="truncate-end">
-          Select runtime (step 3/3)
+          Select Raygent preset (step 3/3)
         </Text>
 
         <Text color={t.color.muted} wrap="truncate-end">
           {selectedModel || '(unknown model)'} · Esc back
         </Text>
         <Text color={t.color.label} wrap="truncate-end">
-          Raygent session profile for the new prompt
+          Raygent-owned construction profile for the new session
         </Text>
         <Text color={t.color.muted} wrap="truncate-end">
           {offset > 0 ? ` ↑ ${offset} more` : ' '}
@@ -495,13 +492,13 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
 
           return row ? (
             <Text
-              bold={runtimeIdx === idx}
-              color={runtimeIdx === idx ? t.color.accent : t.color.muted}
-              inverse={runtimeIdx === idx}
-              key={RUNTIME_PROFILE_CHOICES[idx]?.id ?? `runtime-${idx}`}
+              bold={presetIdx === idx}
+              color={presetIdx === idx ? t.color.accent : t.color.muted}
+              inverse={presetIdx === idx}
+              key={RAYGENT_PRESET_CHOICES[idx]?.id ?? `preset-${idx}`}
               wrap="truncate-end"
             >
-              {runtimeIdx === idx ? '▸ ' : '  '}
+              {presetIdx === idx ? '▸ ' : '  '}
               {idx + 1}. {row}
             </Text>
           ) : (
@@ -512,13 +509,13 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
         })}
 
         <Text color={t.color.muted} wrap="truncate-end">
-          {offset + VISIBLE < runtimeRows.length ? ` ↓ ${runtimeRows.length - offset - VISIBLE} more` : ' '}
+          {offset + VISIBLE < presetRows.length ? ` ↓ ${presetRows.length - offset - VISIBLE} more` : ' '}
         </Text>
 
         <Text color={t.color.muted} wrap="truncate-end">
-          profile: {runtimeProfileLabelFromArg(RUNTIME_PROFILE_CHOICES[runtimeIdx]?.flags ?? '')}
+          preset: {runtimeProfileLabelFromArg(RAYGENT_PRESET_CHOICES[presetIdx]?.flags ?? '')}
         </Text>
-        <OverlayHint t={t}>↑/↓ select · Enter start profile · Esc back · q close</OverlayHint>
+        <OverlayHint t={t}>↑/↓ select · Enter start preset · Esc back · q close</OverlayHint>
       </Box>
     )
   }
@@ -530,7 +527,7 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
   return (
     <Box flexDirection="column" width={width}>
       <Text bold color={t.color.accent} wrap="truncate-end">
-        Select model (step 2/{runtimeProfiles ? '3' : '2'})
+        Select model (step 2/{sessionPresets ? '3' : '2'})
       </Text>
 
       <Text color={t.color.muted} wrap="truncate-end">
@@ -587,7 +584,7 @@ export function ModelPicker({ gw, onCancel, onSelect, runtimeProfiles = false, s
       </Text>
       <OverlayHint t={t}>
         {models.length
-          ? `↑/↓ select · Enter ${runtimeProfiles ? 'choose runtime' : 'switch'} · Esc clear/back · q close`
+          ? `↑/↓ select · Enter ${sessionPresets ? 'choose preset' : 'switch'} · Esc clear/back · q close`
           : 'Esc back · q close'}
       </OverlayHint>
     </Box>
@@ -598,7 +595,7 @@ interface ModelPickerProps {
   gw: GatewayClient
   onCancel: () => void
   onSelect: (value: string) => void
-  runtimeProfiles?: boolean
+  sessionPresets?: boolean
   sessionId: string | null
   t: Theme
 }

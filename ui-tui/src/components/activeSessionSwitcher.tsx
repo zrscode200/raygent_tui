@@ -37,6 +37,8 @@ const STATUS_LABEL: Record<string, string> = {
   working: 'working'
 }
 
+const DRAFT_MODEL_VALUE_FLAGS = new Set(['--context', '--overlay', '--overlays', '--permission-mode', '--preset', '--provider', '--tools'])
+
 const CTRL_OFFSET = 96
 
 const shortModel = (model = '') => model.replace(/^.*\//, '') || 'model?'
@@ -227,8 +229,12 @@ export const draftModelNameFromArg = (value: string) => {
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]!
 
-    if (part === '--provider') {
+    if (DRAFT_MODEL_VALUE_FLAGS.has(part)) {
       i++
+      continue
+    }
+
+    if ([...DRAFT_MODEL_VALUE_FLAGS].some(flag => part.startsWith(`${flag}=`))) {
       continue
     }
 
@@ -676,7 +682,7 @@ export function ActiveSessionSwitcher({
           setDraftModel(draftModelArgFromPickerValue(value))
           setPickingModel(false)
         }}
-        runtimeProfiles
+        sessionPresets
         sessionId={currentSessionId}
         t={t}
       />
@@ -887,7 +893,7 @@ export function ActiveSessionSwitcher({
           </Box>
           <OrchestratorHintText segments={orchestratorContextHintSegments(true)} t={t} />
           <Text color={t.color.muted} wrap="truncate-end">
-            model: {draftModelDisplayLabel(draftModel)} · runtime: {draftRuntimeProfileDisplayLabel(draftModel)}
+            model: {draftModelDisplayLabel(draftModel)} · preset: {draftRuntimeProfileDisplayLabel(draftModel)}
           </Text>
         </>
       ) : (

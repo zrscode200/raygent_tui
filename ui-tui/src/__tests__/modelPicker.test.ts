@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  RUNTIME_PROFILE_CHOICES,
+  RAYGENT_PRESET_CHOICES,
   modelPickerSelectionValue,
   providerNeedsSetup,
   providerSetupSuffix,
@@ -17,15 +17,18 @@ describe('model picker helpers', () => {
     expect(modelPickerSelectionValue('deepseek-v4-flash', 'deepseek')).not.toContain('--global')
   })
 
-  it('emits runtime-profile selections for new prompt sessions', () => {
-    const goalRuntime = RUNTIME_PROFILE_CHOICES.find(choice => choice.id === 'goal-runtime')
+  it('emits Raygent preset selections for new prompt sessions', () => {
+    const longRunning = RAYGENT_PRESET_CHOICES.find(choice => choice.id === 'long-running-task')
+    const fullDeveloper = RAYGENT_PRESET_CHOICES.find(choice => choice.id === 'full-developer')
 
-    expect(goalRuntime).toBeDefined()
-    expect(modelPickerSelectionValue('deepseek-v4-flash', 'deepseek', goalRuntime!.flags)).toBe(
-      `deepseek-v4-flash --provider deepseek ${goalRuntime!.flags} ${TUI_SESSION_MODEL_FLAG}`
+    expect(longRunning).toBeDefined()
+    expect(fullDeveloper).toBeDefined()
+    expect(modelPickerSelectionValue('deepseek-v4-flash', 'deepseek', longRunning!.flags)).toBe(
+      `deepseek-v4-flash --provider deepseek ${longRunning!.flags} ${TUI_SESSION_MODEL_FLAG}`
     )
-    expect(runtimeProfileLabelFromArg(goalRuntime!.flags)).toBe(
-      'tools project · ctx project · perm plan · goal install'
+    expect(runtimeProfileLabelFromArg(longRunning!.flags)).toBe('preset long-running task')
+    expect(modelPickerSelectionValue('deepseek-v4-flash', 'deepseek', fullDeveloper!.flags)).toContain(
+      '--allow-full-developer'
     )
   })
 

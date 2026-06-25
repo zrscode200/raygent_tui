@@ -141,6 +141,22 @@ export const runtimeProfileActivityLine = (runtimeProfile?: SessionCreateParams[
   return parts.join(' · ')
 }
 
+export const presetActivityLine = (params: SessionCreateParams) => {
+  if (params.preset === 'chat') {
+    return 'chat · no tools · no project context'
+  }
+
+  if (params.preset === 'long_running_task') {
+    return 'long-running task · project context · task output intent'
+  }
+
+  if (params.preset === 'full_developer') {
+    return 'full developer · project tools · explicit safety acknowledgements'
+  }
+
+  return ''
+}
+
 export async function startPromptLiveSession({
   dispatchSubmission,
   maybeWarn,
@@ -187,6 +203,12 @@ export async function startPromptLiveSession({
 
   if (sessionCreateParams.provider_profile) {
     turnController.pushActivity(`provider profile: ${sessionCreateParams.provider_profile}`)
+  }
+
+  const presetLine = presetActivityLine(sessionCreateParams)
+
+  if (presetLine) {
+    turnController.pushActivity(`Raygent preset: ${presetLine}`)
   }
 
   const runtimeLine = runtimeProfileActivityLine(sessionCreateParams.runtime_profile)
