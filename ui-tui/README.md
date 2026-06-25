@@ -87,10 +87,11 @@ Current Raygent SDK attach status:
 - prompt-session model/profile selections are passed into the next
   `session.create`, so a ready selected provider can back the new Raygent
   session;
-- the sessions overlay `+new` flow can select a new-session Raygent runtime
-  profile after provider/model selection. The selected profile is passed to
-  `session.create` as validated `tools`, `context`, `permission_mode`,
-  restricted Bash, and optional GoalRuntime install intent;
+- the sessions overlay `+new` flow can select a new-session Raygent preset
+  after provider/model selection. The selected preset is passed to
+  `session.create` as Raygent-owned `preset`, safe `overlays`, and bounded
+  `preset_options`. Manual typed runtime flags remain accepted for compatibility
+  but are no longer the picker surface;
 - provider-backed prompt-session create failures are shown as bounded
   transcript and Activity errors before prompt submission;
 - `config.set key=model` updates only the current gateway session's
@@ -287,9 +288,10 @@ Notes:
   `session.create`; on an already-live session, `/model` remains metadata-only
   and does not rebuild the attached Raygent provider.
 - In the sessions overlay, selecting a model for the `+new` row continues to a
-  runtime-profile step. The selected runtime profile is shown beside the draft
-  prompt and carried into the next new prompt session. Existing live sessions
-  are not rebuilt by these picker choices.
+  Raygent preset step. The selected preset is shown beside the draft prompt and
+  carried into the next new prompt session. Existing live sessions are not
+  rebuilt by these picker choices. `full_developer` requires a second explicit
+  acknowledgement in the picker before the preset flags are emitted.
 - Text pastes are inserted inline directly into the draft. Nothing is newline-flattened.
 - Use slash commands such as `/sessions`, `/redraw`, `/voice`, and `/model` instead of relying on global chords while composing.
 - Input history is stored in `~/.raygent/.raygent_history` or under `RAYGENT_HOME`.

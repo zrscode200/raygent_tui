@@ -238,22 +238,33 @@ tools="none"
 context="none"
 ```
 
-The renewed Ink `session.create` path also accepts a bounded
-`runtime_profile` object for new sessions. Supported fields are `tools`
-(`none`, `file`, `project`), `context` (`none`, `environment`, `project`),
-`permission_mode` (`default`, `acceptEdits`, `dontAsk`, `plan`),
-`enable_bash`, `enable_goal_runtime`, and
-`goal_runtime_install_on_create`. The gateway rejects `bypassPermissions`,
-restricted Bash without `tools="project"`, and GoalRuntime install without
-GoalRuntime attachment before Raygent construction.
+The renewed Ink `session.create` path now accepts Raygent-owned preset fields
+for new sessions: `preset`, optional safe `overlays`, and bounded
+`preset_options`. The curated TUI preset subset is `chat`,
+`long_running_task`, and `full_developer`. Preset mode does not pass manual
+`tools` or `context`; Raygent's preset resolver owns those runtime defaults.
+`full_developer` requires explicit acknowledgement booleans plus the permission
+bridge before Raygent construction.
 
-The gateway maps accepted runtime profile fields to public Raygent SDK factory
-kwargs: `tools`, `context`, `ToolPermissionContext`, `RaygentToolProfileOptions`,
-and `RaygentGoalRuntimeOptions`. These are creation-time options for new
-sessions. The `/model` picker can recreate an empty current TUI session with
-the selected provider/model/runtime profile before conversation starts. Once a
-session has real user/assistant conversation, `/model` remains shell metadata
-only and does not rebuild provider clients or runtime substrates.
+For compatibility, `session.create` still accepts a bounded `runtime_profile`
+object for manual typed sessions. Supported fields are `tools` (`none`, `file`,
+`project`), `context` (`none`, `environment`, `project`), `permission_mode`
+(`default`, `acceptEdits`, `dontAsk`, `plan`), `enable_bash`,
+`enable_goal_runtime`, and `goal_runtime_install_on_create`. The gateway rejects
+`bypassPermissions`, restricted Bash without `tools="project"`, GoalRuntime
+install without GoalRuntime attachment, and any attempt to combine
+`runtime_profile` or manual tool/context fields with preset mode before Raygent
+construction.
+
+The gateway maps accepted preset fields to public Raygent SDK factory kwargs:
+`preset`, `overlays`, and `RaygentPresetOptions`. Manual runtime profiles still
+map to `tools`, `context`, `ToolPermissionContext`,
+`RaygentToolProfileOptions`, and `RaygentGoalRuntimeOptions`. These are
+creation-time options for new sessions. The `/model` picker can recreate an
+empty current TUI session with the selected provider/model/preset before
+conversation starts. Once a session has real user/assistant conversation,
+`/model` remains shell metadata only and does not rebuild provider clients or
+runtime substrates.
 
 Provider injection is opt-in through an import string or structured
 `{ ref, config }` mapping. Provider SDKs, credentials, clients, and real network
@@ -266,14 +277,14 @@ model metadata may report the env-var name and missing/present state, but not
 the secret value or raw file contents.
 
 The prompt-session model picker path can pass selected `model`,
-`provider_profile`, and runtime profile facts into a new `session.create`. The
+`provider_profile`, and Raygent preset facts into a new `session.create`. The
 empty-session `/model` picker path uses the same creation contract so operators
-can start an empty session, choose a provider/model, and then chat against the
-selected Raygent runtime. After conversation starts, `/model` updates only
-shell-facing metadata and does not rebuild the attached Raygent session, swap
-provider clients, or change runtime profiles. The typed
-`/sessions new <model> --provider <profile> ...` path uses the same
-new-session creation contract for operators who want to avoid the overlay
+can start an empty session, choose a provider/model/preset, and then chat
+against the selected Raygent runtime. After conversation starts, `/model`
+updates only shell-facing metadata and does not rebuild the attached Raygent
+session, swap provider clients, or change presets. The typed
+`/sessions new <model> --provider <profile> --preset <preset>` path uses the
+same new-session creation contract for operators who want to avoid the overlay
 picker. Manual real-provider/tool smoke is operator-run only; automated
 verification must remain fake/no-network.
 

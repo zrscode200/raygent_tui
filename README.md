@@ -20,8 +20,9 @@ workspace-cwd arc:
   retained MIT attribution.
 - `tui_gateway/` is the Python stdio JSON-RPC gateway spawned by the UI.
 - The gateway can create a fake-provider-safe Raygent SDK session with safe
-  defaults (`tools="none"` and `context="none"`), or a deliberate new-session
-  runtime profile selected by the operator.
+  defaults, or a deliberate new-session Raygent preset selected by the
+  operator. The curated preset choices are `chat`, `long_running_task`, and
+  `full_developer`.
 - The UI can create a session, submit prompts with Enter, and render ordered
   user/assistant turns in the main transcript.
 - The gateway exposes the minimal core-chat compatibility RPCs the current
@@ -54,12 +55,12 @@ workspace-cwd arc:
   `/model` after real user/assistant conversation has started updates shell
   metadata only; it does not rebuild the attached Raygent session or swap
   provider clients.
-- The sessions overlay `+new` row can select a new-session Raygent runtime
-  profile after provider/model selection. The current choices cover safe chat,
-  project context, file tools, project tools, restricted Bash, and optional
-  GoalRuntime install intent. These are carried into `session.create` as
-  validated `tools`, `context`, `permission_mode`, Bash, and GoalRuntime
-  options.
+- The sessions overlay `+new` row selects a Raygent-owned preset after
+  provider/model selection. `chat` is no-tools/no-project-context,
+  `long_running_task` carries project-context/task-output/recovery intent, and
+  `full_developer` requires a second explicit acknowledgement in the picker plus
+  gateway-enforced safety acknowledgement flags and the permission bridge before
+  Raygent construction.
 - The sessions overlay can switch among already-live gateway sessions and
   restores bounded in-memory prompt/assistant summaries for those live
   sessions. Durable history and recovery remain staged: `session.list` returns
@@ -81,7 +82,7 @@ workspace-cwd arc:
   keeps same-name synthetic tool progress routed safely for future public
   Raygent tool stream support.
 
-Still staged after the RTUIH-008 runtime profile work:
+Still staged after the RTUIH-010 preset work:
 
 - live token-level deltas, reasoning deltas, and true tool
   start/progress/complete events from Raygent;
@@ -139,17 +140,21 @@ for a prompt-created session passes the selected `model` and
 `provider_profile` into `session.create`; running `/model` after real
 user/assistant conversation has started remains metadata-only and does not
 rebuild that Raygent session.
-Use the sessions overlay `+new` row to choose a runtime profile for the next
-new prompt session. Runtime choices are creation-time only: already-live
-sessions are not rebuilt when `/model` changes shell metadata.
+Use the sessions overlay `+new` row to choose a Raygent preset for the next new
+prompt session. Presets are creation-time only: already-live sessions are not
+rebuilt when `/model` changes shell metadata.
 
 The typed equivalent for a new provider-backed session is:
 
 ```text
-/sessions new deepseek-v4-flash --provider deepseek --tools none --context none --permission-mode default
+/sessions new deepseek-v4-flash --provider deepseek --preset chat
 ```
 
 After that command creates the new live session, enter the prompt normally.
+The manual typed runtime flags (`--tools`, `--context`, `--permission-mode`,
+`--enable-bash`, and GoalRuntime flags) remain accepted for compatibility, but
+the picker now presents Raygent-owned presets rather than TUI-owned tool/context
+bundles.
 
 Manual real-provider smoke is operator-run only: build the UI, run
 `raygent doctor`, launch `raygent` from the target project directory, choose a
