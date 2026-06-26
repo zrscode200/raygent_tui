@@ -95,6 +95,14 @@ Current Raygent SDK attach status:
   `session.create` as Raygent-owned `preset`, safe `overlays`, and bounded
   `preset_options`. Manual typed runtime flags remain accepted for compatibility
   but are no longer the picker surface;
+- `model.options` and `preset.options` expose safe Raygent preset descriptors
+  for the picker. Descriptor rows are bounded, no-secret, and mark unsupported
+  or incompatible presets as disabled instead of pretending they can be started;
+- `/preset_agent` switches presets by creating a new Raygent runtime boundary.
+  Empty sessions are replaced through create-before-close. Sessions with real
+  conversation start a new live gateway session and leave the previous live
+  session available. The switch replays only model, workspace cwd, and built-in
+  provider profile facts that are visible to the TUI;
 - provider-backed prompt-session create failures are shown as bounded
   transcript and Activity errors before prompt submission;
 - `config.set key=model` updates only the current gateway session's
@@ -295,6 +303,11 @@ Notes:
   carried into the next new prompt session. Existing live sessions are not
   rebuilt by these picker choices. `full_developer` requires a second explicit
   acknowledgement in the picker before the preset flags are emitted.
+- `/preset_agent` opens a preset-only picker using the same descriptor-backed
+  rows and full-developer acknowledgement path. Typed forms such as
+  `/preset_agent chat` are accepted; unsupported typed presets surface the
+  gateway validation error. Custom or non-built-in provider profiles are not
+  replayed because the UI does not hold a safe provider-reference contract.
 - Text pastes are inserted inline directly into the draft. Nothing is newline-flattened.
 - Use slash commands such as `/sessions`, `/redraw`, `/voice`, and `/model` instead of relying on global chords while composing.
 - Input history is stored in `~/.raygent/.raygent_history` or under `RAYGENT_HOME`.

@@ -13,8 +13,8 @@ fork or a parallel runtime.
 
 ## Current State
 
-The active Hermes-adapted shell has completed the RTUIH-011 live stream
-rendering arc:
+The active Hermes-adapted shell has completed the RTUIH-012 preset registry
+and runtime switching arc:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
@@ -61,6 +61,17 @@ rendering arc:
   `full_developer` requires a second explicit acknowledgement in the picker plus
   gateway-enforced safety acknowledgement flags and the permission bridge before
   Raygent construction.
+- The gateway exposes safe Raygent preset metadata through `model.options` and
+  `preset.options`, backed by Raygent public preset list/describe/resolve APIs
+  when available. Unsupported or incompatible presets are shown as disabled
+  rows rather than hidden or misrepresented.
+- `/preset_agent` opens a preset-only picker, or accepts typed preset names such
+  as `/preset_agent chat`. Empty sessions are recreated with create-before-close
+  behavior. Sessions that already have user/assistant conversation start a new
+  live Raygent runtime boundary while keeping the previous live session
+  available. Only the current model, workspace cwd, and built-in provider
+  profile are replayed; custom/non-built-in provider profiles are blocked with
+  a visible message.
 - The sessions overlay can switch among already-live gateway sessions and
   restores bounded in-memory prompt/assistant summaries for those live
   sessions. Durable history and recovery remain staged: `session.list` returns
@@ -144,8 +155,12 @@ for a prompt-created session passes the selected `model` and
 user/assistant conversation has started remains metadata-only and does not
 rebuild that Raygent session.
 Use the sessions overlay `+new` row to choose a Raygent preset for the next new
-prompt session. Presets are creation-time only: already-live sessions are not
-rebuilt when `/model` changes shell metadata.
+prompt session. Use `/preset_agent` to switch presets after a session exists:
+it creates a new Raygent runtime boundary instead of mutating the current
+runtime in place. Preset switching does not carry memory, task-output
+ownership, permission decisions, artifacts, or tool-call provenance across the
+boundary. Running `/model` after real conversation has started still updates
+shell metadata only.
 
 The typed equivalent for a new provider-backed session is:
 

@@ -272,6 +272,18 @@ conversation starts. Once a session has real user/assistant conversation,
 `/model` remains shell metadata only and does not rebuild provider clients or
 runtime substrates.
 
+Preset metadata is exposed through bounded gateway metadata, not by leaking
+Raygent factory internals. `model.options` includes `presets`, and
+`preset.options` returns the same descriptor rows. Where the installed Raygent
+SDK exposes public preset helpers, the gateway reads
+`list_raygent_presets()`, `describe_raygent_preset(...)`, and
+`resolve_raygent_preset(...)`. Rows may include id, label, summary, source,
+tool/context policy, capabilities, required options, safety notes, resolved
+tool names, context profile, Bash enablement, support state, and disabled or
+requirement reason. The gateway keeps rows bounded and must not return raw
+`factory_kwargs`, service objects, provider payloads, local paths, transcript
+paths, task-output paths, or secret-like option values.
+
 Provider injection is opt-in through an import string or structured
 `{ ref, config }` mapping. Provider SDKs, credentials, clients, and real network
 calls remain outside the default RTUIH path.
@@ -294,6 +306,19 @@ session, swap provider clients, or change presets. The typed
 same new-session creation contract for operators who want to avoid the overlay
 picker. Manual real-provider/tool smoke is operator-run only; automated
 verification must remain fake/no-network.
+
+`/preset_agent` is the live-session preset switch surface. It does not mutate a
+Raygent runtime in place. Bare `/preset_agent` opens a preset-only picker that
+uses the descriptor-backed preset rows. Typed forms such as `/preset_agent chat`
+build the same `session.create` preset fields directly. Empty TUI sessions are
+replaced through the existing create-before-close flow. Sessions with real
+user/assistant conversation create a new live Raygent runtime boundary and keep
+the previous live session available through the session switcher. The TUI
+replays only the current model, workspace cwd, and built-in provider profile
+when those facts are present. Custom or non-built-in provider profiles are
+blocked because `SessionInfo` does not carry a safe replayable provider spec.
+Memory, task-output ownership, permission decisions, artifacts, and tool-call
+provenance are not carried automatically across the boundary.
 
 The permission bridge is attached to Raygent only when a tool-enabled runtime
 profile is requested. Default sessions do not pass a permission handler,
