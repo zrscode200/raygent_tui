@@ -313,6 +313,57 @@ class CliTests(unittest.TestCase):
         self.assertEqual(launched_env["RAYGENT_TUI_WORKSPACE_CWD"], str(workspace))
         self.assertEqual(launched_env["RAYGENT_CWD"], str(workspace))
 
+    def test_ink_launcher_points_gateway_at_app_root_dotenv(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as workspace_dir:
+            root = Path(tmpdir).resolve()
+            workspace = Path(workspace_dir).resolve()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+            (root / ".env").write_text("DEEPSEEK_API_KEY='secret'\n", encoding="utf-8")
+
+            with patch("raygent_tui.ink_launcher.subprocess.call", return_value=0) as call:
+                code = launch_ink_tui(
+                    env={
+                        "PATH": "",
+                        "RAYGENT_TUI_NODE": "/opt/local/bin/node",
+                        "RAYGENT_TUI_REPO_ROOT": str(root),
+                    },
+                    workspace_cwd=workspace,
+                )
+
+        self.assertEqual(code, 0)
+        _, kwargs = call.call_args
+        launched_env = kwargs["env"]
+        self.assertEqual(launched_env["RAYGENT_TUI_ENV_FILE"], str(root / ".env"))
+        self.assertEqual(launched_env["RAYGENT_TUI_WORKSPACE_CWD"], str(workspace))
+
+    def test_ink_launcher_preserves_explicit_dotenv_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as workspace_dir:
+            root = Path(tmpdir).resolve()
+            workspace = Path(workspace_dir).resolve()
+            explicit_env = workspace / ".env.raygent"
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+            (root / ".env").write_text("DEEPSEEK_API_KEY='app-secret'\n", encoding="utf-8")
+            explicit_env.write_text("DEEPSEEK_API_KEY='workspace-secret'\n", encoding="utf-8")
+
+            with patch("raygent_tui.ink_launcher.subprocess.call", return_value=0) as call:
+                code = launch_ink_tui(
+                    env={
+                        "PATH": "",
+                        "RAYGENT_TUI_NODE": "/opt/local/bin/node",
+                        "RAYGENT_TUI_REPO_ROOT": str(root),
+                        "RAYGENT_TUI_ENV_FILE": str(explicit_env),
+                    },
+                    workspace_cwd=workspace,
+                )
+
+        self.assertEqual(code, 0)
+        _, kwargs = call.call_args
+        self.assertEqual(kwargs["env"]["RAYGENT_TUI_ENV_FILE"], str(explicit_env))
+
     def test_ink_launcher_prints_missing_build_diagnostic(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             error_stream = io.StringIO()

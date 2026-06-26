@@ -277,10 +277,11 @@ Provider injection is opt-in through an import string or structured
 calls remain outside the default RTUIH path.
 
 Built-in provider profiles can read API-key presence from process env or a
-local `.env` file through the provider helper. The default env file is `.env`;
-operators may point `RAYGENT_TUI_ENV_FILE` at another local file. Readiness and
-model metadata may report the env-var name and missing/present state, but not
-the secret value or raw file contents.
+local `.env` file through the provider helper. The `.venv/bin/raygent` launcher
+points the gateway at the TUI app-root `.env` by default, even when launched
+from another workspace directory; operators may point `RAYGENT_TUI_ENV_FILE` at
+another local file. Readiness and model metadata may report the env-var name and
+missing/present state, but not the secret value or raw file contents.
 
 The prompt-session model picker path can pass selected `model`,
 `provider_profile`, and Raygent preset facts into a new `session.create`. The

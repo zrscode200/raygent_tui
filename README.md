@@ -131,7 +131,9 @@ cp .env.example .env
 ```
 
 Fill only the keys you use, such as `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, or
-`ANTHROPIC_API_KEY`. `.env` is ignored by git. To use another env file, set
+`ANTHROPIC_API_KEY`. `.env` is ignored by git. The `.venv/bin/raygent` launcher
+points the gateway at the TUI app-root `.env` by default, even when launched
+from another workspace directory. To use another env file, set
 `RAYGENT_TUI_ENV_FILE` to its path before launching the TUI.
 
 The model picker reads safe provider readiness metadata. It may show env-var

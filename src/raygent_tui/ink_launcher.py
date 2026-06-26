@@ -68,7 +68,7 @@ def launch_ink_tui(
         return 2
 
     try:
-        launch_env.update(plan.env)
+        launch_env.update(_gateway_launch_env(plan, launch_env))
         return subprocess.call(plan.argv, cwd=str(plan.cwd), env=launch_env)
     except OSError as exc:
         print(
@@ -181,6 +181,18 @@ def _resolve_gateway_python(env: Mapping[str, str], root: Path) -> str:
             return str(candidate)
 
     return "python" if sys.platform == "win32" else "python3"
+
+
+def _gateway_launch_env(plan: InkLaunchPlan, env: Mapping[str, str]) -> dict[str, str]:
+    values = plan.env
+    if env.get("RAYGENT_TUI_ENV_FILE", "").strip():
+        return values
+
+    env_file = plan.app_root / ".env"
+    if env_file.is_file():
+        values["RAYGENT_TUI_ENV_FILE"] = str(env_file)
+
+    return values
 
 
 def diagnose_ink_environment(
