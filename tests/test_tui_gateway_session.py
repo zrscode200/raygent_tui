@@ -11,6 +11,7 @@ import time
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -1511,6 +1512,109 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         rendered = json.dumps(result["result"])
         self.assertNotIn("api-key", rendered)
         self.assertNotIn("SECRET", rendered)
+
+    def test_model_options_returns_safe_raygent_preset_descriptors(self) -> None:
+        server = GatewayServer()
+
+        result = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "model.options",
+                "params": {},
+            }
+        )
+
+        presets = {preset["id"]: preset for preset in result["result"]["presets"]}
+        self.assertIn("chat", presets)
+        self.assertIn("full_developer", presets)
+        self.assertIn("repo_maintainer", presets)
+        self.assertTrue(presets["chat"]["supported"])
+        self.assertEqual(presets["chat"]["source"], "raygent")
+        self.assertEqual(presets["chat"]["create_flags"], "--preset chat")
+        self.assertFalse(presets["repo_maintainer"]["supported"])
+        self.assertIn("not enabled", presets["repo_maintainer"]["disabled_reason"])
+        self.assertTrue(presets["full_developer"]["supported"])
+        self.assertTrue(presets["full_developer"]["requires_acknowledgement"])
+        self.assertTrue(presets["full_developer"]["requires_explicit_permission_options"])
+        self.assertIn("project_tools", presets["full_developer"]["capabilities"])
+        rendered = json.dumps(result["result"])
+        self.assertNotIn("factory_kwargs", rendered)
+        self.assertNotIn("dotenv-secret", rendered)
+        self.assertNotIn("DEEPSEEK_API_KEY=", rendered)
+        self.assertNotIn(str(Path.cwd()), rendered)
+
+    def test_preset_options_rpc_returns_safe_descriptors(self) -> None:
+        server = GatewayServer()
+
+        result = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "preset.options",
+                "params": {},
+            }
+        )
+
+        presets = result["result"]["presets"]
+        self.assertGreaterEqual(len(presets), 3)
+        self.assertIn("summary", presets[0])
+        rendered = json.dumps(result["result"])
+        self.assertNotIn("factory_kwargs", rendered)
+        self.assertNotIn("provider_payload", rendered)
+
+    def test_preset_descriptor_requirement_reason_is_sanitized(self) -> None:
+        server = GatewayServer()
+
+        def fake_import_module(name: str) -> object:
+            if name != "raygent_harness.sdk":
+                raise ModuleNotFoundError(name)
+
+            def list_presets() -> tuple[str, ...]:
+                return ("chat",)
+
+            def describe_preset(preset: str) -> object:
+                return SimpleNamespace(
+                    capabilities=("transcripts",),
+                    context_policy='context="none"',
+                    required_options=(),
+                    safety_notes=(),
+                    summary="Chat preset",
+                    tool_policy='tools="none"',
+                )
+
+            def resolve_preset(preset: str, *, options: object | None = None) -> object:
+                raise RuntimeError(
+                    "missing api_key at /Users/example/project/.raygent/task-output"
+                )
+
+            return SimpleNamespace(
+                RaygentPresetOptions=lambda **kwargs: SimpleNamespace(**kwargs),
+                describe_raygent_preset=describe_preset,
+                list_raygent_presets=list_presets,
+                resolve_raygent_preset=resolve_preset,
+            )
+
+        with patch("tui_gateway.session.importlib.import_module", side_effect=fake_import_module):
+            result = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "preset.options",
+                    "params": {},
+                }
+            )
+
+        preset = result["result"]["presets"][0]
+        self.assertFalse(preset["compatible"])
+        self.assertEqual(
+            preset["requirement_reason"],
+            "preset requires additional configuration",
+        )
+        rendered = json.dumps(result["result"])
+        self.assertNotIn("api_key", rendered)
+        self.assertNotIn("/Users/example", rendered)
+        self.assertNotIn("task-output", rendered)
 
     def test_model_options_marks_dotenv_configured_provider_ready_without_secret_values(self) -> None:
         server = GatewayServer()

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { providerDisplayNames } from '../domain/providers.js'
 import { TUI_SESSION_MODEL_FLAG } from '../domain/slash.js'
 import type { GatewayClient } from '../gatewayClient.js'
-import type { ModelOptionProvider, ModelOptionsResponse } from '../gatewayTypes.js'
+import type { ModelOptionProvider, ModelOptionsResponse, RaygentPresetDescriptor } from '../gatewayTypes.js'
 import { fuzzyRank } from '../lib/fuzzy.js'
 import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import type { Theme } from '../theme.js'
@@ -18,10 +18,12 @@ const MAX_WIDTH = 90
 type Stage = 'preset' | 'provider' | 'model'
 
 export interface RaygentPresetChoice {
+  disabledReason?: string
   detail: string
   flags: string
   id: string
   label: string
+  requiresAcknowledgement?: boolean
 }
 
 export const RAYGENT_PRESET_CHOICES: RaygentPresetChoice[] = [
@@ -46,7 +48,73 @@ export const RAYGENT_PRESET_CHOICES: RaygentPresetChoice[] = [
   }
 ]
 
-export const presetRequiresAcknowledgement = (choice?: null | RaygentPresetChoice) => choice?.id === 'full-developer'
+const fallbackPresetFlags = (preset: string) => {
+  if (preset === 'chat') {
+    return '--preset chat'
+  }
+
+  if (preset === 'long_running_task') {
+    return '--preset long_running_task --overlay task_output --overlay recovery'
+  }
+
+  if (preset === 'full_developer') {
+    return '--preset full_developer --allow-full-developer --allow-filesystem-mutation --allow-shell --allow-agents --allow-mcp --allow-worktree'
+  }
+
+  return ''
+}
+
+const presetDetailFromDescriptor = (descriptor: RaygentPresetDescriptor) => {
+  const bits: string[] = []
+  const policy = descriptor.tool_policy?.replace(/^tools=/, 'tools ')
+  const context = descriptor.context_policy?.replace(/^context=/, 'ctx ')
+  const capabilities = descriptor.resolved_capabilities?.length ? descriptor.resolved_capabilities : descriptor.capabilities
+
+  if (policy) {
+    bits.push(policy)
+  }
+
+  if (context) {
+    bits.push(context)
+  }
+
+  if (capabilities?.length) {
+    bits.push(capabilities.slice(0, 3).map(cap => cap.replace(/_/g, ' ')).join(', '))
+  }
+
+  return bits.join(' · ') || descriptor.summary || descriptor.id
+}
+
+export const presetChoiceFromDescriptor = (descriptor: RaygentPresetDescriptor): RaygentPresetChoice => {
+  const flags = descriptor.create_flags || fallbackPresetFlags(descriptor.id)
+  const requirementBlock =
+    descriptor.compatible === false ? descriptor.requirement_reason || 'requirements not satisfied' : undefined
+  const disabledReason =
+    requirementBlock ??
+    (descriptor.supported === false
+      ? descriptor.disabled_reason || descriptor.requirement_reason || 'not available'
+      : flags
+        ? undefined
+        : descriptor.disabled_reason || descriptor.requirement_reason || 'not available')
+
+  return {
+    detail: presetDetailFromDescriptor(descriptor),
+    disabledReason,
+    flags,
+    id: descriptor.id,
+    label: descriptor.label || descriptor.id.replace(/[-_]+/g, ' '),
+    requiresAcknowledgement: descriptor.requires_acknowledgement === true || descriptor.id === 'full_developer'
+  }
+}
+
+export const presetChoicesFromDescriptors = (descriptors?: readonly RaygentPresetDescriptor[]) => {
+  const choices = (descriptors ?? []).map(presetChoiceFromDescriptor)
+
+  return choices.length ? choices : RAYGENT_PRESET_CHOICES
+}
+
+export const presetRequiresAcknowledgement = (choice?: null | RaygentPresetChoice) =>
+  choice?.requiresAcknowledgement === true || choice?.id === 'full-developer' || choice?.id === 'full_developer'
 
 export const presetAcknowledgementText =
   'Full developer enables project tools, shell, agents, MCP, and worktree acknowledgement flags.'
@@ -128,6 +196,7 @@ export const providerSetupSuffix = (provider: ModelOptionProvider, modelCount: n
 
 export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, sessionId, t }: ModelPickerProps) {
   const [providers, setProviders] = useState<ModelOptionProvider[]>([])
+  const [presets, setPresets] = useState<RaygentPresetChoice[]>(RAYGENT_PRESET_CHOICES)
   const [currentModel, setCurrentModel] = useState('')
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
@@ -161,6 +230,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
 
         const next = r.providers ?? []
         setProviders(next)
+        setPresets(presetChoicesFromDescriptors(r.presets))
         setCurrentModel(String(r.model ?? ''))
         setProviderIdx(
           Math.max(
@@ -287,7 +357,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
         ? filteredProviderRows.length
         : stage === 'model'
           ? models.length
-          : RAYGENT_PRESET_CHOICES.length
+          : presets.length
     const sel = stage === 'provider' ? providerIdx : stage === 'model' ? modelIdx : presetIdx
     const setSel = stage === 'provider' ? setProviderIdx : stage === 'model' ? setModelIdx : setPresetIdx
 
@@ -323,7 +393,11 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
       }
 
       if (stage === 'preset') {
-        const choice = RAYGENT_PRESET_CHOICES[presetIdx]
+        const choice = presets[presetIdx]
+
+        if (choice?.disabledReason) {
+          return
+        }
 
         if (presetRequiresAcknowledgement(choice) && acknowledgingPresetId !== choice?.id) {
           setAcknowledgingPresetId(choice?.id ?? '')
@@ -485,9 +559,11 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
   }
 
   if (stage === 'preset') {
-    const presetRows = RAYGENT_PRESET_CHOICES.map(choice => `${choice.label} · ${choice.detail}`)
+    const presetRows = presets.map(choice =>
+      `${choice.disabledReason ? '○ ' : '● '}${choice.label} · ${choice.disabledReason || choice.detail}`
+    )
     const { items, offset } = windowItems(presetRows, presetIdx, VISIBLE)
-    const selectedPreset = RAYGENT_PRESET_CHOICES[presetIdx]
+    const selectedPreset = presets[presetIdx]
     const acknowledging = presetRequiresAcknowledgement(selectedPreset) && acknowledgingPresetId === selectedPreset?.id
 
     return (
@@ -500,7 +576,11 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
           {selectedModel || '(unknown model)'} · Esc back
         </Text>
         <Text color={t.color.label} wrap="truncate-end">
-          {acknowledging ? presetAcknowledgementText : 'Raygent-owned construction profile for the new session'}
+          {acknowledging
+            ? presetAcknowledgementText
+            : selectedPreset?.disabledReason
+              ? `disabled: ${selectedPreset.disabledReason}`
+              : 'Raygent-owned construction profile for the new session'}
         </Text>
         <Text color={t.color.muted} wrap="truncate-end">
           {offset > 0 ? ` ↑ ${offset} more` : ' '}
@@ -513,9 +593,9 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
           return row ? (
             <Text
               bold={presetIdx === idx}
-              color={presetIdx === idx ? t.color.accent : t.color.muted}
+              color={presetIdx === idx ? t.color.accent : presets[idx]?.disabledReason ? t.color.label : t.color.muted}
               inverse={presetIdx === idx}
-              key={RAYGENT_PRESET_CHOICES[idx]?.id ?? `preset-${idx}`}
+              key={presets[idx]?.id ?? `preset-${idx}`}
               wrap="truncate-end"
             >
               {presetIdx === idx ? '▸ ' : '  '}
@@ -533,7 +613,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
         </Text>
 
         <Text color={t.color.muted} wrap="truncate-end">
-          preset: {runtimeProfileLabelFromArg(RAYGENT_PRESET_CHOICES[presetIdx]?.flags ?? '')}
+          preset: {runtimeProfileLabelFromArg(presets[presetIdx]?.flags ?? '')}
         </Text>
         <OverlayHint t={t}>
           {acknowledging ? 'Enter acknowledge · Esc back · q close' : '↑/↓ select · Enter start preset · Esc back · q close'}

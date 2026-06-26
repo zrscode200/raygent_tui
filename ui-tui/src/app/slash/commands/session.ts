@@ -83,7 +83,14 @@ const hasConversationMessages = (items: readonly Msg[]) =>
 const isConfiguredSessionSelection = (arg: string) => {
   const params = promptSessionCreateParamsFromModelArg(arg)
 
-  return Boolean(params.provider_profile || params.runtime_profile || TUI_SESSION_MODEL_RE.test(arg))
+  return Boolean(
+    params.provider_profile ||
+    params.runtime_profile ||
+    params.preset ||
+    params.overlays?.length ||
+    params.preset_options ||
+    TUI_SESSION_MODEL_RE.test(arg)
+  )
 }
 
 const attachModelToEmptySession = (arg: string, ctx: SlashRunCtx) => {

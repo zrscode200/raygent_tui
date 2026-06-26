@@ -157,7 +157,7 @@ export interface SessionCreateParams {
   session_id?: string
 }
 
-export type RaygentPreset = 'chat' | 'full_developer' | 'long_running_task'
+export type RaygentPreset = string
 
 export type RaygentPresetOverlay =
   | 'compaction'
@@ -173,6 +173,32 @@ export interface RaygentPresetOptions {
   allow_mcp?: boolean
   allow_shell?: boolean
   allow_worktree?: boolean
+}
+
+export interface RaygentPresetDescriptor {
+  capabilities?: string[]
+  compatible?: boolean
+  context_policy?: string
+  context_profile?: string
+  create_flags?: string
+  disabled_reason?: string
+  enable_bash?: boolean
+  id: string
+  label?: string
+  preset_overlays?: string[]
+  required_options?: string[]
+  requirement_reason?: string
+  requires_acknowledgement?: boolean
+  requires_explicit_permission_options?: boolean
+  resolved_capabilities?: string[]
+  resolved_required_options?: string[]
+  resolved_safety_notes?: string[]
+  safety_notes?: string[]
+  source?: string
+  summary?: string
+  supported?: boolean
+  tool_names?: string[]
+  tool_policy?: string
 }
 
 export interface SessionRuntimeProfile {
@@ -457,6 +483,11 @@ export interface ModelOptionsResponse {
   model?: string
   provider?: string
   providers?: ModelOptionProvider[]
+  presets?: RaygentPresetDescriptor[]
+}
+
+export interface PresetOptionsResponse {
+  presets?: RaygentPresetDescriptor[]
 }
 
 // ── MCP ──────────────────────────────────────────────────────────────

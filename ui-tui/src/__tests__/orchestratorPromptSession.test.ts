@@ -132,6 +132,14 @@ describe('startPromptLiveSession', () => {
     })
   })
 
+  it('preserves unknown typed preset ids for gateway validation', () => {
+    expect(promptSessionCreateParamsFromModelArg('demo-model --provider deepseek --preset repo_maintainer')).toEqual({
+      model: 'demo-model',
+      preset: 'repo_maintainer',
+      provider_profile: 'deepseek'
+    })
+  })
+
   it('surfaces selected Raygent presets as launch activity', async () => {
     const calls: Array<[string, unknown]> = []
 

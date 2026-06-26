@@ -135,7 +135,7 @@ export const promptSessionCreateParamsFromModelArg = (value?: string): SessionCr
     if (part === '--preset') {
       const preset = parts[i + 1]?.trim()
 
-      if (preset === 'chat' || preset === 'long_running_task' || preset === 'full_developer') {
+      if (preset) {
         params.preset = preset
       }
 
@@ -146,7 +146,7 @@ export const promptSessionCreateParamsFromModelArg = (value?: string): SessionCr
     if (part.startsWith('--preset=')) {
       const preset = part.split('=', 2)[1]?.trim()
 
-      if (preset === 'chat' || preset === 'long_running_task' || preset === 'full_developer') {
+      if (preset) {
         params.preset = preset
       }
 

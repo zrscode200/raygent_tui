@@ -11,6 +11,7 @@ import asyncio
 import inspect
 import importlib
 import importlib.util
+import re
 import shlex
 import threading
 import time
@@ -77,6 +78,15 @@ _TOOL_PROFILES = frozenset({"file", "none", "project"})
 _CONTEXT_PROFILES = frozenset({"environment", "none", "project"})
 _PERMISSION_MODES = frozenset({"acceptEdits", "default", "dontAsk", "plan"})
 _CURATED_PRESETS = frozenset({"chat", "full_developer", "long_running_task"})
+_PRESET_CREATE_FLAGS: dict[str, str] = {
+    "chat": "--preset chat",
+    "long_running_task": "--preset long_running_task --overlay task_output --overlay recovery",
+    "full_developer": (
+        "--preset full_developer --allow-full-developer "
+        "--allow-filesystem-mutation --allow-shell --allow-agents --allow-mcp "
+        "--allow-worktree"
+    ),
+}
 _SAFE_PRESET_OVERLAYS = frozenset(
     {"compaction", "observability", "recovery", "task_output", "transcripts"}
 )
@@ -111,6 +121,10 @@ _PRESET_TOOL_PROFILE = {
     "full_developer": "project",
 }
 _PRESETS_WITH_TASK_OUTPUT_DIR = frozenset({"full_developer", "long_running_task"})
+_LOCAL_PATH_RE = re.compile(r"(?:~|/Users/|/private/|/tmp/|/var/|[A-Za-z]:\\)[^\s;:,]+")
+_SECRET_MARKERS = frozenset(
+    {"api_key", "apikey", "credential", "password", "secret", "token"}
+)
 
 
 @dataclass(frozen=True)
@@ -544,7 +558,12 @@ class GatewaySessionManager:
                 current_model=current_model,
                 current_profile=current_profile,
             ),
+            "presets": _raygent_preset_descriptors(),
         }
+
+    def preset_options(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        _ = params
+        return {"presets": _raygent_preset_descriptors()}
 
     def setup_status(self) -> dict[str, Any]:
         provider_rows = _model_option_providers(
@@ -638,6 +657,155 @@ def _activation_payload(record: GatewaySessionRecord) -> dict[str, Any]:
         "started_at": record.created_at,
         "inflight": None,
     }
+
+
+def _raygent_preset_descriptors() -> list[dict[str, Any]]:
+    try:
+        sdk_module = importlib.import_module("raygent_harness.sdk")
+        list_presets = getattr(sdk_module, "list_raygent_presets")
+        describe_preset = getattr(sdk_module, "describe_raygent_preset")
+        resolve_preset = getattr(sdk_module, "resolve_raygent_preset")
+        preset_options_type = getattr(sdk_module, "RaygentPresetOptions", None)
+    except (AttributeError, ModuleNotFoundError):
+        return [_fallback_preset_descriptor(preset) for preset in sorted(_CURATED_PRESETS)]
+
+    descriptors: list[dict[str, Any]] = []
+    for preset in list_presets():
+        preset_id = str(preset)
+        description = describe_preset(preset)
+        descriptor = _descriptor_from_preset_description(preset_id, description)
+        inspection_options = _descriptor_inspection_options(
+            preset_id,
+            preset_options_type=preset_options_type,
+        )
+        try:
+            resolution = resolve_preset(preset, options=inspection_options)
+        except Exception as exc:  # compatibility errors stay row-local
+            descriptor["compatible"] = False
+            descriptor["requirement_reason"] = _preset_error_reason(exc)
+        else:
+            descriptor["compatible"] = True
+            descriptor.update(_descriptor_resolution_facts(resolution))
+
+        if preset_id in _CURATED_PRESETS:
+            descriptor["supported"] = True
+            descriptor["create_flags"] = _PRESET_CREATE_FLAGS[preset_id]
+            if preset_id == "full_developer":
+                descriptor["requires_acknowledgement"] = True
+        else:
+            descriptor["supported"] = False
+            descriptor["disabled_reason"] = "not enabled in Raygent TUI yet"
+
+        descriptors.append(_bounded_descriptor(descriptor))
+
+    return descriptors
+
+
+def _fallback_preset_descriptor(preset: str) -> dict[str, Any]:
+    return {
+        "capabilities": list(_PRESET_CAPABILITIES.get(preset, ())),
+        "context_policy": f'context="{_PRESET_CONTEXT_PROFILE.get(preset, "none")}"',
+        "context_profile": _PRESET_CONTEXT_PROFILE.get(preset, "none"),
+        "create_flags": _PRESET_CREATE_FLAGS.get(preset, ""),
+        "id": preset,
+        "label": _preset_label(preset),
+        "source": "raygent",
+        "supported": preset in _CURATED_PRESETS,
+        "tool_names": (),
+        "tool_policy": f'tools="{_PRESET_TOOL_PROFILE.get(preset, "none")}"',
+        "tool_profile": _PRESET_TOOL_PROFILE.get(preset, "none"),
+    }
+
+
+def _descriptor_from_preset_description(preset: str, description: object) -> dict[str, Any]:
+    return {
+        "capabilities": list(getattr(description, "capabilities", ()) or ()),
+        "context_policy": str(getattr(description, "context_policy", "") or ""),
+        "id": preset,
+        "label": _preset_label(preset),
+        "required_options": list(getattr(description, "required_options", ()) or ()),
+        "safety_notes": list(getattr(description, "safety_notes", ()) or ()),
+        "source": "raygent",
+        "summary": str(getattr(description, "summary", "") or ""),
+        "tool_policy": str(getattr(description, "tool_policy", "") or ""),
+    }
+
+
+def _descriptor_inspection_options(
+    preset: str,
+    *,
+    preset_options_type: object,
+) -> object | None:
+    if not callable(preset_options_type):
+        return None
+    if preset == "full_developer":
+        return preset_options_type(
+            allow_agents=True,
+            allow_filesystem_mutation=True,
+            allow_full_developer=True,
+            allow_mcp=True,
+            allow_shell=True,
+            allow_worktree=True,
+        )
+    if preset == "repo_maintainer":
+        return preset_options_type(allow_filesystem_mutation=True)
+    return preset_options_type()
+
+
+def _descriptor_resolution_facts(resolution: object) -> dict[str, Any]:
+    return {
+        "context_profile": str(getattr(resolution, "context_profile", "") or ""),
+        "enable_bash": bool(getattr(resolution, "enable_bash", False)),
+        "preset_overlays": list(getattr(resolution, "overlays", ()) or ()),
+        "requires_explicit_permission_options": bool(
+            getattr(resolution, "requires_explicit_permission_options", False)
+        ),
+        "resolved_capabilities": list(
+            getattr(resolution, "enabled_capabilities", ()) or ()
+        ),
+        "resolved_required_options": list(
+            getattr(resolution, "required_options", ()) or ()
+        ),
+        "resolved_safety_notes": list(getattr(resolution, "safety_notes", ()) or ()),
+        "tool_names": list(getattr(resolution, "tool_names", ()) or ()),
+    }
+
+
+def _preset_error_reason(exc: BaseException) -> str:
+    issues = getattr(exc, "issues", None)
+    if isinstance(issues, tuple) and issues:
+        reason = "; ".join(_safe_descriptor_text(str(issue)) for issue in issues)
+    else:
+        reason = _safe_descriptor_text(str(exc))
+    return reason or "preset requires additional options or services"
+
+
+def _bounded_descriptor(descriptor: Mapping[str, Any]) -> dict[str, Any]:
+    safe: dict[str, Any] = {}
+    for key, value in descriptor.items():
+        if key == "factory_kwargs":
+            continue
+        if isinstance(value, str):
+            safe[key] = _safe_descriptor_text(value)[:500]
+        elif isinstance(value, bool):
+            safe[key] = value
+        elif isinstance(value, (list, tuple)):
+            safe[key] = [_safe_descriptor_text(str(item))[:200] for item in value[:30]]
+    return safe
+
+
+def _safe_descriptor_text(value: str) -> str:
+    text = " ".join(value.split())
+    lowered = text.casefold()
+    if any(marker in lowered for marker in _SECRET_MARKERS):
+        return "preset requires additional configuration"
+    if _LOCAL_PATH_RE.search(text):
+        return "preset requires additional local configuration"
+    return text
+
+
+def _preset_label(preset: str) -> str:
+    return " ".join(part for part in preset.replace("-", "_").split("_") if part).title()
 
 
 def _append_transcript_message(

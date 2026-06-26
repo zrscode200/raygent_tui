@@ -236,6 +236,27 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.rpc).not.toHaveBeenCalledWith('config.set', expect.anything())
   })
 
+  it('routes typed /model preset selections through empty-session creation for gateway validation', () => {
+    patchUiState({ sid: 'sid-abc' })
+
+    const ctx = buildCtx({
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [
+          { kind: 'intro', role: 'system', text: 'Raygent TUI' },
+          { kind: 'slash', role: 'system', text: '/model demo-model --preset repo_maintainer' }
+        ])
+      }
+    })
+
+    expect(createSlashHandler(ctx)('/model demo-model --preset repo_maintainer')).toBe(true)
+    expect(ctx.session.newSession).toHaveBeenCalledWith('model session started', undefined, {
+      model: 'demo-model',
+      preset: 'repo_maintainer'
+    })
+    expect(ctx.gateway.rpc).not.toHaveBeenCalledWith('config.set', expect.anything())
+  })
+
   it('creates a new live session with model/provider args from /sessions new', () => {
     const ctx = buildCtx()
 

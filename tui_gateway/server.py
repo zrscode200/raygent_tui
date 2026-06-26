@@ -343,6 +343,9 @@ class GatewayServer:
         if method == "model.options":
             return self._session_manager.model_options(params)
 
+        if method == "preset.options":
+            return self._session_manager.preset_options(params)
+
         if method in {"model.save_key", "model.disconnect"}:
             raise PermissionError(
                 "credential changes are not supported by the Raygent TUI gateway; "

@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   RAYGENT_PRESET_CHOICES,
   modelPickerSelectionValue,
+  presetChoiceFromDescriptor,
+  presetChoicesFromDescriptors,
   presetAcknowledgementText,
   presetRequiresAcknowledgement,
   providerNeedsSetup,
@@ -35,6 +37,72 @@ describe('model picker helpers', () => {
     expect(presetRequiresAcknowledgement(longRunning)).toBe(false)
     expect(presetRequiresAcknowledgement(fullDeveloper)).toBe(true)
     expect(presetAcknowledgementText).toContain('shell')
+  })
+
+  it('builds picker rows from safe Raygent preset descriptors', () => {
+    const choices = presetChoicesFromDescriptors([
+      {
+        capabilities: ['transcripts'],
+        context_policy: 'context="none"',
+        create_flags: '--preset chat',
+        id: 'chat',
+        label: 'Chat',
+        source: 'raygent',
+        supported: true,
+        tool_policy: 'tools="none"'
+      },
+      {
+        capabilities: ['project_tools'],
+        disabled_reason: 'not enabled in Raygent TUI yet',
+        id: 'repo_maintainer',
+        label: 'Repo Maintainer',
+        source: 'raygent',
+        supported: false,
+        tool_policy: 'tools="project"'
+      },
+      {
+        create_flags:
+          '--preset full_developer --allow-full-developer --allow-filesystem-mutation --allow-shell --allow-agents --allow-mcp --allow-worktree',
+        id: 'full_developer',
+        label: 'Full Developer',
+        requires_acknowledgement: true,
+        source: 'raygent',
+        supported: true
+      }
+    ])
+
+    expect(choices).toHaveLength(3)
+    expect(choices[0]?.flags).toBe('--preset chat')
+    expect(choices[1]?.disabledReason).toContain('not enabled')
+    expect(choices[2]?.flags).toContain('--allow-full-developer')
+    expect(presetRequiresAcknowledgement(choices[2])).toBe(true)
+  })
+
+  it('marks descriptor presets without create flags as disabled', () => {
+    const choice = presetChoiceFromDescriptor({
+      id: 'future_personal',
+      label: 'Future Personal',
+      source: 'personal',
+      supported: true
+    })
+
+    expect(choice.disabledReason).toBe('not available')
+    expect(choice.flags).toBe('')
+  })
+
+  it('disables supported descriptors with failed compatibility', () => {
+    const choice = presetChoiceFromDescriptor({
+      compatible: false,
+      create_flags: '--preset chat',
+      id: 'chat',
+      label: 'Chat',
+      requirement_reason: 'requires service setup',
+      source: 'raygent',
+      supported: true
+    })
+
+    expect(choice.flags).toBe('--preset chat')
+    expect(choice.disabledReason).toBe('requires service setup')
   })
 
   it('labels provider readiness without exposing credential values', () => {
