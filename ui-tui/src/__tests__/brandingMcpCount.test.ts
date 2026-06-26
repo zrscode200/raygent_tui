@@ -4,7 +4,7 @@ import { renderSync } from '@raygent/ink'
 import React from 'react'
 import { describe, expect, it } from 'vitest'
 
-import { presetCapabilityLines, presetDisplayName, SessionPanel } from '../components/branding.js'
+import { presetCapabilityLines, presetDisplayName, presetToolFallbackLines, SessionPanel } from '../components/branding.js'
 import { DEFAULT_THEME } from '../theme.js'
 import type { McpServerStatus, SessionInfo } from '../types.js'
 
@@ -115,19 +115,24 @@ describe('branding Raygent preset summary', () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
+        context: 'project',
         preset: 'long_running_task',
         preset_capabilities: ['transcripts', 'task_output', 'compaction', 'recovery'],
-        preset_overlays: ['task_output']
+        preset_overlays: ['task_output'],
+        tools: 'none'
       }
     } satisfies SessionInfo
 
     const frame = await renderFooter(info)
 
     expect(presetDisplayName(info.runtime_profile.preset)).toBe('Long-running task')
-    expect(presetCapabilityLines(info)).toContain('staged: durable recovery browser · task-output browser · rich live stream')
+    expect(presetCapabilityLines(info)).toContain('active: no tools · project context')
+    expect(presetCapabilityLines(info)).toContain('capabilities: transcripts · task output · compaction · recovery')
     expect(frame).toContain('Raygent Preset')
     expect(frame).toContain('Long-running task')
-    expect(frame).toContain('staged: durable recovery browser')
+    expect(frame).toContain('capabilities: transcripts')
+    expect(frame).toContain('file: read_file')
+    expect(frame).not.toContain('concrete tool inventory is not exposed yet')
   })
 
   it('does not expose raw full-developer acknowledgement field names', async () => {
@@ -149,11 +154,83 @@ describe('branding Raygent preset summary', () => {
     const frame = await renderFooter(info)
 
     expect(presetCapabilityLines(info)).toContain(
-      'active: project tools · permission bridge · explicit safety acknowledgements'
+      'safety: explicit acknowledgements supplied'
     )
     expect(frame).toContain('Full developer')
-    expect(frame).toContain('active: project tools')
+    expect(frame).toContain('safety: explicit acknowledgements supplied')
     expect(frame).not.toContain('allow_shell')
     expect(frame).not.toContain('allow_full_developer')
+  })
+
+  it('shows no-tool preset truth when concrete tool inventory is empty', async () => {
+    const info = {
+      ...baseInfo([]),
+      runtime_profile: {
+        context: 'none',
+        preset: 'chat',
+        preset_capabilities: ['transcripts'],
+        tools: 'none'
+      },
+      tools: {}
+    } satisfies SessionInfo
+
+    const frame = await renderFooter(info)
+
+    expect(presetToolFallbackLines(info)).toContain('preset: no tools enabled')
+    expect(frame).toContain('Chat')
+    expect(frame).toContain('preset: no tools enabled')
+    expect(frame).toContain('context: no project context')
+    expect(frame).toContain('0 tools')
+    expect(frame).not.toContain('concrete tool inventory is not exposed yet')
+  })
+
+  it('shows preset tool profile when concrete tool inventory is not exposed', async () => {
+    const info = {
+      ...baseInfo([]),
+      runtime_profile: {
+        context: 'project',
+        preset: 'full_developer',
+        preset_capabilities: ['project_tools', 'transcripts', 'task_output'],
+        preset_options: {
+          allow_agents: true,
+          allow_filesystem_mutation: true,
+          allow_full_developer: true,
+          allow_mcp: true,
+          allow_shell: true,
+          allow_worktree: true
+        },
+        tools: 'project'
+      },
+      tools: {}
+    } satisfies SessionInfo
+
+    const frame = await renderFooter(info)
+
+    expect(presetToolFallbackLines(info)).toContain('preset tool profile: project tools')
+    expect(frame).toContain('Full developer')
+    expect(frame).toContain('preset tool profile: project tools')
+    expect(frame).toContain('concrete tool inventory is not exposed yet')
+    expect(frame).toContain('capabilities: project tools')
+    expect(frame).not.toContain('allow_shell')
+  })
+
+  it('renders a readable fallback for future preset ids', async () => {
+    const info = {
+      ...baseInfo([]),
+      runtime_profile: {
+        context: 'project',
+        preset: 'personal_writer',
+        preset_capabilities: ['project_tools', 'drafting'],
+        tools: 'project'
+      },
+      tools: {}
+    } satisfies SessionInfo
+
+    const frame = await renderFooter(info)
+
+    expect(presetDisplayName(info.runtime_profile.preset)).toBe('Personal Writer')
+    expect(frame).toContain('Personal Writer')
+    expect(frame).toContain('preset tool profile: project tools')
+    expect(frame).toContain('capabilities: project tools · drafting')
   })
 })

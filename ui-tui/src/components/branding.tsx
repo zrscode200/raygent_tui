@@ -22,31 +22,92 @@ export const presetDisplayName = (preset?: string) => {
     return 'Full developer'
   }
 
-  return ''
+  if (!preset) {
+    return ''
+  }
+
+  return preset
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, char => char.toUpperCase())
 }
 
+const toolProfileLabel = (profile?: string) => {
+  if (profile === 'project') {
+    return 'project tools'
+  }
+
+  if (profile === 'file') {
+    return 'file tools'
+  }
+
+  return 'no tools'
+}
+
+const contextProfileLabel = (profile?: string) => {
+  if (profile === 'project') {
+    return 'project context'
+  }
+
+  if (profile === 'environment') {
+    return 'environment context'
+  }
+
+  return 'no project context'
+}
+
+const capabilityLabel = (capability: string) =>
+  capability
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
 export const presetCapabilityLines = (info: SessionInfo): string[] => {
-  const preset = info.runtime_profile?.preset
+  const profile = info.runtime_profile
 
-  if (preset === 'chat') {
-    return ['active: transcripts · no tools · no project context']
+  if (!profile?.preset) {
+    return []
   }
 
-  if (preset === 'long_running_task') {
-    return [
-      'active: project context · transcripts · task-output store intent',
-      'staged: durable recovery browser · task-output browser · rich live stream'
-    ]
+  const capabilities = [...new Set(profile.preset_capabilities ?? [])].map(capabilityLabel).filter(Boolean)
+  const active = `active: ${toolProfileLabel(profile.tools)} · ${contextProfileLabel(profile.context)}`
+  const lines = [active]
+
+  if (capabilities.length) {
+    lines.push(`capabilities: ${capabilities.join(' · ')}`)
   }
 
-  if (preset === 'full_developer') {
-    return [
-      'active: project tools · permission bridge · explicit safety acknowledgements',
-      'staged: persistent permission rules · raw tool body streaming · durable catalog'
-    ]
+  if (profile.preset_options && Object.values(profile.preset_options).some(Boolean)) {
+    lines.push('safety: explicit acknowledgements supplied')
   }
 
-  return []
+  return lines
+}
+
+export const presetToolFallbackLines = (info: SessionInfo): string[] => {
+  const profile = info.runtime_profile
+
+  if (!profile?.preset) {
+    return []
+  }
+
+  const lines = [`preset tool profile: ${toolProfileLabel(profile.tools)}`]
+
+  if (!profile.tools || profile.tools === 'none') {
+    lines[0] = 'preset: no tools enabled'
+  } else {
+    lines.push('concrete tool inventory is not exposed yet')
+  }
+
+  lines.push(`context: ${contextProfileLabel(profile.context)}`)
+
+  const capabilities = [...new Set(profile.preset_capabilities ?? [])].map(capabilityLabel).filter(Boolean)
+  if (capabilities.length) {
+    lines.push(`capabilities: ${capabilities.join(' · ')}`)
+  }
+
+  return lines
 }
 
 function InlineLoader({ label, t }: { label: string; t: Theme }) {
@@ -264,6 +325,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
   const toolsTotal = flat(info.tools).length
   const presetName = presetDisplayName(info.runtime_profile?.preset)
   const presetLines = presetCapabilityLines(info)
+  const presetToolLines = presetToolFallbackLines(info)
 
   // MCP headline counts *connected* servers, not configured-but-disabled ones,
   // so it matches the classic CLI banner (`sum(s.connected)` in
@@ -274,6 +336,18 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
   const toolsBody = () => {
     const shown = toolEntries.slice(0, TOOLSETS_MAX)
     const overflow = toolEntries.length - TOOLSETS_MAX
+
+    if (shown.length === 0 && presetToolLines.length > 0) {
+      return (
+        <>
+          {presetToolLines.map(line => (
+            <Text color={line.includes('not exposed') ? t.color.muted : t.color.text} key={line} wrap="truncate">
+              {line}
+            </Text>
+          ))}
+        </>
+      )
+    }
 
     return (
       <>
