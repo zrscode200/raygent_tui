@@ -56,13 +56,16 @@ Current Raygent SDK attach status:
 - prompt RPCs run as long gateway handlers so the stdin reader can still accept
   `session.interrupt` / `session.abort` while a turn is running;
 - the gateway also maps current public Raygent SDK rendering facts into bounded
-  UI events: compact boundaries and SDK errors become status/error events, and
+  UI events: compact boundaries and SDK errors become status/error events,
   metadata-only/redacted kernel events become Activity-compatible
-  `status.update` events;
+  `status.update` events, and Raygent's opt-in SDK stream surface becomes live
+  `message.delta`, `reasoning.available`, and `tool.*` events;
 - `gateway.ready` and `gateway.info` include a `rendering` capability map. It
   marks completed assistant messages, compact boundaries, result status, and
-  kernel metadata activity as live, while token deltas, reasoning deltas, and
-  true tool start/progress/complete events remain staged;
+  kernel metadata activity as live. It also marks assistant text deltas,
+  reasoning availability, and tool start/progress/complete as live. Reasoning
+  content/deltas remain staged because Raygent exposes availability only, not
+  hidden chain-of-thought;
 - same-session multi-turn prompt flow is covered by Python and Node-to-Python
   stdio tests;
 - `session.interrupt` and `session.abort` signal Raygent's cooperative abort
@@ -106,13 +109,13 @@ Current Raygent SDK attach status:
   runtime profiles explicitly attach the permission bridge and remain guarded
   by Raygent permission prompts.
 
-Not implemented yet: live token-level deltas, live reasoning deltas, true
-Raygent tool start/progress/complete events, credential save/delete from the
-TUI, provider/runtime rebuilds for already-live sessions, durable session
-history/recovery, and published install/release packaging beyond the local
-source-checkout launch path. Default rendering events must not expose hidden
-reasoning, raw tool input/result bodies, provider payloads, content-opt-in
-kernel data, or raw local paths.
+Not implemented yet: live reasoning content/deltas beyond Raygent's
+availability marker, credential save/delete from the TUI, provider/runtime
+rebuilds for already-live sessions, durable session history/recovery, durable
+task-output/tool-result browsing beyond bounded stream summaries, and published
+install/release packaging beyond the local source-checkout launch path. Default
+rendering events must not expose hidden reasoning, raw tool input/result
+bodies, provider payloads, content-opt-in kernel data, or raw local paths.
 
 ## Running it
 
@@ -369,7 +372,7 @@ Primary event types the client handles today:
 | `message.complete`       | `{ text, rendered?, usage, status }`            |
 | `thinking.delta`         | `{ text }`                                      |
 | `reasoning.delta`        | `{ text }`                                      |
-| `reasoning.available`    | `{ text }`                                      |
+| `reasoning.available`    | `{ text, verbose? }`                            |
 | `status.update`          | `{ kind, text }`                                |
 | `tool.start`             | `{ tool_id, name, context? }`                   |
 | `tool.progress`          | `{ name, preview, tool_id? }`                   |
@@ -385,11 +388,14 @@ Primary event types the client handles today:
 
 Current Raygent gateway emissions are narrower than the full client event
 surface: the gateway emits `gateway.ready`, `session.info`, `status.update`,
-`message.start`, `message.complete`, `approval.request` when the permission
-bridge is called, and `error`. `status.update` carries `busy`/`idle` status,
-compact-boundary `compressing` rows, and metadata-only kernel `activity` rows.
-Other event types are client capabilities retained from the Hermes seed and
-staged until Raygent exposes public display-safe stream facts for them.
+`message.start`, `message.delta`, `message.complete`, `reasoning.available`,
+`tool.start`, `tool.progress`, `tool.complete`, `approval.request` when the
+permission bridge is called, and `error`. `status.update` carries `busy`/`idle`
+status, compact-boundary `compressing` rows, and metadata-only kernel
+`activity` rows. `reasoning.delta`, `thinking.delta`, clarify/sudo/secret,
+background, and richer Hermes-seeded command events remain client capabilities
+or staged surfaces unless Raygent or a later TUI group supplies safe facts for
+them.
 
 ## Theme model
 

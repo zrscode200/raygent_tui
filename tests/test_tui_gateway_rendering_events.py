@@ -202,7 +202,7 @@ class StreamEventMapperTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].type, "reasoning.available")
         # availability only — no fabricated reasoning content
-        self.assertEqual(events[0].payload, {"text": ""})
+        self.assertEqual(events[0].payload, {"text": "reasoning available", "verbose": True})
 
     def test_reasoning_unavailable_is_noop(self) -> None:
         self.assertEqual(

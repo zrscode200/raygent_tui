@@ -14,6 +14,7 @@ export interface GatewayRenderingCapabilities {
   compact_boundary?: boolean
   kernel_metadata_activity?: boolean
   message_delta?: boolean
+  reasoning_available?: boolean
   reasoning_delta?: boolean
   result_status?: boolean
   tool_complete?: boolean

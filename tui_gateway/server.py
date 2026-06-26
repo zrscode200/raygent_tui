@@ -2,8 +2,9 @@
 
 Answers gateway handshake requests, owns the Raygent SDK session lifecycle
 needed by the core chat shell, and bridges public Raygent SDK callback facts
-into bounded UI events. Richer tool/reasoning streaming remains capability-
-gated until Raygent exposes a public stream surface.
+into bounded UI events. Raygent's opt-in display-safe SDK stream surface is
+forwarded as assistant text deltas, reasoning availability, and tool lifecycle
+events; hidden reasoning content remains gated upstream.
 """
 
 from __future__ import annotations

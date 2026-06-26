@@ -666,7 +666,11 @@ describe('createGatewayEventHandler', () => {
     // deltas, tool lifecycle keyed by tool_id, then the final assistant
     // message. The deltas must accumulate and dedupe against the final
     // complete rather than double-render.
-    onEvent({ payload: { text: '' }, type: 'reasoning.available' } as any)
+    onEvent({ payload: { text: 'reasoning available', verbose: true }, type: 'reasoning.available' } as any)
+    expect(getTurnState().reasoningActive).toBe(true)
+    expect(getTurnState().streamSegments).toEqual([
+      expect.objectContaining({ thinking: 'reasoning available' })
+    ])
     onEvent({ payload: { text: 'Hel' }, type: 'message.delta' } as any)
     onEvent({ payload: { text: 'lo' }, type: 'message.delta' } as any)
     onEvent({ payload: { name: 'patch', tool_id: 't1' }, type: 'tool.start' } as any)

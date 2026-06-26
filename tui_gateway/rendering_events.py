@@ -1,9 +1,10 @@
 """Safe Raygent SDK/kernel event mapping for the gateway UI contract.
 
 This module is deliberately pure and duck-typed. It translates only facts the
-current public Raygent SDK exposes to embedders: SDK messages and metadata-only
-kernel events. Internal model-stream/tool payloads remain unsupported until
-Raygent exposes a public, display-safe stream contract for them.
+current public Raygent SDK exposes to embedders: SDK messages, metadata-only
+kernel events, and the opt-in display-safe SDK stream surface. Internal/raw
+model-stream, tool payload, provider payload, and hidden-reasoning data remain
+unsupported.
 """
 
 from __future__ import annotations
@@ -98,12 +99,12 @@ def stream_event_to_ui_events(event: object) -> tuple[GatewayRenderingEvent, ...
         if not bool(_field(event, "available")):
             return ()
         # Availability marker only: Raygent exposes no reasoning content here,
-        # so forward an empty-text availability signal rather than fabricate a
-        # summary.
+        # so forward a generic label rather than fabricate a summary. The UI
+        # uses the text-bearing marker to paint a live thinking indicator.
         return (
             GatewayRenderingEvent(
                 "reasoning.available",
-                {"text": ""},
+                {"text": "reasoning available", "verbose": True},
                 session_id=session_id,
             ),
         )

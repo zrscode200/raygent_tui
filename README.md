@@ -13,8 +13,8 @@ fork or a parallel runtime.
 
 ## Current State
 
-The active Hermes-adapted shell has completed the RTUIH-009 local launcher and
-workspace-cwd arc:
+The active Hermes-adapted shell has completed the RTUIH-011 live stream
+rendering arc:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
@@ -73,22 +73,23 @@ workspace-cwd arc:
   exposed `bypassPermissions` path.
 - The gateway advertises current rendering capability in `gateway.ready` and
   `gateway.info`. Completed assistant messages, compact-boundary/result status,
-  and metadata-only/redacted kernel activity are live today.
+  metadata-only/redacted kernel activity, live assistant text deltas, reasoning
+  availability, and Raygent tool lifecycle events are live today.
 - Compact-boundary and metadata-only kernel activity render as turn Activity
   detail, not main-chat transcript log spam.
 - The rendering mapper displays only explicit `type: "text"` assistant content
   blocks; typeless blocks stay hidden by default.
 - The UI event contract accepts `tool.progress` with optional `tool_id` and
-  keeps same-name synthetic tool progress routed safely for future public
-  Raygent tool stream support.
+  keeps same-name Raygent tool progress routed safely. Raygent's stream surface
+  exposes reasoning availability only; hidden reasoning content and reasoning
+  deltas are not forwarded.
 
-Still staged after the RTUIH-010 preset work:
+Still staged after the RTUIH-011 stream work:
 
-- live token-level deltas, reasoning deltas, and true tool
-  start/progress/complete events from Raygent;
+- live reasoning content/deltas beyond Raygent's availability marker;
 - credential storage/mutation or provider SDK ownership decisions beyond the
   existing optional factories;
-- richer tool-progress/reasoning UI once Raygent exposes public stream facts;
+- durable task-output/tool-result browsing beyond bounded stream summaries;
 - durable session history/recovery and a persisted session catalog;
 - published install/release packaging beyond the local source-checkout launch
   path.

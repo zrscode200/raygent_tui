@@ -151,7 +151,11 @@ Current gateway emissions are intentionally narrow and capability-labeled:
 - `session.info`;
 - `status.update`;
 - `message.start`;
+- `message.delta`, when Raygent emits SDK stream text deltas;
 - `message.complete`;
+- `reasoning.available`, when Raygent reports safe reasoning availability;
+- `tool.start`, `tool.progress`, and `tool.complete`, when Raygent emits SDK
+  stream tool lifecycle events;
 - `approval.request`, when the installed permission bridge is called;
 - `error`.
 
@@ -159,15 +163,17 @@ Current gateway emissions are intentionally narrow and capability-labeled:
 live support is:
 
 - completed assistant messages;
+- live assistant text deltas;
+- reasoning availability markers, without hidden reasoning content;
+- Raygent tool lifecycle events keyed by `tool_use_id`;
 - compact-boundary status;
 - result/error status;
 - metadata-only/redacted kernel activity.
 
 Current staged support is:
 
-- live token/message deltas from Raygent;
-- live reasoning deltas from Raygent;
-- true Raygent tool start/progress/complete events.
+- live reasoning content/deltas from Raygent;
+- durable task-output/tool-result browsing beyond bounded stream summaries.
 
 `status.update` is used for status bar updates and bounded Activity rows.
 Compact-boundary events use `kind: "compressing"` and metadata-only kernel
@@ -175,11 +181,11 @@ events use `kind: "activity"`. The Ink client routes those rows into turn
 Activity rather than main-chat transcript `sys(...)` lines.
 
 The Ink client still contains handlers for richer Hermes-seeded events such as
-token deltas, reasoning, tool progress, approvals, clarify prompts, and
-background tasks. `tool.progress` now accepts an optional `tool_id` and routes
-synthetic progress by id before legacy name fallback. Those UI capabilities are
-not claims that the current Raygent gateway emits true live tool-progress
-events yet.
+reasoning text, approvals, clarify prompts, and background tasks.
+`tool.progress` accepts an optional `tool_id` and routes Raygent progress by id
+before legacy name fallback. Those UI capabilities are not claims that the
+current Raygent gateway emits hidden reasoning, raw tool inputs/results, or
+durable task-output records.
 
 Assistant content rendering is conservative: string content and explicit
 `type: "text"` content blocks may display; typeless mapping blocks, thinking
