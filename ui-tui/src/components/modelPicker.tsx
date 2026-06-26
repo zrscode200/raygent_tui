@@ -194,7 +194,15 @@ export const providerSetupSuffix = (provider: ModelOptionProvider, modelCount: n
   return '(needs setup)'
 }
 
-export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, sessionId, t }: ModelPickerProps) {
+export function ModelPicker({
+  gw,
+  onCancel,
+  onSelect,
+  presetOnly = false,
+  sessionPresets = false,
+  sessionId,
+  t
+}: ModelPickerProps) {
   const [providers, setProviders] = useState<ModelOptionProvider[]>([])
   const [presets, setPresets] = useState<RaygentPresetChoice[]>(RAYGENT_PRESET_CHOICES)
   const [currentModel, setCurrentModel] = useState('')
@@ -231,7 +239,9 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
         const next = r.providers ?? []
         setProviders(next)
         setPresets(presetChoicesFromDescriptors(r.presets))
-        setCurrentModel(String(r.model ?? ''))
+        const nextCurrentModel = String(r.model ?? '')
+
+        setCurrentModel(nextCurrentModel)
         setProviderIdx(
           Math.max(
             0,
@@ -239,7 +249,8 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
           )
         )
         setModelIdx(0)
-        setStage('provider')
+        setSelectedModel(nextCurrentModel)
+        setStage(presetOnly ? 'preset' : 'provider')
         setErr('')
         setLoading(false)
       })
@@ -247,7 +258,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
         setErr(rpcErrorMessage(e))
         setLoading(false)
       })
-  }, [gw, sessionId])
+  }, [gw, presetOnly, sessionId])
 
   const names = useMemo(() => providerDisplayNames(providers), [providers])
 
@@ -314,6 +325,12 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
     }
 
     if (stage === 'preset') {
+      if (presetOnly) {
+        onCancel()
+
+        return
+      }
+
       setStage('model')
       setPresetIdx(0)
       setFilter('')
@@ -407,6 +424,12 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
 
         const flags = choice?.flags ?? ''
 
+        if (presetOnly) {
+          onSelect(flags)
+
+          return
+        }
+
         if (provider && selectedModel) {
           onSelect(modelPickerSelectionValue(selectedModel, provider.slug, flags))
         } else {
@@ -470,7 +493,7 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
     )
   }
 
-  if (!providers.length) {
+  if (!providers.length && !presetOnly) {
     return (
       <Box flexDirection="column">
         <Text color={t.color.muted}>no providers available</Text>
@@ -569,18 +592,20 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
     return (
       <Box flexDirection="column" width={width}>
         <Text bold color={t.color.accent} wrap="truncate-end">
-          Select Raygent preset (step 3/3)
+          {presetOnly ? 'Select Raygent preset' : 'Select Raygent preset (step 3/3)'}
         </Text>
 
         <Text color={t.color.muted} wrap="truncate-end">
-          {selectedModel || '(unknown model)'} · Esc back
+          {presetOnly ? 'new runtime boundary · Esc close' : `${selectedModel || '(unknown model)'} · Esc back`}
         </Text>
         <Text color={t.color.label} wrap="truncate-end">
           {acknowledging
             ? presetAcknowledgementText
             : selectedPreset?.disabledReason
               ? `disabled: ${selectedPreset.disabledReason}`
-              : 'Raygent-owned construction profile for the new session'}
+              : presetOnly
+                ? 'Raygent-owned construction profile for a new runtime boundary'
+                : 'Raygent-owned construction profile for the new session'}
         </Text>
         <Text color={t.color.muted} wrap="truncate-end">
           {offset > 0 ? ` ↑ ${offset} more` : ' '}
@@ -616,7 +641,11 @@ export function ModelPicker({ gw, onCancel, onSelect, sessionPresets = false, se
           preset: {runtimeProfileLabelFromArg(presets[presetIdx]?.flags ?? '')}
         </Text>
         <OverlayHint t={t}>
-          {acknowledging ? 'Enter acknowledge · Esc back · q close' : '↑/↓ select · Enter start preset · Esc back · q close'}
+          {acknowledging
+            ? 'Enter acknowledge · Esc back · q close'
+            : presetOnly
+              ? '↑/↓ select · Enter switch preset · Esc/q close'
+              : '↑/↓ select · Enter start preset · Esc back · q close'}
         </OverlayHint>
       </Box>
     )
@@ -697,6 +726,7 @@ interface ModelPickerProps {
   gw: GatewayClient
   onCancel: () => void
   onSelect: (value: string) => void
+  presetOnly?: boolean
   sessionPresets?: boolean
   sessionId: string | null
   t: Theme

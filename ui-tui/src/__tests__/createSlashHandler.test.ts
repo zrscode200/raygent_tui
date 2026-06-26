@@ -257,6 +257,179 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.rpc).not.toHaveBeenCalledWith('config.set', expect.anything())
   })
 
+  it('opens the preset-agent picker locally', () => {
+    patchUiState({ sid: 'sid-abc' })
+    const ctx = buildCtx()
+
+    expect(createSlashHandler(ctx)('/preset_agent')).toBe(true)
+    expect(getOverlayState().modelPicker).toEqual({ mode: 'presetAgent' })
+    expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
+  })
+
+  it('replaces an empty session for typed /preset_agent using current model/provider/cwd', () => {
+    patchUiState({
+      info: {
+        cwd: '/tmp/project',
+        model: 'deepseek-v4-flash',
+        profile_name: 'deepseek',
+        skills: {},
+        tools: {}
+      },
+      sid: 'sid-abc'
+    })
+
+    const ctx = buildCtx({
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [{ kind: 'intro', role: 'system', text: 'Raygent TUI' }])
+      }
+    })
+
+    expect(createSlashHandler(ctx)('/preset_agent chat')).toBe(true)
+    expect(ctx.session.newSession).toHaveBeenCalledWith('preset session started: chat', undefined, {
+      cwd: '/tmp/project',
+      model: 'deepseek-v4-flash',
+      preset: 'chat',
+      provider_profile: 'deepseek'
+    })
+    expect(ctx.session.newLiveSession).not.toHaveBeenCalled()
+  })
+
+  it('starts a new live runtime boundary for /preset_agent after conversation has started', () => {
+    patchUiState({
+      info: {
+        cwd: '/tmp/project',
+        model: 'deepseek-v4-flash',
+        profile_name: 'deepseek',
+        skills: {},
+        tools: {}
+      },
+      sid: 'sid-abc'
+    })
+
+    const ctx = buildCtx({
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [
+          { kind: 'intro', role: 'system', text: 'Raygent TUI' },
+          { role: 'user', text: 'hello' },
+          { role: 'assistant', text: 'hi' }
+        ])
+      }
+    })
+
+    expect(createSlashHandler(ctx)('/preset_agent long_running_task --overlay task_output')).toBe(true)
+    expect(ctx.session.newLiveSession).toHaveBeenCalledWith('preset runtime boundary started: long running task', undefined, {
+      cwd: '/tmp/project',
+      model: 'deepseek-v4-flash',
+      overlays: ['task_output'],
+      preset: 'long_running_task',
+      provider_profile: 'deepseek'
+    })
+    expect(ctx.session.newSession).not.toHaveBeenCalled()
+  })
+
+  it('blocks typed full_developer /preset_agent without picker acknowledgement flags', () => {
+    patchUiState({ sid: 'sid-abc' })
+    const ctx = buildCtx()
+
+    expect(createSlashHandler(ctx)('/preset_agent full_developer')).toBe(true)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith(
+      'error: full_developer requires picker acknowledgement; run /preset_agent and confirm the preset'
+    )
+    expect(ctx.session.newSession).not.toHaveBeenCalled()
+    expect(ctx.session.newLiveSession).not.toHaveBeenCalled()
+  })
+
+  it('surfaces gateway validation failures for unsupported typed /preset_agent presets', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const ctx = buildCtx({
+      session: {
+        ...buildSession(),
+        newSession: vi.fn(() => Promise.reject(new Error('unsupported Raygent preset: repo_maintainer')))
+      }
+    })
+
+    expect(createSlashHandler(ctx)('/preset_agent repo_maintainer')).toBe(true)
+    expect(ctx.session.newSession).toHaveBeenCalledWith('preset session started: repo maintainer', undefined, {
+      preset: 'repo_maintainer'
+    })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith('error: unsupported Raygent preset: repo_maintainer')
+    })
+  })
+
+  it('allows picker-acknowledged full_developer /preset_agent flags through to session creation', () => {
+    patchUiState({
+      info: {
+        model: 'deepseek-v4-flash',
+        profile_name: 'deepseek',
+        skills: {},
+        tools: {}
+      },
+      sid: 'sid-abc'
+    })
+    const ctx = buildCtx()
+
+    expect(
+      createSlashHandler(ctx)(
+        '/preset_agent --preset full_developer --allow-full-developer --allow-filesystem-mutation --allow-shell --allow-agents --allow-mcp --allow-worktree'
+      )
+    ).toBe(true)
+    expect(ctx.session.newSession).toHaveBeenCalledWith('preset session started: full developer', undefined, {
+      model: 'deepseek-v4-flash',
+      preset: 'full_developer',
+      preset_options: {
+        allow_agents: true,
+        allow_filesystem_mutation: true,
+        allow_full_developer: true,
+        allow_mcp: true,
+        allow_shell: true,
+        allow_worktree: true
+      },
+      provider_profile: 'deepseek'
+    })
+  })
+
+  it('blocks /preset_agent on custom provider sessions because provider config is not replayable', () => {
+    patchUiState({
+      info: {
+        model: 'custom-model',
+        profile_name: 'custom',
+        skills: {},
+        tools: {}
+      },
+      sid: 'sid-abc'
+    })
+    const ctx = buildCtx()
+
+    expect(createSlashHandler(ctx)('/preset_agent chat')).toBe(true)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith(
+      'error: /preset_agent cannot replay custom provider sessions yet; start a new configured session from /sessions +new'
+    )
+    expect(ctx.session.newSession).not.toHaveBeenCalled()
+  })
+
+  it('blocks /preset_agent on non-built-in provider profiles', () => {
+    patchUiState({
+      info: {
+        model: 'external-model',
+        profile_name: 'openrouter',
+        skills: {},
+        tools: {}
+      },
+      sid: 'sid-abc'
+    })
+    const ctx = buildCtx()
+
+    expect(createSlashHandler(ctx)('/preset_agent chat')).toBe(true)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith(
+      'error: /preset_agent cannot replay provider profile "openrouter" yet; start a new configured session from /sessions +new'
+    )
+    expect(ctx.session.newSession).not.toHaveBeenCalled()
+  })
+
   it('creates a new live session with model/provider args from /sessions new', () => {
     const ctx = buildCtx()
 

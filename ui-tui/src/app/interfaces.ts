@@ -91,11 +91,15 @@ export interface OverlayState {
   approval: ApprovalReq | null
   clarify: ClarifyReq | null
   confirm: ConfirmReq | null
-  modelPicker: boolean
+  modelPicker: false | ModelPickerOverlayState
   pager: null | PagerState
   secret: null | SecretReq
   sessions: boolean
   sudo: null | SudoReq
+}
+
+export interface ModelPickerOverlayState {
+  mode: 'model' | 'presetAgent'
 }
 
 export interface PagerState {

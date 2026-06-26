@@ -31,16 +31,16 @@ describe('overlay focus contract', () => {
     expect(activeFloatingOverlayKind(state(), 0)).toBeNull()
     expect(activeFloatingOverlayKind(state(), 2)).toBe('completions')
     expect(activeFloatingOverlayKind(state({ pager: { lines: ['a'], offset: 0 } }), 2)).toBe('pager')
-    expect(activeFloatingOverlayKind(state({ modelPicker: true, pager: { lines: ['a'], offset: 0 } }), 2)).toBe(
-      'modelPicker'
-    )
-    expect(activeFloatingOverlayKind(state({ modelPicker: true, sessions: true }), 2)).toBe('sessions')
+    expect(
+      activeFloatingOverlayKind(state({ modelPicker: { mode: 'model' }, pager: { lines: ['a'], offset: 0 } }), 2)
+    ).toBe('modelPicker')
+    expect(activeFloatingOverlayKind(state({ modelPicker: { mode: 'model' }, sessions: true }), 2)).toBe('sessions')
   })
 
   it('opens one floating overlay at a time while preserving flow overlays', () => {
     const base = state({
       approval: { allowPermanent: true, command: 'touch file', description: 'write' },
-      modelPicker: true,
+      modelPicker: { mode: 'model' },
       pager: { lines: ['one'], offset: 0 }
     })
 
@@ -52,12 +52,16 @@ describe('overlay focus contract', () => {
     })
 
     expect(openModelPickerOverlay(state({ pager: { lines: ['one'], offset: 0 }, sessions: true }))).toMatchObject({
-      modelPicker: true,
+      modelPicker: { mode: 'model' },
       pager: null,
       sessions: false
     })
 
-    expect(openPagerOverlay(['line'], 'Page')(state({ modelPicker: true, sessions: true }))).toMatchObject({
+    expect(openModelPickerOverlay(state(), 'presetAgent')).toMatchObject({
+      modelPicker: { mode: 'presetAgent' }
+    })
+
+    expect(openPagerOverlay(['line'], 'Page')(state({ modelPicker: { mode: 'model' }, sessions: true }))).toMatchObject({
       modelPicker: false,
       pager: { lines: ['line'], offset: 0, title: 'Page' },
       sessions: false

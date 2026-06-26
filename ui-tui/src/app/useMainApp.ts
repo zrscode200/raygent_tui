@@ -37,7 +37,7 @@ import { createSlashHandler } from './createSlashHandler.js'
 import { planGatewayRecovery } from './gatewayRecovery.js'
 import { getInputSelection } from './inputSelectionStore.js'
 import { type GatewayRpc, type TranscriptRow } from './interfaces.js'
-import { $overlayState, openPagerOverlay, patchOverlayState } from './overlayStore.js'
+import { $overlayState, getOverlayState, openPagerOverlay, patchOverlayState } from './overlayStore.js'
 import { scrollWithSelectionBy } from './scroll.js'
 import { turnController } from './turnController.js'
 import { patchTurnState, useTurnSelector } from './turnStore.js'
@@ -1021,8 +1021,11 @@ export function useMainApp(gw: GatewayClient) {
   )
 
   const onModelSelect = useCallback((value: string) => {
+    const modelPicker = getOverlayState().modelPicker
+    const mode = modelPicker ? modelPicker.mode : 'model'
+
     patchOverlayState({ modelPicker: false })
-    slashRef.current(`/model ${value}`)
+    slashRef.current(mode === 'presetAgent' ? `/preset_agent ${value}` : `/model ${value}`)
   }, [])
 
   const closeLiveSession = useCallback(

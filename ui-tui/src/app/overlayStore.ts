@@ -1,6 +1,6 @@
 import { atom, computed } from 'nanostores'
 
-import type { OverlayState, PagerState } from './interfaces.js'
+import type { ModelPickerOverlayState, OverlayState, PagerState } from './interfaces.js'
 
 export type FloatingOverlayKind = 'modelPicker' | 'pager' | 'sessions'
 export type ActiveFloatingOverlayKind = FloatingOverlayKind | 'completions' | null
@@ -57,10 +57,13 @@ export function openSessionsOverlay(state: OverlayState): OverlayState {
   }
 }
 
-export function openModelPickerOverlay(state: OverlayState): OverlayState {
+export function openModelPickerOverlay(
+  state: OverlayState,
+  mode: ModelPickerOverlayState['mode'] = 'model'
+): OverlayState {
   return {
     ...closeFloatingOverlays(state),
-    modelPicker: true
+    modelPicker: { mode }
   }
 }
 

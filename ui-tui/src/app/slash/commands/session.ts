@@ -8,6 +8,7 @@ import type {
   ImageAttachResponse,
   SessionBranchResponse,
   SessionCompressResponse,
+  SessionCreateParams,
   SessionUsageResponse,
   VoiceToggleResponse
 } from '../../../gatewayTypes.js'
@@ -34,6 +35,8 @@ const TUI_CREATE_BOOL_FLAGS = new Set([
   '--enable-goal-runtime',
   '--goal-runtime-install-on-create'
 ])
+const CUSTOM_PROVIDER_PROFILE = 'custom'
+const REPLAYABLE_PROVIDER_PROFILES = new Set(['anthropic', 'deepseek', 'openai'])
 
 const stripTuiSessionFlag = (trimmed: string) => trimmed.replace(TUI_SESSION_STRIP_RE, ' ').replace(/\s+/g, ' ').trim()
 
@@ -106,6 +109,87 @@ const attachModelToEmptySession = (arg: string, ctx: SlashRunCtx) => {
   }
 
   return true
+}
+
+const presetAgentParserArg = (arg: string) => {
+  const trimmed = arg.trim()
+
+  if (!trimmed || trimmed.startsWith('--')) {
+    return trimmed
+  }
+
+  const [preset, ...rest] = trimmed.split(/\s+/)
+
+  return `--preset ${preset}${rest.length ? ` ${rest.join(' ')}` : ''}`
+}
+
+const presetDisplay = (preset?: string) => (preset || 'preset').replace(/[-_]+/g, ' ')
+
+const presetAgentCreateParams = (arg: string, ctx: SlashRunCtx): SessionCreateParams => {
+  const params = promptSessionCreateParamsFromModelArg(presetAgentParserArg(arg))
+
+  if (!params.preset) {
+    throw new Error('/preset_agent <preset>')
+  }
+
+  if (params.model || params.provider_profile || params.provider || params.runtime_profile) {
+    throw new Error('/preset_agent only changes the Raygent preset; use /model or /sessions +new for provider/runtime changes')
+  }
+
+  if (params.preset === 'full_developer' && params.preset_options?.allow_full_developer !== true) {
+    throw new Error('full_developer requires picker acknowledgement; run /preset_agent and confirm the preset')
+  }
+
+  const info = ctx.ui.info
+  const profile = info?.profile_name?.trim()
+
+  if (profile && !REPLAYABLE_PROVIDER_PROFILES.has(profile)) {
+    const reason =
+      profile === CUSTOM_PROVIDER_PROFILE
+        ? 'custom provider sessions'
+        : `provider profile "${profile}"`
+
+    throw new Error(
+      `/preset_agent cannot replay ${reason} yet; start a new configured session from /sessions +new`
+    )
+  }
+
+  return {
+    ...params,
+    cwd: info?.cwd || params.cwd,
+    model: info?.model || params.model,
+    provider_profile: profile || params.provider_profile
+  }
+}
+
+const switchPresetAgent = (arg: string, ctx: SlashRunCtx) => {
+  if (ctx.session.guardBusySessionSwitch('switch presets')) {
+    return
+  }
+
+  const trimmed = arg.trim()
+
+  if (!trimmed) {
+    return patchOverlayState(state => openModelPickerOverlay(state, 'presetAgent'))
+  }
+
+  let createParams: SessionCreateParams
+
+  try {
+    createParams = presetAgentCreateParams(trimmed, ctx)
+  } catch (e: unknown) {
+    return ctx.transcript.sys(`error: ${rpcErrorMessage(e)}`)
+  }
+
+  const hasConversation = hasConversationMessages(ctx.local.getHistoryItems())
+  const label = presetDisplay(createParams.preset)
+  const result = hasConversation
+    ? ctx.session.newLiveSession(`preset runtime boundary started: ${label}`, undefined, createParams)
+    : ctx.session.newSession(`preset session started: ${label}`, undefined, createParams)
+
+  if (result && typeof result === 'object' && 'then' in result) {
+    void result.catch((e: unknown) => ctx.transcript.sys(`error: ${rpcErrorMessage(e)}`))
+  }
 }
 
 export const sessionCommands: SlashCommand[] = [
@@ -185,6 +269,14 @@ export const sessionCommands: SlashCommand[] = [
 
       switchModel()
     }
+  },
+
+  {
+    aliases: ['preset'],
+    help: 'switch Raygent preset through a new runtime boundary',
+    name: 'preset_agent',
+    run: switchPresetAgent,
+    usage: '/preset_agent <preset>'
   },
 
   {

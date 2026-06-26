@@ -156,6 +156,7 @@ export function FloatingOverlays({
             gw={gw}
             onCancel={() => patchOverlayState({ modelPicker: false })}
             onSelect={onModelSelect}
+            presetOnly={overlay.modelPicker ? overlay.modelPicker.mode === 'presetAgent' : false}
             sessionId={sid}
             t={theme}
           />
