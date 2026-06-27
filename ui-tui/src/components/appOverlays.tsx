@@ -95,6 +95,7 @@ export function FloatingOverlays({
   compIdx,
   completions,
   onActiveSessionSelect,
+  onActiveSessionRecover,
   onActiveSessionClose,
   onModelSelect,
   onNewLiveSession,
@@ -106,6 +107,7 @@ export function FloatingOverlays({
   | 'compIdx'
   | 'completions'
   | 'onActiveSessionSelect'
+  | 'onActiveSessionRecover'
   | 'onActiveSessionClose'
   | 'onModelSelect'
   | 'onNewLiveSession'
@@ -141,6 +143,7 @@ export function FloatingOverlays({
             onClose={onActiveSessionClose}
             onNew={onNewLiveSession}
             onNewPrompt={onNewPromptSession}
+            onRecover={onActiveSessionRecover}
             onSelect={onActiveSessionSelect}
             t={theme}
           />

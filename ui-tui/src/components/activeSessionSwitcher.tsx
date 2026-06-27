@@ -124,9 +124,6 @@ export const catalogRuntimeLabel = (item: SessionListItem) => {
   return item.source === 'catalog' ? 'catalog' : 'history'
 }
 
-export const catalogResumeStagedMessage = (item: SessionListItem) =>
-  `recoverable resume is staged for this ${catalogStatusLabel(item)} catalog row`
-
 /** Drop already-live sessions from the catalog history list (dedupe by id/key). */
 export const catalogHistory = (history: readonly SessionListItem[], live: readonly SessionActiveItem[]) => {
   const liveIds = new Set(live.flatMap(s => [s.id, s.session_key].filter(Boolean)))
@@ -137,8 +134,10 @@ export const catalogHistory = (history: readonly SessionListItem[], live: readon
 export const catalogRowContextHintSegments: OrchestratorHintSegment[] = [
   { role: 'label', text: 'Catalog:' },
   { role: 'text', text: ' ' },
+  { role: 'hotkey', text: 'Enter' },
+  { role: 'text', text: ' recover · ' },
   { role: 'hotkey', text: 'd' },
-  { role: 'text', text: ' delete · recovery staged' }
+  { role: 'text', text: ' delete' }
 ]
 
 export type OrchestratorHintRole = 'hotkey' | 'label' | 'text'
@@ -346,6 +345,7 @@ export function ActiveSessionSwitcher({
   onClose,
   onNew,
   onNewPrompt,
+  onRecover,
   onSelect,
   t
 }: ActiveSessionSwitcherProps) {
@@ -601,7 +601,7 @@ export function ActiveSessionSwitcher({
         const row = history[index - 1 - items.length]
         setSel(clamped)
         if (row) {
-          setErr(catalogResumeStagedMessage(row))
+          onRecover(row.id)
         }
 
         return
@@ -609,7 +609,7 @@ export function ActiveSessionSwitcher({
 
       setSel(0)
     },
-    [history, items, onSelect, rowKind, total]
+    [history, items, onRecover, onSelect, rowKind, total]
   )
 
   const selectedKind = rowKind(sel)
@@ -710,7 +710,9 @@ export function ActiveSessionSwitcher({
       }
 
       if (selectedKind === 'history' && history[sel - 1 - items.length]) {
-        return setErr(catalogResumeStagedMessage(history[sel - 1 - items.length]!))
+        const row = history[sel - 1 - items.length]!
+
+        return onRecover(row.id)
       }
     }
   })
@@ -968,6 +970,7 @@ interface ActiveSessionSwitcherProps {
   onClose: (id: string) => Promise<null | SessionCloseResponse>
   onNew: (modelArg?: string) => Promise<null | string> | null | string | void
   onNewPrompt: (prompt: string, modelArg?: string) => void
+  onRecover: (id: string) => void
   onSelect: (id: string) => void
   t: Theme
 }

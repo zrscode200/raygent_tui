@@ -412,6 +412,7 @@ export interface AppOverlaysProps {
   onApprovalChoice: (choice: string) => void
   onClarifyAnswer: (value: string) => void
   onActiveSessionSelect: (sessionId: string) => void
+  onActiveSessionRecover: (sessionId: string) => void
   onActiveSessionClose: (sessionId: string) => Promise<null | SessionCloseResponse>
   onModelSelect: (value: string) => void
   onNewLiveSession: (modelArg?: string) => void

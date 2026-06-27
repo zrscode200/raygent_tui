@@ -260,6 +260,7 @@ const ComposerPane = memo(function ComposerPane({
           compIdx={composer.compIdx}
           completions={composer.completions}
           onActiveSessionClose={actions.closeLiveSession}
+          onActiveSessionRecover={actions.resumeById}
           onActiveSessionSelect={actions.activateLiveSession}
           onModelSelect={actions.onModelSelect}
           onNewLiveSession={actions.newLiveSession}

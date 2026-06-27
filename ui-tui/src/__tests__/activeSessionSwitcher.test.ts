@@ -4,7 +4,7 @@ import {
   activeSessionCountLabel,
   canTypeOrchestratorPrompt,
   catalogHistory,
-  catalogResumeStagedMessage,
+  catalogRowContextHintSegments,
   catalogRuntimeLabel,
   catalogStatusLabel,
   catalogStatusText,
@@ -221,7 +221,7 @@ describe('unified Sessions overlay helpers', () => {
     expect(relativeSessionAge(0)).toBe('')
   })
 
-  it('formats catalog rows as staged product records, not recovered sessions', () => {
+  it('formats catalog rows as recoverable product records, not fake live sessions', () => {
     const nowSec = Math.floor(Date.now() / 1000)
     const row = {
       id: 'catalog-session',
@@ -240,9 +240,7 @@ describe('unified Sessions overlay helpers', () => {
     expect(catalogStatusLabel(row)).toBe('recovery staged')
     expect(catalogStatusText(row)).toBe('recovery staged today')
     expect(catalogRuntimeLabel(row)).toBe('deepseek-v4-flash')
-    expect(catalogResumeStagedMessage(row)).toBe(
-      'recoverable resume is staged for this recovery staged catalog row'
-    )
+    expect(catalogRowContextHintSegments.map(s => s.text).join('')).toBe('Catalog: Enter recover · d delete')
   })
 
   it('falls back to preset, provider, or catalog labels for catalog runtime cells', () => {
