@@ -265,13 +265,22 @@ export interface SessionActivateResponse {
   status?: LiveSessionStatus
 }
 
+export type SessionCatalogStatus = 'cataloged' | 'closed' | 'deleted' | 'live' | 'recovery_staged' | string
+
 export interface SessionListItem {
   id: string
+  last_active?: number
   message_count: number
+  model?: string
   preview: string
+  provider_profile?: string
+  runtime_profile?: Record<string, unknown>
+  session_key?: string
   source?: string
   started_at: number
+  status?: SessionCatalogStatus
   title: string
+  workspace_profile_hash?: string
 }
 
 export interface SessionListResponse {

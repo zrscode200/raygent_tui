@@ -3,6 +3,11 @@ import { describe, expect, it } from 'vitest'
 import {
   activeSessionCountLabel,
   canTypeOrchestratorPrompt,
+  catalogHistory,
+  catalogResumeStagedMessage,
+  catalogRuntimeLabel,
+  catalogStatusLabel,
+  catalogStatusText,
   clampOrchestratorSelection,
   closeFallbackAfterClose,
   currentSessionSelectionIndex,
@@ -22,7 +27,6 @@ import {
   orchestratorRowClickAction,
   orchestratorVisibleRowIndexes,
   relativeSessionAge,
-  resumableHistory,
   selectedSessionRowStyle,
   sessionRowKindAt,
   sessionsCountLabel
@@ -189,22 +193,22 @@ describe('unified Sessions overlay helpers', () => {
     expect(sessionRowKindAt(1, 0)).toBe('history')
   })
 
-  it('drops already-live sessions from the resumable history (dedupe by id)', () => {
+  it('drops already-live sessions from the catalog history (dedupe by id and session key)', () => {
     const history = [
       { id: 'a', message_count: 1, preview: '', started_at: 0, title: 'A' },
-      { id: 'b', message_count: 2, preview: '', started_at: 0, title: 'B' },
+      { id: 'stored-b', message_count: 2, preview: '', session_key: 'b', started_at: 0, title: 'B' },
       { id: 'c', message_count: 3, preview: '', started_at: 0, title: 'C' }
     ] satisfies SessionListItem[]
 
     const live = [{ id: 'b', status: 'idle' }] satisfies SessionActiveItem[]
 
-    expect(resumableHistory(history, live).map(h => h.id)).toEqual(['a', 'c'])
-    expect(resumableHistory(history, []).map(h => h.id)).toEqual(['a', 'b', 'c'])
+    expect(catalogHistory(history, live).map(h => h.id)).toEqual(['a', 'c'])
+    expect(catalogHistory(history, []).map(h => h.id)).toEqual(['a', 'stored-b', 'c'])
   })
 
-  it('labels live + resumable counts compactly', () => {
-    expect(sessionsCountLabel(0, 0)).toBe('0 live · 0 resumable')
-    expect(sessionsCountLabel(2, 7)).toBe('2 live · 7 resumable')
+  it('labels live + catalog counts compactly', () => {
+    expect(sessionsCountLabel(0, 0)).toBe('0 live · 0 cataloged')
+    expect(sessionsCountLabel(2, 7)).toBe('2 live · 7 cataloged')
   })
 
   it('renders relative session age, blank when unknown', () => {
@@ -215,5 +219,62 @@ describe('unified Sessions overlay helpers', () => {
     expect(relativeSessionAge(nowSec - 3 * 86400)).toBe('3d ago')
     expect(relativeSessionAge(undefined)).toBe('')
     expect(relativeSessionAge(0)).toBe('')
+  })
+
+  it('formats catalog rows as staged product records, not recovered sessions', () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const row = {
+      id: 'catalog-session',
+      last_active: nowSec,
+      message_count: 4,
+      model: 'deepseek/deepseek-v4-flash',
+      preview: 'latest assistant preview',
+      provider_profile: 'deepseek',
+      runtime_profile: { preset: 'long_running_task' },
+      source: 'catalog',
+      started_at: nowSec - 3600,
+      status: 'recovery_staged',
+      title: 'Catalog session'
+    } satisfies SessionListItem
+
+    expect(catalogStatusLabel(row)).toBe('recovery staged')
+    expect(catalogStatusText(row)).toBe('recovery staged today')
+    expect(catalogRuntimeLabel(row)).toBe('deepseek-v4-flash')
+    expect(catalogResumeStagedMessage(row)).toBe(
+      'recoverable resume is staged for this recovery staged catalog row'
+    )
+  })
+
+  it('falls back to preset, provider, or catalog labels for catalog runtime cells', () => {
+    expect(
+      catalogRuntimeLabel({
+        id: 'preset',
+        message_count: 0,
+        preview: '',
+        runtime_profile: { preset: 'full_developer' },
+        started_at: 1,
+        title: 'Preset'
+      })
+    ).toBe('preset full-developer')
+    expect(
+      catalogRuntimeLabel({
+        id: 'provider',
+        message_count: 0,
+        preview: '',
+        provider_profile: 'openai',
+        started_at: 1,
+        title: 'Provider'
+      })
+    ).toBe('openai')
+    expect(
+      catalogRuntimeLabel({
+        id: 'catalog',
+        message_count: 0,
+        preview: '',
+        source: 'catalog',
+        started_at: 1,
+        title: 'Catalog'
+      })
+    ).toBe('catalog')
   })
 })

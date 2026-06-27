@@ -37,6 +37,14 @@ const STATUS_LABEL: Record<string, string> = {
   working: 'working'
 }
 
+const CATALOG_STATUS_LABEL: Record<string, string> = {
+  cataloged: 'cataloged',
+  closed: 'closed',
+  deleted: 'deleted',
+  live: 'live',
+  recovery_staged: 'recovery staged'
+}
+
 const DRAFT_MODEL_VALUE_FLAGS = new Set(['--context', '--overlay', '--overlays', '--permission-mode', '--preset', '--provider', '--tools'])
 
 const CTRL_OFFSET = 96
@@ -49,15 +57,15 @@ export const fixedSessionColumnStyle = () => ({ flexShrink: 0 })
 export const activeSessionCountLabel = (count: number) =>
   `${count} live ${count === 1 ? 'session' : 'sessions'}`
 
-export const sessionsCountLabel = (liveCount: number, resumableCount: number) =>
-  `${liveCount} live · ${resumableCount} resumable`
+export const sessionsCountLabel = (liveCount: number, catalogCount: number) =>
+  `${liveCount} live · ${catalogCount} cataloged`
 
 export type SessionRowKind = 'history' | 'live' | 'new'
 
 /**
  * Map a flat row index into the merged Sessions list to its kind. Rows are
  * ordered [new][live…][history…] — the "+ new" row is pinned first so it is
- * always visible no matter how long the resumable history grows.
+ * always visible no matter how long the catalog history grows.
  */
 export const sessionRowKindAt = (index: number, liveCount: number): SessionRowKind => {
   if (index <= 0) {
@@ -85,20 +93,52 @@ export const relativeSessionAge = (ts?: number) => {
   return `${Math.floor(days)}d ago`
 }
 
-/** Drop already-live sessions from the resumable history list (dedupe by id). */
-export const resumableHistory = (history: readonly SessionListItem[], live: readonly SessionActiveItem[]) => {
-  const liveIds = new Set(live.map(s => s.id))
+export const catalogStatusLabel = (item: SessionListItem) => {
+  const status = item.status || 'cataloged'
 
-  return history.filter(h => !liveIds.has(h.id))
+  return CATALOG_STATUS_LABEL[status] ?? status.replace(/_/g, ' ')
 }
 
-export const resumeRowContextHintSegments: OrchestratorHintSegment[] = [
-  { role: 'label', text: 'Resumable:' },
+export const catalogStatusText = (item: SessionListItem) => {
+  const age = relativeSessionAge(item.last_active ?? item.started_at)
+  const status = catalogStatusLabel(item)
+
+  return age ? `${status} ${age}` : status
+}
+
+export const catalogRuntimeLabel = (item: SessionListItem) => {
+  if (item.model) {
+    return shortModel(item.model)
+  }
+
+  const preset = item.runtime_profile?.preset
+
+  if (typeof preset === 'string' && preset.trim()) {
+    return `preset ${preset.replace(/_/g, '-')}`
+  }
+
+  if (item.provider_profile) {
+    return item.provider_profile
+  }
+
+  return item.source === 'catalog' ? 'catalog' : 'history'
+}
+
+export const catalogResumeStagedMessage = (item: SessionListItem) =>
+  `recoverable resume is staged for this ${catalogStatusLabel(item)} catalog row`
+
+/** Drop already-live sessions from the catalog history list (dedupe by id/key). */
+export const catalogHistory = (history: readonly SessionListItem[], live: readonly SessionActiveItem[]) => {
+  const liveIds = new Set(live.flatMap(s => [s.id, s.session_key].filter(Boolean)))
+
+  return history.filter(h => !liveIds.has(h.id) && !liveIds.has(h.session_key ?? ''))
+}
+
+export const catalogRowContextHintSegments: OrchestratorHintSegment[] = [
+  { role: 'label', text: 'Catalog:' },
   { role: 'text', text: ' ' },
-  { role: 'hotkey', text: 'Enter' },
-  { role: 'text', text: ' resume · ' },
   { role: 'hotkey', text: 'd' },
-  { role: 'text', text: ' delete' }
+  { role: 'text', text: ' delete · recovery staged' }
 ]
 
 export type OrchestratorHintRole = 'hotkey' | 'label' | 'text'
@@ -306,7 +346,6 @@ export function ActiveSessionSwitcher({
   onClose,
   onNew,
   onNewPrompt,
-  onResume,
   onSelect,
   t
 }: ActiveSessionSwitcherProps) {
@@ -327,7 +366,7 @@ export function ActiveSessionSwitcher({
   const [deleting, setDeleting] = useState(false)
   const initialSelectionAppliedRef = useRef(false)
   // Holds the RAW `session.list` results (pre-dedupe). The quiet 1.5s poll
-  // re-derives the resumable list from this against the latest live set, so a
+  // re-derives the catalog list from this against the latest live set, so a
   // session that was hidden while live reappears in history once it closes —
   // without re-querying the DB. Only refreshed on a full (includeHistory) load.
   const rawHistoryRef = useRef<SessionListItem[]>([])
@@ -351,7 +390,7 @@ export function ActiveSessionSwitcher({
 
   const load = useCallback(
     // `quiet` skips the loading spinner (used by the live-status poll);
-    // `includeHistory` re-queries the resumable DB list (skipped on the 1.5s
+    // `includeHistory` re-queries the catalog list (skipped on the 1.5s
     // poll, which only needs fresh live-session status).
     async (quiet = false, includeHistory = true) => {
       if (!quiet) {
@@ -361,7 +400,7 @@ export function ActiveSessionSwitcher({
       try {
         // Fetch independently (allSettled) so a failing session.list can't
         // wipe the live-session list: live sessions still render and the
-        // resumable history degrades on its own.
+        // catalog history degrades on its own.
         const [liveRes, histRes] = await Promise.allSettled([
           gw.request<SessionActiveListResponse>('session.active_list', {
             current_session_id: currentSessionId
@@ -380,7 +419,7 @@ export function ActiveSessionSwitcher({
         const next = r.sessions ?? []
 
         // Surface a garbled/failed session.list rather than silently blanking
-        // the resumable section; keep the last good raw history so a transient
+        // the catalog section; keep the last good raw history so a transient
         // failure doesn't wipe it.
         let histError = ''
 
@@ -394,11 +433,11 @@ export function ActiveSessionSwitcher({
               histError = 'invalid response: session.list'
             }
           } else {
-            histError = 'could not load resumable sessions'
+            histError = 'could not load catalog sessions'
           }
         }
 
-        const hist = resumableHistory(rawHistoryRef.current, next)
+        const hist = catalogHistory(rawHistoryRef.current, next)
         const initializeSelection = !initialSelectionAppliedRef.current
         initialSelectionAppliedRef.current = true
         const maxSel = next.length + hist.length // == total - 1 (new row is index 0)
@@ -559,15 +598,18 @@ export function ActiveSessionSwitcher({
       }
 
       if (kind === 'history') {
+        const row = history[index - 1 - items.length]
         setSel(clamped)
-        onResume(history[index - 1 - items.length]!.id)
+        if (row) {
+          setErr(catalogResumeStagedMessage(row))
+        }
 
         return
       }
 
       setSel(0)
     },
-    [history, items, onResume, onSelect, rowKind, total]
+    [history, items, onSelect, rowKind, total]
   )
 
   const selectedKind = rowKind(sel)
@@ -634,7 +676,7 @@ export function ActiveSessionSwitcher({
       return
     }
 
-    // `d` arms deletion on a resumable history row. (On the New row `d` is
+    // `d` arms deletion on a catalog history row. (On the New row `d` is
     // captured by the prompt's TextInput, so it never reaches here.)
     if (lower === 'd' && !key.ctrl && selectedKind === 'history') {
       setConfirmDelete(history[sel - 1 - items.length]?.id ?? null)
@@ -668,7 +710,7 @@ export function ActiveSessionSwitcher({
       }
 
       if (selectedKind === 'history' && history[sel - 1 - items.length]) {
-        return onResume(history[sel - 1 - items.length]!.id)
+        return setErr(catalogResumeStagedMessage(history[sel - 1 - items.length]!))
       }
     }
   })
@@ -768,6 +810,7 @@ export function ActiveSessionSwitcher({
         if (kind === 'history') {
           const h = history[i - 1 - items.length]!
           const pendingDelete = confirmDelete === h.id
+          const sessionLabel = h.session_key || h.id
           const title = pendingDelete
             ? 'press d again to delete'
             : deleting && selected
@@ -794,19 +837,19 @@ export function ActiveSessionSwitcher({
 
               <Box {...fixedSessionColumnStyle()} width={11}>
                 <Text bold={selected} color={rowTextColor ?? t.color.muted} wrap="truncate-end">
-                  {h.id}
+                  {sessionLabel}
                 </Text>
               </Box>
 
               <Box {...fixedSessionColumnStyle()} width={11}>
                 <Text color={rowTextColor ?? t.color.muted} wrap="truncate-end">
-                  {relativeSessionAge(h.started_at)}
+                  {catalogStatusText(h)}
                 </Text>
               </Box>
 
               <Box {...fixedSessionColumnStyle()} width={18}>
                 <Text color={rowTextColor ?? t.color.muted} wrap="truncate-end">
-                  {h.message_count} msgs
+                  {catalogRuntimeLabel(h)}
                 </Text>
               </Box>
 
@@ -899,7 +942,7 @@ export function ActiveSessionSwitcher({
       ) : (
         <Box flexDirection="column" marginTop={1}>
           <OrchestratorHintText
-            segments={selectedKind === 'history' ? resumeRowContextHintSegments : orchestratorContextHintSegments(false)}
+            segments={selectedKind === 'history' ? catalogRowContextHintSegments : orchestratorContextHintSegments(false)}
             t={t}
           />
           <Text color={t.color.muted} wrap="truncate-end">
@@ -925,7 +968,6 @@ interface ActiveSessionSwitcherProps {
   onClose: (id: string) => Promise<null | SessionCloseResponse>
   onNew: (modelArg?: string) => Promise<null | string> | null | string | void
   onNewPrompt: (prompt: string, modelArg?: string) => void
-  onResume: (id: string) => void
   onSelect: (id: string) => void
   t: Theme
 }

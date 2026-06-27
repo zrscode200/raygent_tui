@@ -99,7 +99,6 @@ export function FloatingOverlays({
   onModelSelect,
   onNewLiveSession,
   onNewPromptSession,
-  onResumeSelect,
   pagerPageSize
 }: Pick<
   AppOverlaysProps,
@@ -111,7 +110,6 @@ export function FloatingOverlays({
   | 'onModelSelect'
   | 'onNewLiveSession'
   | 'onNewPromptSession'
-  | 'onResumeSelect'
   | 'pagerPageSize'
 >) {
   const { gw } = useGateway()
@@ -143,7 +141,6 @@ export function FloatingOverlays({
             onClose={onActiveSessionClose}
             onNew={onNewLiveSession}
             onNewPrompt={onNewPromptSession}
-            onResume={onResumeSelect}
             onSelect={onActiveSessionSelect}
             t={theme}
           />

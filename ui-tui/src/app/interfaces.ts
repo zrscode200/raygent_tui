@@ -416,7 +416,6 @@ export interface AppOverlaysProps {
   onModelSelect: (value: string) => void
   onNewLiveSession: (modelArg?: string) => void
   onNewPromptSession: (prompt: string, modelArg?: string) => void
-  onResumeSelect: (sessionId: string) => void
   onSecretSubmit: (value: string) => void
   onSudoSubmit: (pw: string) => void
   pagerPageSize: number
