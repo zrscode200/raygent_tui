@@ -5,6 +5,9 @@ harness. The active product direction is the RTUIH line on the current
 development branch: an Ink/TypeScript terminal interface backed by a thin
 Python gateway over the Raygent SDK.
 
+For the operator walkthrough, launch flow, provider setup, preset workflow, and
+troubleshooting, see [the user manual](docs/user-manual.md).
+
 The TUI is a product shell. Raygent remains the runtime/kernel owner for model
 calls, sessions, tools, permissions, transcripts, task output, and future
 runtime identity facts. The gateway translates between the Ink UI protocol and
@@ -106,6 +109,9 @@ Still staged after the RTUIH-011 stream work:
   path.
 
 ## Running Locally
+
+The complete operator path is in [docs/user-manual.md](docs/user-manual.md).
+The short local source-checkout path is:
 
 From the repository root:
 

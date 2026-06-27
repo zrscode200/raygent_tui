@@ -4,6 +4,10 @@ React + Ink terminal UI for Raygent. TypeScript owns the screen. The Python
 gateway owns the bridge to Raygent SDK sessions; Raygent owns model calls, tool
 execution, permission policy, and runtime truth.
 
+Operator setup and daily-use guidance live in
+[`../docs/user-manual.md`](../docs/user-manual.md). This file focuses on the
+Ink UI architecture and protocol details.
+
 Preferred local launch is through the Python package after building the Ink
 bundle:
 

@@ -1,0 +1,274 @@
+# Raygent TUI User Manual
+
+This manual covers the current RTUIH Raygent TUI: an Ink terminal UI backed by
+a thin Python gateway over the Raygent SDK.
+
+The TUI is a product shell. Raygent owns the agent runtime, model calls, tool
+execution, permission policy, transcripts, task output, and future durable
+runtime identity. The TUI owns the terminal interaction model, local session
+selection, prompt composer, picker overlays, and safe display of Raygent events.
+
+This is a local source-checkout workflow today. Published wheel or pipx-style
+packaging is still staged.
+
+## Quick Start
+
+From the Raygent TUI repository:
+
+```bash
+cd /path/to/raygent_TUI
+cd ui-tui
+npm install
+npm run build
+cd ..
+.venv/bin/raygent doctor
+```
+
+If the Python environment is missing or stale, refresh it from the repository
+root:
+
+```bash
+uv sync --group sdk-smoke --python 3.12
+```
+
+The `sdk-smoke` group expects Raygent to be available from the sibling checkout
+configured in `pyproject.toml` (`../raygent`) unless your environment already
+provides `raygent_harness`.
+
+Open the TUI from the project directory you want Raygent to operate in:
+
+```bash
+cd /path/to/your/workspace
+/path/to/raygent_TUI/.venv/bin/raygent
+```
+
+You can also select the workspace explicitly:
+
+```bash
+/path/to/raygent_TUI/.venv/bin/raygent --cwd /path/to/your/workspace
+```
+
+`raygent doctor` does not start the TUI. It checks the app root, workspace cwd,
+Node version, built Ink bundle, gateway Python, `tui_gateway`, and
+`raygent_harness` importability.
+
+## Provider Setup
+
+By default, Raygent TUI uses a no-network fake provider for local development.
+For a real provider, keep credentials outside the UI.
+
+From the Raygent TUI repository:
+
+```bash
+cp .env.example .env
+```
+
+Fill only the key you need:
+
+```text
+DEEPSEEK_API_KEY=...
+OPENAI_API_KEY=...
+ANTHROPIC_API_KEY=...
+```
+
+`.env` is ignored by git. The `raygent` launcher points the gateway at the TUI
+repo `.env` even when you launch from another workspace directory. To use a
+different env file:
+
+```bash
+RAYGENT_TUI_ENV_FILE=/path/to/private.env /path/to/raygent_TUI/.venv/bin/raygent
+```
+
+The picker may show env-var names and missing/present readiness state, but it
+does not display secret values or save/delete provider keys.
+
+## Starting A Real Session
+
+The preferred flow is picker-first:
+
+1. Launch `raygent` from the workspace directory.
+2. Enter `/sessions`.
+3. Choose the `+new` row in the sessions overlay.
+4. Pick a provider, such as DeepSeek, OpenAI, or Anthropic.
+5. Pick a model.
+6. Pick a Raygent preset.
+7. Send a normal chat prompt with `Enter`.
+
+The typed equivalent is:
+
+```text
+/sessions new deepseek-v4-flash --provider deepseek --preset chat
+```
+
+After the new session is created, type your prompt normally and press `Enter`.
+
+Important command detail:
+
+- Bare `/sessions` opens the overlay.
+- The overlay has a visible `+new` row.
+- The typed command is `/sessions new ...`, not `/sessions +new`.
+
+## Presets
+
+Raygent presets are creation-time runtime shapes owned by Raygent. The current
+TUI exposes them as session choices.
+
+Useful presets today:
+
+- `chat`: normal chat, no project tools by default.
+- `long_running_task`: project-oriented long task intent with staged recovery
+  and task-output browsing still called out honestly.
+- `full_developer`: developer preset with higher authority; requires explicit
+  acknowledgement and the permission bridge before construction.
+
+Use `/preset_agent` to change the Raygent preset after a session exists:
+
+```text
+/preset_agent
+```
+
+or:
+
+```text
+/preset_agent chat
+```
+
+Preset switching does not mutate a live Raygent runtime in place. It creates a
+new runtime boundary. Empty sessions are replaced with create-before-close
+behavior. Sessions that already have real user/assistant conversation create a
+new live Raygent session while keeping the previous live session available in
+the session switcher.
+
+The switch only replays facts the TUI safely knows: model, workspace cwd, and
+built-in provider profile. It does not automatically carry memory, task-output
+ownership, permission decisions, artifacts, or tool-call provenance.
+
+## Changing Models
+
+Use:
+
+```text
+/model
+```
+
+On an empty current session, selecting a provider/model can recreate that empty
+session with the selected runtime configuration.
+
+After real user/assistant conversation has started, `/model` is metadata-only.
+It updates the shell-facing label but does not rebuild the Raygent runtime,
+swap provider clients, or change the preset. Start a new session when you need
+a different provider/model attached to Raygent.
+
+## Daily Operation
+
+Main chat:
+
+- Type a prompt and press `Enter` to send.
+- Use `Shift+Enter`, `Alt+Enter`, or `\` followed by `Enter` for multiline
+  input.
+- Use `Ctrl+C` to interrupt an active run, clear a draft, or exit when idle.
+- Use `Ctrl+D` to exit only when the composer is empty.
+
+Useful slash commands:
+
+```text
+/help
+/sessions
+/model
+/preset_agent
+/details
+/logs
+/transcript
+/queue list
+/queue drop <n>
+/queue clear
+/editor
+/redraw
+```
+
+The event/activity lane is separate from the main chat. Main chat should stay
+focused on user prompts and assistant answers. Raygent activity such as
+streaming status, reasoning availability markers, compact-boundary notices, and
+tool lifecycle updates appears as turn activity.
+
+## Tools And Permissions
+
+The `Available Tools` area can show preset-derived tool policy even when
+Raygent has not exposed a concrete live tool inventory. Treat those rows as
+capability/policy facts, not proof that every listed tool has run.
+
+When a tool-enabled runtime asks for permission, the TUI can show a permission
+prompt backed by Raygent's permission handler. Current allow/deny decisions
+apply to the current request only. The TUI does not expose a
+`bypassPermissions` path and does not write persistent permission rules.
+
+## Troubleshooting
+
+`raygent: command not found`
+
+Use the full local path:
+
+```bash
+/path/to/raygent_TUI/.venv/bin/raygent
+```
+
+or activate the repo venv before launching.
+
+`doctor` says the Ink bundle is missing
+
+Rebuild:
+
+```bash
+cd /path/to/raygent_TUI/ui-tui
+npm run build
+```
+
+Provider row says the API key is missing
+
+Confirm the key is in the Raygent TUI repo `.env`, or set
+`RAYGENT_TUI_ENV_FILE` to the env file you want. Restart the TUI after changing
+the file.
+
+The session still uses the fake provider
+
+Provider/model choices must reach `session.create`. Use `/sessions`, choose
+`+new`, select the provider/model/preset, then chat. If the current session
+already has conversation, `/model` is metadata-only and will not rebuild the
+runtime.
+
+`/sessions` does not create a new session immediately
+
+That is expected. Bare `/sessions` opens the overlay. Select the `+new` row, or
+use typed `/sessions new <model> --provider <profile> --preset <preset>`.
+
+`full_developer` is blocked
+
+Use the picker path and confirm the full-developer acknowledgement. Typed
+commands cannot bypass that safety flow.
+
+## Verification Commands
+
+For source contributors:
+
+```bash
+.venv/bin/python -B -m unittest discover -s tests
+cd ui-tui && npm run typecheck
+cd ui-tui && npm run build
+cd ui-tui && npx vitest run
+git diff --check
+```
+
+Automated verification should remain fake/no-network unless a human operator
+explicitly runs a real-provider smoke.
+
+## Staged Work
+
+Still staged after RTUIH-012:
+
+- published install/release packaging beyond the local source checkout;
+- durable session history/recovery and persisted session catalog;
+- durable task-output/tool-result browsing beyond bounded stream summaries;
+- live hidden reasoning content or reasoning deltas beyond Raygent's safe
+  availability marker;
+- provider credential save/delete UI;
+- personal preset authoring/storage.
