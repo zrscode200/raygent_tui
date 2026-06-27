@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from tui_gateway.workspace_profile import resolve_workspace_profile
+
+
+class WorkspaceProfileTests(unittest.TestCase):
+    def test_missing_profile_returns_safe_empty_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / ".git").mkdir()
+            profile = resolve_workspace_profile(root)
+
+        self.assertTrue(profile.valid)
+        self.assertFalse(profile.config_present)
+        self.assertEqual(profile.session_defaults, {})
+        self.assertEqual(profile.instruction_files, ())
+        self.assertEqual(profile.payload()["valid"], True)
+
+    def test_valid_preset_profile_resolves_session_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [workspace]
+                name = "Clean Space"
+
+                [session]
+                provider_profile = "deepseek"
+                model = "deepseek-v4-pro"
+                preset = "long_running_task"
+                overlays = ["task_output", "recovery"]
+                """,
+            )
+            (root / "AGENTS.md").write_text("project instructions\n", encoding="utf-8")
+            nested = root / "subdir"
+            nested.mkdir()
+            profile = resolve_workspace_profile(nested)
+
+        self.assertTrue(profile.valid, profile.errors)
+        self.assertEqual(profile.name, "Clean Space")
+        self.assertEqual(
+            profile.session_defaults,
+            {
+                "model": "deepseek-v4-pro",
+                "overlays": ["task_output", "recovery"],
+                "preset": "long_running_task",
+                "provider_profile": "deepseek",
+            },
+        )
+        self.assertEqual(profile.instruction_files, ("AGENTS.md",))
+        self.assertEqual(profile.payload()["config_relpath"], ".raygent/project.toml")
+
+    def test_valid_manual_runtime_profile_resolves_nested_runtime_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [session]
+                provider_profile = "openai"
+                model = "gpt-5.5"
+
+                [runtime]
+                tools = "project"
+                context = "project"
+                permission_mode = "plan"
+                enable_bash = true
+                enable_goal_runtime = true
+                goal_runtime_install_on_create = true
+                """,
+            )
+            profile = resolve_workspace_profile(root)
+
+        self.assertTrue(profile.valid, profile.errors)
+        self.assertEqual(
+            profile.session_defaults,
+            {
+                "model": "gpt-5.5",
+                "provider_profile": "openai",
+                "runtime_profile": {
+                    "context": "project",
+                    "enable_bash": True,
+                    "enable_goal_runtime": True,
+                    "goal_runtime_install_on_create": True,
+                    "permission_mode": "plan",
+                    "tools": "project",
+                },
+            },
+        )
+        self.assertIn(
+            "workspace profile enables Raygent tools for new sessions",
+            profile.warnings,
+        )
+
+    def test_preset_and_manual_runtime_conflict_is_invalid(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [session]
+                preset = "chat"
+
+                [runtime]
+                context = "project"
+                """,
+            )
+            profile = resolve_workspace_profile(root)
+
+        self.assertFalse(profile.valid)
+        self.assertIn(
+            "workspace profile cannot combine session.preset with manual runtime defaults",
+            profile.errors,
+        )
+
+    def test_unsupported_keys_are_invalid(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [session]
+                provider_profile = "deepseek"
+                temperature = 0.2
+                """,
+            )
+            profile = resolve_workspace_profile(root)
+
+        self.assertFalse(profile.valid)
+        self.assertIn("session contains unsupported key: temperature", profile.errors)
+
+    def test_overlays_require_preset(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [session]
+                overlays = ["recovery"]
+                """,
+            )
+            profile = resolve_workspace_profile(root)
+
+        self.assertFalse(profile.valid)
+        self.assertIn("session.overlays requires session.preset", profile.errors)
+
+    def test_secret_like_fields_and_values_are_invalid(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [session]
+                provider_profile = "deepseek"
+                api_key = "sk-123456789"
+                model = "sk-abcdefgh"
+                """,
+            )
+            profile = resolve_workspace_profile(root)
+
+        self.assertFalse(profile.valid)
+        self.assertIn("profile.session.api_key looks like a secret field", profile.errors)
+        self.assertIn("profile.session.api_key looks like a secret value", profile.errors)
+        self.assertIn("profile.session.model looks like a secret value", profile.errors)
+
+    def test_instruction_file_presence_detects_local_files_and_rule_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / ".git").mkdir()
+            (root / "AGENTS.md").write_text("rules\n", encoding="utf-8")
+            (root / "CLAUDE.local.md").write_text("local\n", encoding="utf-8")
+            (root / ".claude" / "rules").mkdir(parents=True)
+            nested = root / "nested"
+            nested.mkdir()
+
+            profile = resolve_workspace_profile(nested)
+
+        self.assertTrue(profile.valid)
+        self.assertEqual(
+            profile.instruction_files,
+            ("AGENTS.md", "CLAUDE.local.md", ".claude/rules"),
+        )
+
+    def test_full_developer_is_not_a_workspace_auto_default(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [session]
+                preset = "full_developer"
+                """,
+            )
+            profile = resolve_workspace_profile(root)
+
+        self.assertFalse(profile.valid)
+        self.assertIn(
+            "session.preset must be one of: chat, long_running_task",
+            profile.errors,
+        )
+
+
+def _write_profile(root: Path, text: str) -> None:
+    profile_dir = root / ".raygent"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    (profile_dir / "project.toml").write_text(text, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    unittest.main()
