@@ -174,6 +174,9 @@ The typed equivalent for a new provider-backed session is:
 /sessions new deepseek-v4-flash --provider deepseek --preset chat
 ```
 
+DeepSeek currently advertises both `deepseek-v4-flash` and `deepseek-v4-pro`;
+use the same command shape with `deepseek-v4-pro` when you want the Pro model.
+
 After that command creates the new live session, enter the prompt normally.
 The manual typed runtime flags (`--tools`, `--context`, `--permission-mode`,
 `--enable-bash`, and GoalRuntime flags) remain accepted for compatibility, but

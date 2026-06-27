@@ -28,12 +28,13 @@ SDKMessageCallback = Callable[[object], None]
 KernelEventCallback = Callable[[object], None]
 SDKStreamEventCallback = Callable[[object], None]
 
-_FALLBACK_PROVIDER_PROFILES: dict[str, dict[str, str | None]] = {
+_FALLBACK_PROVIDER_PROFILES: dict[str, dict[str, object]] = {
     "custom": {
         "credential_hint": None,
         "default_model": None,
         "default_provider": None,
         "label": "Custom provider",
+        "models": (),
         "provider_sdk_policy": "operator-owned",
     },
     "deepseek": {
@@ -41,6 +42,7 @@ _FALLBACK_PROVIDER_PROFILES: dict[str, dict[str, str | None]] = {
         "default_model": "deepseek-v4-flash",
         "default_provider": "raygent_tui.providers.deepseek:build_provider",
         "label": "DeepSeek",
+        "models": ("deepseek-v4-flash", "deepseek-v4-pro"),
         "provider_sdk_policy": "optional RTUI factory; lazy Anthropic-compatible SDK client",
     },
     "openai": {
@@ -48,6 +50,7 @@ _FALLBACK_PROVIDER_PROFILES: dict[str, dict[str, str | None]] = {
         "default_model": "gpt-5.5",
         "default_provider": "raygent_tui.providers.openai:build_provider",
         "label": "OpenAI",
+        "models": ("gpt-5.5",),
         "provider_sdk_policy": "optional RTUI factory; lazy OpenAI SDK client",
     },
     "anthropic": {
@@ -55,6 +58,7 @@ _FALLBACK_PROVIDER_PROFILES: dict[str, dict[str, str | None]] = {
         "default_model": "claude-sonnet-4-6",
         "default_provider": "raygent_tui.providers.anthropic:build_provider",
         "label": "Anthropic",
+        "models": ("claude-sonnet-4-6",),
         "provider_sdk_policy": "optional RTUI factory; lazy Anthropic SDK client",
     },
 }
@@ -877,6 +881,20 @@ def _default_model_for_provider_profile(provider_profile: str | None) -> str | N
     return _non_empty_str(profile.get("default_model"))
 
 
+def _models_for_provider_profile(profile: Mapping[str, object]) -> list[str]:
+    raw_models = profile.get("models")
+    models: list[str] = []
+    if isinstance(raw_models, (list, tuple)):
+        for raw_model in raw_models:
+            model = _non_empty_str(raw_model)
+            if model and model not in models:
+                models.append(model)
+    default_model = _non_empty_str(profile.get("default_model"))
+    if default_model and default_model not in models:
+        models.insert(0, default_model)
+    return models
+
+
 def _provider_from_ref(ref: str, config: Mapping[str, Any]) -> object:
     target = _load_ref(ref)
     if isinstance(target, type):
@@ -1304,18 +1322,18 @@ def _model_option_providers(
 ) -> list[dict[str, Any]]:
     providers: list[dict[str, Any]] = []
     for slug, profile in _provider_profiles().items():
-        default_model = profile.get("default_model")
-        credential_hint = profile.get("credential_hint")
-        provider_import = profile.get("default_provider")
+        default_model = _non_empty_str(profile.get("default_model"))
+        credential_hint = _non_empty_str(profile.get("credential_hint"))
+        provider_import = _non_empty_str(profile.get("default_provider"))
         readiness = _provider_readiness(slug, profile)
-        models = [default_model] if default_model else []
+        models = _models_for_provider_profile(profile)
         row: dict[str, Any] = {
             "authenticated": readiness["authenticated"],
             "credential_status": readiness["credential_status"],
             "dependency_status": readiness["dependency_status"],
-            "is_current": slug == current_profile or (not current_profile and default_model == current_model),
+            "is_current": slug == current_profile or (not current_profile and current_model in models),
             "models": models,
-            "name": profile.get("label") or slug,
+            "name": _non_empty_str(profile.get("label")) or slug,
             "provider_import_status": readiness["provider_import_status"],
             "ready": readiness["ready"],
             "setup_hint": readiness["setup_hint"],
@@ -1339,10 +1357,10 @@ def _model_option_providers(
 
 def _provider_readiness(
     slug: str,
-    profile: Mapping[str, str | None],
+    profile: Mapping[str, object],
 ) -> dict[str, Any]:
-    credential_hint = profile.get("credential_hint")
-    provider_import = profile.get("default_provider")
+    credential_hint = _non_empty_str(profile.get("credential_hint"))
+    provider_import = _non_empty_str(profile.get("default_provider"))
     credential_status = _credential_status(credential_hint)
     dependency_status = _dependency_status(slug)
     provider_import_status = _provider_import_status(provider_import)
@@ -1434,19 +1452,20 @@ def _provider_import_status(provider_import: str | None) -> str:
         return "missing"
 
 
-def _provider_profiles() -> dict[str, dict[str, str | None]]:
+def _provider_profiles() -> dict[str, dict[str, object]]:
     try:
         from raygent_tui.profiles import PROVIDER_PROFILES
     except ImportError:
         return _FALLBACK_PROVIDER_PROFILES
 
-    profiles: dict[str, dict[str, str | None]] = {}
+    profiles: dict[str, dict[str, object]] = {}
     for slug, profile in PROVIDER_PROFILES.items():
         profiles[slug] = {
             "credential_hint": profile.credential_hint,
             "default_model": profile.default_model,
             "default_provider": profile.default_provider,
             "label": profile.label,
+            "models": profile.models,
             "provider_sdk_policy": profile.provider_sdk_policy,
         }
     return profiles
@@ -1487,7 +1506,7 @@ def _parse_model_selection(value: object) -> _ParsedModelSelection:
 
     profiles = _provider_profiles()
     if provider is None and model in profiles:
-        default_model = profiles[model].get("default_model")
+        default_model = _non_empty_str(profiles[model].get("default_model"))
         if default_model:
             provider = model
             model = default_model

@@ -267,6 +267,18 @@ class ProviderFactoryTests(unittest.TestCase):
                 model,
             )
             self.assertEqual(provider.model_info(model).provider_id, provider_id)
+            if provider_id == "deepseek":
+                self.assertEqual(
+                    provider.resolve_model(
+                        deepseek.DEEPSEEK_PRO_MODEL,
+                        ModelResolveContext(),
+                    ),
+                    deepseek.DEEPSEEK_PRO_MODEL,
+                )
+                self.assertEqual(
+                    provider.model_info(deepseek.DEEPSEEK_PRO_MODEL).provider_id,
+                    "deepseek",
+                )
 
     @unittest.skipUnless(
         RAYGENT_AVAILABLE,

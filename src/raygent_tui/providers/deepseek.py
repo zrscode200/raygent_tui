@@ -10,6 +10,7 @@ from raygent_tui.providers.common import (
 DEEPSEEK_PROVIDER_IMPORT = "raygent_tui.providers.deepseek:build_provider"
 DEEPSEEK_ANTHROPIC_BASE_URL = "https://api.deepseek.com/anthropic"
 DEFAULT_DEEPSEEK_MODEL = "deepseek-v4-flash"
+DEEPSEEK_PRO_MODEL = "deepseek-v4-pro"
 
 
 def build_provider(
@@ -47,6 +48,14 @@ def build_provider(
                 protocol_id="anthropic_messages",
                 model_id=DEFAULT_DEEPSEEK_MODEL,
                 display_name="DeepSeek V4 Flash",
+                input_modalities=("text",),
+                output_modalities=("text",),
+            ),
+            ProviderModelEntry(
+                provider_id="deepseek",
+                protocol_id="anthropic_messages",
+                model_id=DEEPSEEK_PRO_MODEL,
+                display_name="DeepSeek V4 Pro",
                 input_modalities=("text",),
                 output_modalities=("text",),
             ),

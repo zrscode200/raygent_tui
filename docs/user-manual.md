@@ -100,6 +100,13 @@ The typed equivalent is:
 /sessions new deepseek-v4-flash --provider deepseek --preset chat
 ```
 
+DeepSeek currently advertises `deepseek-v4-flash` and `deepseek-v4-pro`. To use
+Pro directly:
+
+```text
+/sessions new deepseek-v4-pro --provider deepseek --preset chat
+```
+
 After the new session is created, type your prompt normally and press `Enter`.
 
 Important command detail:

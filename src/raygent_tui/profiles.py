@@ -16,6 +16,7 @@ class ProviderProfile:
     id: ProviderProfileId
     label: str
     default_model: str | None = None
+    models: tuple[str, ...] = ()
     default_provider: str | None = None
     credential_hint: str | None = None
     provider_sdk_policy: str = "operator-owned"
@@ -31,6 +32,7 @@ PROVIDER_PROFILES: dict[ProviderProfileId, ProviderProfile] = {
         id="deepseek",
         label="DeepSeek",
         default_model="deepseek-v4-flash",
+        models=("deepseek-v4-flash", "deepseek-v4-pro"),
         default_provider="raygent_tui.providers.deepseek:build_provider",
         credential_hint="DEEPSEEK_API_KEY",
         provider_sdk_policy="optional RTUI factory; lazy Anthropic-compatible SDK client",
@@ -39,6 +41,7 @@ PROVIDER_PROFILES: dict[ProviderProfileId, ProviderProfile] = {
         id="openai",
         label="OpenAI",
         default_model="gpt-5.5",
+        models=("gpt-5.5",),
         default_provider="raygent_tui.providers.openai:build_provider",
         credential_hint="OPENAI_API_KEY",
         provider_sdk_policy="optional RTUI factory; lazy OpenAI SDK client",
@@ -47,6 +50,7 @@ PROVIDER_PROFILES: dict[ProviderProfileId, ProviderProfile] = {
         id="anthropic",
         label="Anthropic",
         default_model="claude-sonnet-4-6",
+        models=("claude-sonnet-4-6",),
         default_provider="raygent_tui.providers.anthropic:build_provider",
         credential_hint="ANTHROPIC_API_KEY",
         provider_sdk_policy="optional RTUI factory; lazy Anthropic SDK client",

@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 
 from raygent_tui.profiles import (
+    PROVIDER_PROFILES,
     RaygentRuntimeProfile,
     provider_profile_choices,
     resolve_model_for_profile,
@@ -23,6 +24,12 @@ class RuntimeProfileTests(unittest.TestCase):
         self.assertEqual(
             resolve_model_for_profile("deepseek", "deepseek-chat"),
             "deepseek-chat",
+        )
+
+    def test_deepseek_profile_lists_flash_and_pro_models(self) -> None:
+        self.assertEqual(
+            PROVIDER_PROFILES["deepseek"].models,
+            ("deepseek-v4-flash", "deepseek-v4-pro"),
         )
 
     def test_openai_and_anthropic_profiles_supply_default_models(self) -> None:

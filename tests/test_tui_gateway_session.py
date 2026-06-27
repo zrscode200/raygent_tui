@@ -1497,7 +1497,8 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         providers = {provider["slug"]: provider for provider in result["result"]["providers"]}
         self.assertEqual(set(providers), {"custom", "deepseek", "openai", "anthropic"})
         self.assertEqual(result["result"]["model"], "raygent-gateway-fake")
-        self.assertEqual(providers["deepseek"]["models"], ["deepseek-v4-flash"])
+        self.assertEqual(providers["deepseek"]["models"], ["deepseek-v4-flash", "deepseek-v4-pro"])
+        self.assertEqual(providers["deepseek"]["total_models"], 2)
         self.assertEqual(providers["deepseek"]["key_env"], "DEEPSEEK_API_KEY")
         self.assertEqual(providers["deepseek"]["auth_type"], "external")
         self.assertFalse(providers["deepseek"]["ready"])
