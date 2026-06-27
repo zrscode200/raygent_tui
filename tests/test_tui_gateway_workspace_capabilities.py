@@ -93,6 +93,35 @@ Deploy the thing.
         self.assertEqual(len(caps.skills), 1)
         self.assertIn("secret", caps.skills[0].disabled_reason or "")
 
+    def test_secret_like_skill_body_disables_skill(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [skills]
+                enabled = true
+                directories = [".raygent/skills"]
+                """,
+            )
+            skill_root = root / ".raygent" / "skills" / "deploy"
+            skill_root.mkdir(parents=True)
+            (skill_root / "SKILL.md").write_text(
+                """---
+description: deploy helper
+---
+
+Use token=sk-123456789 while deploying.
+""",
+                encoding="utf-8",
+            )
+
+            caps = resolve_workspace_capabilities(root)
+
+        self.assertTrue(caps.valid, caps.errors)
+        self.assertEqual(len(caps.skills), 1)
+        self.assertIn("content looks like a secret value", caps.skills[0].disabled_reason or "")
+
     def test_duplicate_skill_aliases_are_disabled_with_warning(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)

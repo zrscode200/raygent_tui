@@ -1738,6 +1738,123 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(readiness["deepseek"]["dependency_status"], "available")
         self.assertFalse(readiness["deepseek"]["ready"])
 
+    def test_commands_catalog_lists_enabled_workspace_skills(self) -> None:
+        server = GatewayServer()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_workspace_profile(
+                root,
+                """
+                [skills]
+                enabled = true
+                directories = [".raygent/skills"]
+                """,
+            )
+            _write_workspace_skill(
+                root,
+                "review-notes",
+                "description: Turn notes into review findings.",
+                "Use the notes.",
+            )
+            catalog = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "commands.catalog",
+                    "params": {"cwd": str(root)},
+                }
+            )
+
+        result = catalog["result"]
+        self.assertEqual(result["skill_count"], 1)
+        self.assertEqual(result["pairs"], [["/review-notes", "Turn notes into review findings."]])
+        self.assertEqual(result["canon"], {"/review-notes": "/review-notes"})
+        self.assertEqual(result["categories"][0]["name"], "Workspace Skills")
+
+    def test_command_dispatch_renders_workspace_skill_without_absolute_path(self) -> None:
+        server = GatewayServer()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_workspace_profile(
+                root,
+                """
+                [skills]
+                enabled = true
+                directories = [".raygent/skills"]
+                """,
+            )
+            _write_workspace_skill(
+                root,
+                "brief",
+                "description: Brief a topic.",
+                "Topic: $ARGUMENTS\nSession: ${CLAUDE_SESSION_ID}\nDir: ${CLAUDE_SKILL_DIR}",
+            )
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "command.dispatch",
+                    "params": {
+                        "arg": "runtime catalogs",
+                        "cwd": str(root),
+                        "name": "brief",
+                        "session_id": "sid-123",
+                    },
+                }
+            )
+
+        result = response["result"]
+        self.assertEqual(result["type"], "skill")
+        self.assertEqual(result["name"], "brief")
+        self.assertIn("Topic: runtime catalogs", result["message"])
+        self.assertIn("Session: sid-123", result["message"])
+        self.assertIn("Base directory for this skill: .raygent/skills/brief", result["message"])
+        self.assertIn("Dir: .raygent/skills/brief", result["message"])
+        self.assertNotIn(str(root), result["message"])
+
+    def test_disabled_workspace_skills_are_not_cataloged_or_dispatched(self) -> None:
+        server = GatewayServer()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_workspace_profile(
+                root,
+                """
+                [skills]
+                enabled = true
+                directories = [".raygent/skills"]
+                """,
+            )
+            _write_workspace_skill(
+                root,
+                "deploy",
+                "description: deploy\nsecret: sk-123456789",
+                "Deploy.",
+            )
+            catalog = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "commands.catalog",
+                    "params": {"cwd": str(root)},
+                }
+            )
+            dispatch = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "command.dispatch",
+                    "params": {"cwd": str(root), "name": "deploy"},
+                }
+            )
+
+        self.assertEqual(catalog["result"]["skill_count"], 0)
+        self.assertEqual(catalog["result"]["pairs"], [])
+        self.assertEqual(dispatch["error"]["code"], -32004)
+        self.assertIn("not found or disabled", dispatch["error"]["message"])
+
     def test_complete_path_lists_matching_directory_entries_with_bounds(self) -> None:
         server = GatewayServer()
 
@@ -3162,6 +3279,20 @@ def _write_workspace_profile(root: Path, text: str) -> None:
     profile_dir = root / ".raygent"
     profile_dir.mkdir(parents=True, exist_ok=True)
     (profile_dir / "project.toml").write_text(text, encoding="utf-8")
+
+
+def _write_workspace_skill(
+    root: Path,
+    name: str,
+    frontmatter: str,
+    body: str,
+) -> None:
+    skill_root = root / ".raygent" / "skills" / name
+    skill_root.mkdir(parents=True, exist_ok=True)
+    (skill_root / "SKILL.md").write_text(
+        f"---\n{frontmatter}\n---\n\n{body}\n",
+        encoding="utf-8",
+    )
 
 
 if __name__ == "__main__":

@@ -23,6 +23,12 @@ from tui_gateway.rendering_events import (
 )
 from tui_gateway.permissions import GatewayPermissionBridge
 from tui_gateway.session import GatewaySessionManager
+from tui_gateway.workspace_capabilities import (
+    WorkspaceCapabilities,
+    WorkspaceSkillSummary,
+    render_workspace_skill_command,
+    resolve_workspace_capabilities,
+)
 
 GATEWAY_NAME = "raygent"
 PROTOCOL_VERSION = "0"
@@ -293,13 +299,10 @@ class GatewayServer:
             return _config_set(params)
 
         if method == "commands.catalog":
-            return {
-                "canon": {},
-                "categories": [],
-                "pairs": [],
-                "skill_count": 0,
-                "sub": {},
-            }
+            return _commands_catalog(params)
+
+        if method == "command.dispatch":
+            return _command_dispatch(params)
 
         if method == "complete.path":
             return _complete_path(params)
@@ -471,6 +474,88 @@ def _config_set(params: Mapping[str, Any]) -> dict[str, Any]:
         "value": value,
         "warning": f"config key {key!r} is local display metadata only in this gateway",
     }
+
+
+def _workspace_cwd(params: Mapping[str, Any]) -> str:
+    raw = params.get("cwd")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    for key in ("RAYGENT_TUI_WORKSPACE_CWD", "RAYGENT_CWD"):
+        value = os.environ.get(key)
+        if value and value.strip():
+            return value.strip()
+    return os.getcwd()
+
+
+def _commands_catalog(params: Mapping[str, Any]) -> dict[str, Any]:
+    caps = resolve_workspace_capabilities(_workspace_cwd(params))
+    rows = _workspace_skill_rows(caps)
+    canon: dict[str, str] = {}
+    pairs: list[list[str]] = []
+    sub: dict[str, list[str]] = {}
+    for skill, command, description in rows:
+        pairs.append([command, description])
+        canon[command] = command
+        aliases: list[str] = []
+        for alias in skill.aliases:
+            alias_command = f"/{alias}"
+            canon[alias_command] = command
+            aliases.append(alias_command)
+        if aliases:
+            sub[command] = aliases
+
+    categories: list[dict[str, object]] = []
+    if pairs:
+        categories.append({"name": "Workspace Skills", "pairs": pairs})
+
+    response: dict[str, Any] = {
+        "canon": canon,
+        "categories": categories,
+        "pairs": pairs,
+        "skill_count": len(pairs),
+        "sub": sub,
+    }
+    warning = _capability_warning(caps)
+    if warning:
+        response["warning"] = warning
+    return response
+
+
+def _command_dispatch(params: Mapping[str, Any]) -> dict[str, Any]:
+    name = params.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("command name is required")
+    arg = params.get("arg")
+    session_id = params.get("session_id")
+    command = render_workspace_skill_command(
+        _workspace_cwd(params),
+        arg=arg if isinstance(arg, str) else "",
+        name=name.strip(),
+        session_id=session_id if isinstance(session_id, str) else None,
+    )
+    return command.payload()
+
+
+def _workspace_skill_rows(
+    caps: WorkspaceCapabilities,
+) -> list[tuple[WorkspaceSkillSummary, str, str]]:
+    if not caps.skills_enabled or caps.errors:
+        return []
+    rows: list[tuple[WorkspaceSkillSummary, str, str]] = []
+    for skill in caps.skills:
+        if skill.disabled_reason or not skill.user_invocable:
+            continue
+        command = f"/{skill.name}"
+        description = skill.description or "Workspace skill"
+        rows.append((skill, command, description))
+    return rows
+
+
+def _capability_warning(caps: WorkspaceCapabilities) -> str | None:
+    messages = [*caps.errors[:3], *caps.warnings[:3]]
+    if not messages:
+        return None
+    return "; ".join(messages)
 
 
 def dispatch(req: Any) -> Optional[dict[str, Any]]:

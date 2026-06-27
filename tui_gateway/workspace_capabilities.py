@@ -21,6 +21,7 @@ DEFAULT_SKILL_DIRS = (".raygent/skills", ".claude/skills")
 DEFAULT_AGENT_DIRS = (".raygent/agents",)
 MAX_ITEMS = 100
 MAX_TEXT = 300
+MAX_RENDERED_SKILL_CHARS = 24_000
 _NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 _SECRET_KEY_RE = re.compile(r"(api[_-]?key|credential|password|secret|token)", re.I)
 _SECRET_VALUE_RE = re.compile(
@@ -154,6 +155,23 @@ class WorkspaceCapabilities:
         }
 
 
+@dataclass(frozen=True)
+class WorkspaceSkillCommand:
+    name: str
+    message: str
+    warning: str | None = None
+
+    def payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "message": self.message,
+            "name": self.name,
+            "type": "skill",
+        }
+        if self.warning:
+            payload["warning"] = self.warning
+        return payload
+
+
 def resolve_workspace_capabilities(
     cwd: str | Path,
     *,
@@ -197,6 +215,54 @@ def resolve_workspace_capabilities(
     )
 
 
+def render_workspace_skill_command(
+    cwd: str | Path,
+    *,
+    arg: str = "",
+    name: str,
+    profile: WorkspaceProfile | None = None,
+    session_id: str | None = None,
+) -> WorkspaceSkillCommand:
+    """Render one enabled workspace skill as prompt text for command dispatch."""
+
+    command_name = name[1:] if name.startswith("/") else name
+    workspace_profile = profile or resolve_workspace_profile(cwd)
+    caps = resolve_workspace_capabilities(cwd, profile=workspace_profile)
+    if caps.errors:
+        raise LookupError("workspace capability profile is invalid: " + "; ".join(caps.errors[:3]))
+    if not caps.skills_enabled:
+        raise LookupError("workspace skills are not enabled")
+
+    summary_by_command: dict[str, WorkspaceSkillSummary] = {}
+    for skill in caps.skills:
+        if skill.disabled_reason or not skill.user_invocable:
+            continue
+        summary_by_command[skill.name] = skill
+        for alias in skill.aliases:
+            summary_by_command[alias] = skill
+
+    summary = summary_by_command.get(command_name)
+    if summary is None:
+        raise LookupError(f"workspace skill not found or disabled: {command_name}")
+
+    root = Path(workspace_profile.workspace_root).expanduser().resolve()
+    skill = _load_skill_for_command(root, caps.skill_directories, summary.name)
+    if skill is None:
+        raise LookupError(f"workspace skill not found or disabled: {command_name}")
+
+    message = _render_skill_prompt_relative(
+        skill,
+        root=root,
+        args=arg,
+        session_id=session_id,
+    )
+    warning: str | None = None
+    if len(message) > MAX_RENDERED_SKILL_CHARS:
+        message = message[: MAX_RENDERED_SKILL_CHARS - 1] + "..."
+        warning = f"workspace skill output truncated to {MAX_RENDERED_SKILL_CHARS} characters"
+    return WorkspaceSkillCommand(name=summary.name, message=message, warning=warning)
+
+
 @dataclass(frozen=True)
 class _CapabilityConfig:
     enabled: bool
@@ -213,6 +279,45 @@ def _capability_config(value: object, *, default_dirs: tuple[str, ...]) -> _Capa
     else:
         directories = default_dirs
     return _CapabilityConfig(enabled=enabled, directories=directories)
+
+
+def _load_skill_for_command(
+    root: Path,
+    directories: Sequence[str],
+    name: str,
+) -> object | None:
+    try:
+        from raygent_harness.skills import load_skill_directories
+    except Exception:
+        return None
+
+    skill_dirs, errors = _contained_dirs(root, directories, "skills")
+    if errors:
+        return None
+    for item in load_skill_directories(skill_dirs, source="projectSettings"):
+        skill = item.skill
+        if skill.name == name and _valid_name(skill.name):
+            return skill
+    return None
+
+
+def _render_skill_prompt_relative(
+    skill: object,
+    *,
+    args: str,
+    root: Path,
+    session_id: str | None,
+) -> str:
+    content = str(getattr(skill, "markdown_content", "") or "")
+    skill_root = getattr(skill, "skill_root", None)
+    if skill_root is not None:
+        relative_root = _relpath(root, Path(skill_root))
+        content = f"Base directory for this skill: {relative_root}\n\n{content}"
+        content = content.replace("${CLAUDE_SKILL_DIR}", relative_root)
+    content = content.replace("$ARGUMENTS", args)
+    if session_id is not None:
+        content = content.replace("${CLAUDE_SESSION_ID}", session_id)
+    return content
 
 
 def _contained_dirs(
@@ -261,7 +366,11 @@ def _load_workspace_skills(
             file_path,
             parse_markdown_frontmatter=parse_markdown_frontmatter,
         )
-        disabled_reason = "; ".join(secret_findings[:2]) if secret_findings else None
+        content_finding = _skill_content_secret_finding(skill)
+        disabled_findings = [*secret_findings[:2]]
+        if content_finding:
+            disabled_findings.append(content_finding)
+        disabled_reason = "; ".join(disabled_findings[:3]) if disabled_findings else None
         if not _valid_name(skill.name):
             disabled_reason = "skill name must start with a letter and use letters, numbers, '-' or '_'"
         aliases = tuple(alias for alias in skill.aliases if _valid_name(alias))
@@ -305,6 +414,13 @@ def _skill_frontmatter_secret_findings(
         return ()
     frontmatter = getattr(parsed, "frontmatter", {})
     return _secret_findings(frontmatter, path=f"skill {file_path.parent.name}")
+
+
+def _skill_content_secret_finding(skill: object) -> str | None:
+    content = str(getattr(skill, "markdown_content", "") or "")
+    if _SECRET_VALUE_RE.search(content):
+        return f"skill {getattr(skill, 'name', 'unknown')} content looks like a secret value"
+    return None
 
 
 def _disable_duplicate_skill_commands(
@@ -507,6 +623,8 @@ def _bounded_text(value: object, limit: int = MAX_TEXT) -> str:
 __all__ = [
     "WorkspaceAgentSummary",
     "WorkspaceCapabilities",
+    "WorkspaceSkillCommand",
     "WorkspaceSkillSummary",
+    "render_workspace_skill_command",
     "resolve_workspace_capabilities",
 ]
