@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +27,7 @@ from tui_gateway.session_catalog import (
     SessionCatalogStore,
     new_catalog_record,
 )
+from tui_gateway.session_recovery import SessionRecoveryPlan, plan_session_recovery
 from tui_gateway.workspace_profile import WorkspaceProfile, resolve_workspace_profile
 
 ProviderResolver = Callable[[object | None], object]
@@ -180,6 +181,8 @@ class GatewaySessionRecord:
     message_count: int = 0
     messages: list[dict[str, str]] = field(default_factory=list)
     title: str = ""
+    preview: str = ""
+    message_count_base: int = 0
     running: bool = False
     catalog_warnings: tuple[str, ...] = ()
     catalog_enabled: bool = False
@@ -324,11 +327,26 @@ class GatewaySessionManager:
         return self._active_session_id is not None
 
     def create_session(self, params: Mapping[str, Any] | None) -> GatewaySessionRecord:
+        record = self._build_session_record(params or {})
+        record.catalog_warnings = self._upsert_catalog_record(record, status="live")
+        self._register_session_record(record)
+        return record
+
+    def _build_session_record(
+        self,
+        params: Mapping[str, Any],
+        *,
+        apply_workspace_defaults: bool = True,
+    ) -> GatewaySessionRecord:
         raw_params = params or {}
         requested_cwd = _non_empty_str(raw_params.get("cwd"))
         cwd = requested_cwd or str(Path.cwd())
         workspace_profile = resolve_workspace_profile(cwd)
-        params = _session_params_with_workspace_defaults(raw_params, workspace_profile)
+        params = (
+            _session_params_with_workspace_defaults(raw_params, workspace_profile)
+            if apply_workspace_defaults
+            else dict(raw_params)
+        )
         runtime_profile = _runtime_profile_from_params(params)
         preset_profile = _preset_profile_from_params(params)
         _validate_runtime_profile_preset_boundary(params, preset_profile)
@@ -392,11 +410,12 @@ class GatewaySessionManager:
             last_active_at=now,
             catalog_enabled=requested_cwd is not None,
         )
-        record.catalog_warnings = self._upsert_catalog_record(record, status="live")
-        with self._lock:
-            self._sessions[resolved_session_id] = record
-            self._active_session_id = resolved_session_id
         return record
+
+    def _register_session_record(self, record: GatewaySessionRecord) -> None:
+        with self._lock:
+            self._sessions[record.session_id] = record
+            self._active_session_id = record.session_id
 
     def prompt(
         self,
@@ -422,7 +441,6 @@ class GatewaySessionManager:
             with self._lock:
                 if not record.messages or record.messages[-1].get("role") == "user":
                     _append_transcript_message(record, "assistant", getattr(result, "result", None))
-                record.message_count = len(record.messages)
             return {
                 "ok": True,
                 "session_id": record.session_id,
@@ -502,7 +520,7 @@ class GatewaySessionManager:
                     "current": record.session_id == current,
                     "id": record.session_id,
                     "last_active": record.last_active_at,
-                    "message_count": len(record.messages),
+                    "message_count": record.message_count,
                     "model": record.info.model,
                     "preview": _session_preview(record),
                     "session_key": record.session_id,
@@ -570,15 +588,47 @@ class GatewaySessionManager:
             raise ValueError("session_id is required")
         with self._lock:
             record = self._sessions.get(session_id)
-            if record is None:
-                raise LookupError(
-                    self._resume_unavailable_message(session_id, cwd)
-                )
+            if record is not None:
+                self._active_session_id = record.session_id
+                record.last_active_at = time.time()
+                payload = _activation_payload(record)
+                payload["resumed"] = record.session_id
+                return payload
+        catalog_record = self._catalog_store(cwd).get(session_id)
+        if catalog_record is None:
+            raise LookupError(
+                "durable session recovery is staged; only live gateway sessions "
+                "can be resumed"
+            )
+        plan = _run_blocking(plan_session_recovery(catalog_record, workspace_root=cwd))
+        if not plan.recoverable:
+            raise LookupError(_recovery_unavailable_message(plan))
+        record, recovery_payload = self._recover_catalog_record(
+            catalog_record,
+            cwd=cwd,
+            plan=plan,
+        )
+        with self._lock:
+            existing = self._sessions.get(session_id)
+            if existing is not None:
+                _close_attached_session(record.session)
+                self._active_session_id = existing.session_id
+                existing.last_active_at = time.time()
+                payload = _activation_payload(existing)
+                payload["resumed"] = existing.session_id
+                return payload
+            self._sessions[record.session_id] = record
             self._active_session_id = record.session_id
             record.last_active_at = time.time()
             payload = _activation_payload(record)
-            payload["resumed"] = record.session_id
-            return payload
+        catalog_warnings = self._upsert_catalog_record(record, status="live")
+        record.catalog_warnings = catalog_warnings
+        payload["resumed"] = record.session_id
+        payload["recovered"] = True
+        payload["recovery"] = recovery_payload
+        if catalog_warnings:
+            payload["catalog_warnings"] = list(catalog_warnings)
+        return payload
 
     def delete(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
@@ -696,6 +746,40 @@ class GatewaySessionManager:
     def _catalog_store(self, workspace_root: str | Path) -> SessionCatalogStore:
         return self._catalog_store_factory(workspace_root)
 
+    def _recover_catalog_record(
+        self,
+        catalog_record: SessionCatalogRecord,
+        *,
+        cwd: str | Path,
+        plan: SessionRecoveryPlan,
+    ) -> tuple[GatewaySessionRecord, dict[str, Any]]:
+        create_params = dict(plan.create_params)
+        create_params["cwd"] = str(cwd)
+        create_params["session_id"] = catalog_record.session_id
+        record = self._build_session_record(
+            create_params,
+            apply_workspace_defaults=False,
+        )
+        record.title = catalog_record.title
+        record.preview = catalog_record.preview
+        record.message_count_base = catalog_record.message_count
+        record.message_count = catalog_record.message_count
+        try:
+            recovered_session, recovery_payload = _run_blocking(
+                _resume_raygent_session(
+                    record.session,
+                    session_id=catalog_record.session_id,
+                    plan=plan,
+                )
+            )
+        except Exception as exc:
+            try:
+                _close_attached_session(record.session)
+            finally:
+                raise RuntimeError(_recovery_failure_message(exc)) from exc
+        record.session = recovered_session
+        return record, recovery_payload
+
     def _upsert_catalog_record(
         self,
         record: GatewaySessionRecord,
@@ -715,21 +799,6 @@ class GatewaySessionManager:
             return result.warnings
         except Exception as exc:  # catalog failures must not break live sessions
             return (_catalog_warning(exc),)
-
-    def _resume_unavailable_message(self, session_id: str, cwd: str | Path) -> str:
-        try:
-            record = self._catalog_store(cwd).get(session_id)
-        except Exception:
-            record = None
-        if record is not None:
-            return (
-                "recoverable session resume is staged; catalog row is not a "
-                "live gateway session"
-            )
-        return (
-            "durable session recovery is staged; only live gateway sessions "
-            "can be resumed"
-        )
 
     def _record_for(self, session_id: str | None) -> GatewaySessionRecord:
         selected = session_id or self._active_session_id
@@ -763,7 +832,7 @@ def _catalog_record_from_gateway_record(
         status=status,
         title=record.title,
         preview=_session_preview(record),
-        message_count=len(record.messages),
+        message_count=record.message_count,
         model=record.info.model,
         provider_profile=record.info.profile_name,
         runtime_profile=record.info.runtime_profile or {},
@@ -862,6 +931,111 @@ def _limit_from_params(value: object) -> int:
     return 200
 
 
+async def _resume_raygent_session(
+    session: object,
+    *,
+    session_id: str,
+    plan: SessionRecoveryPlan,
+) -> tuple[object, dict[str, Any]]:
+    try:
+        from raygent_harness.sdk import RaygentSession
+        from raygent_harness.services.runtime_recovery import (
+            RuntimeRecoveryRequest,
+            resume_runtime_session,
+        )
+        from raygent_harness.services.transcript import TranscriptScope
+    except ImportError as exc:  # pragma: no cover - environment guard
+        raise RuntimeError(
+            "raygent_harness recovery APIs are unavailable; install or expose the "
+            "sibling Raygent checkout before recovering catalog sessions"
+        ) from exc
+
+    config = getattr(session, "config", None)
+    deps = getattr(session, "deps", None)
+    ctx = getattr(session, "ctx", None)
+    if config is None or deps is None or ctx is None:
+        raise TypeError("attached Raygent session does not expose recovery handles")
+
+    handles = getattr(session, "handles", None)
+    result = await resume_runtime_session(
+        RuntimeRecoveryRequest(
+            config=config,
+            deps=deps,
+            ctx=ctx,
+            transcript_scope=TranscriptScope(session_id=session_id),
+            task_output_store=getattr(handles, "task_output_store", None),
+        )
+    )
+    engine = result.build_query_engine(config, deps, ctx)
+    recovered_handles = handles
+    if recovered_handles is not None:
+        try:
+            recovered_handles = replace(
+                recovered_handles,
+                transcript_scope=result.transcript_scope,
+                transcript_store=result.transcript_store
+                or getattr(recovered_handles, "transcript_store", None),
+            )
+        except TypeError:
+            recovered_handles = handles
+    recovered_session = RaygentSession(
+        engine=engine,
+        config=config,
+        deps=deps,
+        ctx=ctx,
+        _handles=recovered_handles,
+    )
+    return recovered_session, _runtime_recovery_payload(result, plan=plan)
+
+
+def _runtime_recovery_payload(
+    result: object,
+    *,
+    plan: SessionRecoveryPlan,
+) -> dict[str, Any]:
+    replay = getattr(result, "replay", None)
+    warnings = list(plan.warnings[:5])
+    for warning in tuple(getattr(result, "warnings", ()) or ())[:8]:
+        source = _non_empty_str(getattr(warning, "source", None)) or "recovery"
+        reason = _non_empty_str(getattr(warning, "reason", None)) or str(warning)
+        warnings.append(_catalog_warning_text(f"{source}: {reason}"))
+    compact_boundaries = tuple(getattr(replay, "compact_boundaries", ()) or ())
+    messages = tuple(getattr(replay, "messages", ()) or ())
+    content_replacements = tuple(getattr(replay, "content_replacements", ()) or ())
+    worktree_statuses = tuple(getattr(result, "worktree_statuses", ()) or ())
+    task_output_statuses = tuple(getattr(result, "task_output_statuses", ()) or ())
+    return {
+        "compact_boundary_count": len(compact_boundaries),
+        "content_replacement_count": len(content_replacements),
+        "last_message_entry_present": bool(
+            getattr(result, "last_message_entry_id", None)
+        ),
+        "message_count": len(messages),
+        "plan_status": plan.status,
+        "replay_backed": True,
+        "status": "recovered",
+        "task_output_status_count": len(task_output_statuses),
+        "transcript_path_present": bool(getattr(result, "transcript_path", None)),
+        "warning_count": len(warnings),
+        "warnings": warnings[:10],
+        "worktree_status_count": len(worktree_statuses),
+    }
+
+
+def _recovery_unavailable_message(plan: SessionRecoveryPlan) -> str:
+    payload = plan.payload()
+    warnings = payload.get("warnings", [])
+    warning_text = "; ".join(str(warning) for warning in warnings[:3])
+    status = str(payload.get("status") or "unavailable")
+    if warning_text:
+        return f"catalog session recovery unavailable: {status}; {warning_text}"
+    return f"catalog session recovery unavailable: {status}"
+
+
+def _recovery_failure_message(exc: BaseException) -> str:
+    return _catalog_warning_text(f"catalog session recovery failed: {exc}")
+
+
 def _catalog_warning(exc: BaseException) -> str:
     return _catalog_warning_text(f"session catalog warning: {exc}")
 
@@ -882,7 +1056,7 @@ def _activation_payload(record: GatewaySessionRecord) -> dict[str, Any]:
         "session_key": record.session_id,
         "info": record.info.payload(),
         "messages": [dict(message) for message in record.messages],
-        "message_count": len(record.messages),
+        "message_count": record.message_count,
         "running": record.running,
         "status": "working" if record.running else "idle",
         "started_at": record.created_at,
@@ -1052,7 +1226,8 @@ def _append_transcript_message(
     record.messages.append({"role": role, "text": normalized})
     if len(record.messages) > _MAX_LIVE_TRANSCRIPT_MESSAGES:
         del record.messages[: len(record.messages) - _MAX_LIVE_TRANSCRIPT_MESSAGES]
-    record.message_count = len(record.messages)
+    record.preview = normalized[:120]
+    record.message_count = record.message_count_base + len(record.messages)
     record.last_active_at = time.time()
 
 
@@ -1061,7 +1236,7 @@ def _session_preview(record: GatewaySessionRecord) -> str:
         text = _non_empty_str(message.get("text"))
         if text is not None:
             return text[:120]
-    return ""
+    return record.preview
 
 
 def resolve_provider(spec: object | None) -> object:
@@ -1203,7 +1378,7 @@ def _run_blocking(coro: Any) -> object:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-    raise RuntimeError("GatewaySessionManager.prompt() cannot run inside an active event loop")
+    raise RuntimeError("GatewaySessionManager cannot run blocking work inside an active event loop")
 
 
 def _close_attached_session(session: object) -> None:

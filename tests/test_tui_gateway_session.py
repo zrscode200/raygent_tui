@@ -18,6 +18,7 @@ from unittest.mock import patch
 from tui_gateway.permissions import GatewayPermissionBridge
 from tui_gateway.server import GatewayServer, event_frame
 from tui_gateway.session import GatewaySessionManager, StaticGatewayProvider
+from tui_gateway.session_catalog import SessionCatalogStore, new_catalog_record
 
 
 def _wait_for_response(frames: list[dict[str, Any]], req_id: int, timeout: float = 2.0) -> dict[str, Any]:
@@ -2570,9 +2571,177 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(recent["result"]["session_id"], None)
         self.assertEqual(recent["result"]["source"], "live")
         self.assertEqual(resume["error"]["code"], -32004)
-        self.assertIn("recoverable session resume is staged", resume["error"]["message"])
+        self.assertIn("catalog session recovery unavailable", resume["error"]["message"])
+        self.assertIn("missing_transcript", resume["error"]["message"])
         self.assertEqual(delete["result"]["deleted"], "catalog-session")
         self.assertEqual(after_delete["result"]["sessions"], [])
+
+    def test_session_resume_recovers_catalog_row_with_real_raygent_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_transcript(
+                root,
+                "recoverable-session",
+                (
+                    _message_entry("m1", "recoverable-session", "user", "hello"),
+                    _message_entry(
+                        "m2",
+                        "recoverable-session",
+                        "assistant",
+                        "old answer",
+                        parent_entry_id="m1",
+                        runtime_session_id="runtime-1",
+                    ),
+                ),
+            )
+            SessionCatalogStore(root).upsert(
+                new_catalog_record(
+                    session_id="recoverable-session",
+                    created_at=1.0,
+                    last_active_at=2.0,
+                    status="closed",
+                    title="Recovered title",
+                    preview="old answer",
+                    message_count=2,
+                    model="raygent-gateway-fake",
+                    provider_profile="custom",
+                    runtime_profile={"preset": "chat"},
+                )
+            )
+            server = GatewayServer()
+
+            resume = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.resume",
+                    "params": {"cwd": str(root), "session_id": "recoverable-session"},
+                }
+            )
+            active_list = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.active_list",
+                    "params": {},
+                }
+            )
+            catalog_list = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "session.list",
+                    "params": {"cwd": str(root)},
+                }
+            )
+            prompt = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "prompt.submit",
+                    "params": {
+                        "session_id": "recoverable-session",
+                        "text": "continue",
+                    },
+                }
+            )
+            active_after_prompt = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "session.active_list",
+                    "params": {},
+                }
+            )
+            catalog_after_prompt = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "session.list",
+                    "params": {"cwd": str(root)},
+                }
+            )
+
+        result = resume["result"]
+        self.assertEqual(result["session_id"], "recoverable-session")
+        self.assertTrue(result["recovered"])
+        self.assertTrue(result["recovery"]["replay_backed"])
+        self.assertEqual(result["recovery"]["status"], "recovered")
+        self.assertEqual(result["recovery"]["message_count"], 2)
+        self.assertEqual(result["message_count"], 2)
+        self.assertEqual(result["messages"], [])
+
+        [active] = active_list["result"]["sessions"]
+        self.assertEqual(active["id"], "recoverable-session")
+        self.assertEqual(active["message_count"], 2)
+        self.assertEqual(active["preview"], "old answer")
+        self.assertEqual(active["title"], "Recovered title")
+
+        [catalog] = catalog_list["result"]["sessions"]
+        self.assertEqual(catalog["id"], "recoverable-session")
+        self.assertEqual(catalog["status"], "live")
+        self.assertEqual(catalog["message_count"], 2)
+
+        self.assertEqual(prompt["result"]["ok"], True)
+        self.assertIn("Raygent gateway session is connected", prompt["result"]["result"])
+        [active_after] = active_after_prompt["result"]["sessions"]
+        self.assertEqual(active_after["message_count"], 4)
+        self.assertIn("Raygent gateway session is connected", active_after["preview"])
+        [catalog_after] = catalog_after_prompt["result"]["sessions"]
+        self.assertEqual(catalog_after["message_count"], 4)
+        self.assertIn("Raygent gateway session is connected", catalog_after["preview"])
+
+    def test_session_resume_failure_does_not_register_or_mark_catalog_live(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            SessionCatalogStore(root).upsert(
+                new_catalog_record(
+                    session_id="missing-transcript-session",
+                    created_at=1.0,
+                    last_active_at=2.0,
+                    status="closed",
+                    title="Missing transcript",
+                    preview="old answer",
+                    message_count=2,
+                    model="raygent-gateway-fake",
+                    runtime_profile={"preset": "chat"},
+                )
+            )
+            server = GatewayServer()
+
+            resume = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.resume",
+                    "params": {
+                        "cwd": str(root),
+                        "session_id": "missing-transcript-session",
+                    },
+                }
+            )
+            active_list = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.active_list",
+                    "params": {},
+                }
+            )
+            catalog_list = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "session.list",
+                    "params": {"cwd": str(root)},
+                }
+            )
+
+        self.assertEqual(resume["error"]["code"], -32004)
+        self.assertIn("missing_transcript", resume["error"]["message"])
+        self.assertEqual(active_list["result"]["sessions"], [])
+        [catalog] = catalog_list["result"]["sessions"]
+        self.assertEqual(catalog["status"], "closed")
 
     def test_session_catalog_write_failure_is_nonfatal_and_bounded(self) -> None:
         class FailingCatalogStore:
@@ -2949,6 +3118,44 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 for frame in frames
             )
         )
+
+
+def _write_transcript(
+    root: Path,
+    session_id: str,
+    entries: tuple[dict[str, Any], ...],
+) -> None:
+    path = root / ".raygent" / "transcripts" / f"{session_id}.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "".join(json.dumps(entry, sort_keys=True) + "\n" for entry in entries),
+        encoding="utf-8",
+    )
+
+
+def _message_entry(
+    entry_id: str,
+    session_id: str,
+    role: str,
+    content: str,
+    *,
+    parent_entry_id: str | None = None,
+    runtime_session_id: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "agent_id": None,
+        "created_at": 1.0,
+        "cwd": None,
+        "entry_id": entry_id,
+        "is_sidechain": False,
+        "logical_parent_entry_id": None,
+        "message": {"content": content, "role": role},
+        "parent_entry_id": parent_entry_id,
+        "runtime_session_id": runtime_session_id,
+        "session_id": session_id,
+        "type": "message",
+        "version": None,
+    }
 
 
 def _write_workspace_profile(root: Path, text: str) -> None:
