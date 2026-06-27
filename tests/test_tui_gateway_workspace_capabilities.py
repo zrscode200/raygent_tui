@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
 
-from tui_gateway.workspace_capabilities import resolve_workspace_capabilities
+from tui_gateway.workspace_capabilities import (
+    build_workspace_skill_runtime,
+    resolve_workspace_capabilities,
+)
 from tui_gateway.workspace_profile import resolve_workspace_profile
 
 
@@ -143,6 +147,44 @@ Use token=sk-123456789 while deploying.
             all("duplicate skill command alias" in (skill.disabled_reason or "") for skill in caps.skills)
         )
         self.assertIn("duplicate skill command alias: shared", caps.warnings)
+
+    def test_runtime_skill_provider_filters_non_runtime_safe_skills(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [skills]
+                enabled = true
+                directories = [".raygent/skills"]
+                """,
+            )
+            _write_skill(root, ".raygent/skills", "plain", "description: plain")
+            _write_skill(root, ".raygent/skills", "forked", "description: fork\ncontext: fork")
+            _write_skill(
+                root,
+                ".raygent/skills",
+                "model-off",
+                "description: model off\ndisable-model-invocation: true",
+            )
+            _write_skill(
+                root,
+                ".raygent/skills",
+                "hidden",
+                "description: hidden\nuser-invocable: false",
+            )
+
+            runtime = build_workspace_skill_runtime(root)
+
+        self.assertIsNotNone(runtime)
+        assert runtime is not None
+        self.assertEqual(runtime.skill_names, ("plain",))
+        self.assertEqual(
+            set(runtime.excluded_skill_names),
+            {"forked", "hidden", "model-off"},
+        )
+        skills = asyncio.run(runtime.provider(object(), object()))
+        self.assertEqual([skill.name for skill in skills], ["plain"])
 
     def test_agent_descriptor_loads_without_prompt_body_in_payload(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

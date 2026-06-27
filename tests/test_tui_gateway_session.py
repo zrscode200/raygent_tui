@@ -745,6 +745,161 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertNotIn("permission_context", captured)
         self.assertNotIn("tool_profile_options", captured)
         self.assertNotIn("goal_runtime_options", captured)
+        self.assertNotIn("agent_options", captured)
+        self.assertNotIn("tool_catalog_provider", captured)
+
+    def test_session_create_does_not_attach_workspace_skills_to_no_tool_session(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_workspace_profile(
+                root,
+                """
+                [skills]
+                enabled = true
+                directories = [".raygent/skills"]
+                """,
+            )
+            _write_workspace_skill(
+                root,
+                "brief",
+                "description: Brief a topic.",
+                "Brief the topic.",
+            )
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {"cwd": str(root), "session_id": "no-tool-skills"},
+                }
+            )
+
+        self.assertEqual(response["result"]["session_id"], "no-tool-skills")
+        self.assertEqual(captured["tools"], "none")
+        self.assertNotIn("agent_options", captured)
+        self.assertNotIn("tool_catalog_provider", captured)
+
+    def test_session_create_does_not_attach_workspace_skills_to_chat_preset(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_workspace_profile(
+                root,
+                """
+                [skills]
+                enabled = true
+                directories = [".raygent/skills"]
+                """,
+            )
+            _write_workspace_skill(
+                root,
+                "brief",
+                "description: Brief a topic.",
+                "Brief the topic.",
+            )
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "preset": "chat",
+                        "session_id": "chat-no-runtime-skills",
+                    },
+                }
+            )
+
+        self.assertEqual(response["result"]["session_id"], "chat-no-runtime-skills")
+        self.assertEqual(captured["preset"], "chat")
+        self.assertNotIn("agent_options", captured)
+        self.assertNotIn("tool_catalog_provider", captured)
+
+    def test_session_create_attaches_workspace_skills_to_tool_capable_session(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_workspace_profile(
+                root,
+                """
+                [skills]
+                enabled = true
+                directories = [".raygent/skills"]
+                """,
+            )
+            _write_workspace_skill(
+                root,
+                "brief",
+                "description: Brief a topic.",
+                "Brief the topic.",
+            )
+            _write_workspace_skill(
+                root,
+                "forked",
+                "description: Fork a topic.\ncontext: fork",
+                "Fork the topic.",
+            )
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "runtime_profile": {"tools": "file"},
+                        "session_id": "tool-skill-session",
+                    },
+                }
+            )
+
+        self.assertEqual(response["result"]["session_id"], "tool-skill-session")
+        self.assertEqual(captured["tools"], "file")
+        self.assertIn("agent_options", captured)
+        self.assertIn("tool_catalog_provider", captured)
+        self.assertTrue(callable(captured["tool_catalog_provider"]))
+        skill_provider = getattr(captured["agent_options"], "skill_provider")
+        skills = asyncio.run(skill_provider(object(), object()))
+        self.assertEqual([skill.name for skill in skills], ["brief"])
 
     def test_session_create_accepts_chat_preset(self) -> None:
         captured: dict[str, Any] = {}

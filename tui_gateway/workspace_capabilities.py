@@ -172,6 +172,13 @@ class WorkspaceSkillCommand:
         return payload
 
 
+@dataclass(frozen=True)
+class WorkspaceSkillRuntime:
+    provider: object
+    skill_names: tuple[str, ...]
+    excluded_skill_names: tuple[str, ...] = ()
+
+
 def resolve_workspace_capabilities(
     cwd: str | Path,
     *,
@@ -212,6 +219,56 @@ def resolve_workspace_capabilities(
         agents=agents,
         warnings=tuple(_bounded_text(item) for item in warnings[:50]),
         errors=tuple(_bounded_text(item) for item in errors[:50]),
+    )
+
+
+def build_workspace_skill_runtime(
+    cwd: str | Path,
+    *,
+    include_fork: bool = False,
+    profile: WorkspaceProfile | None = None,
+) -> WorkspaceSkillRuntime | None:
+    """Build a session-scoped Raygent skill provider for safe workspace skills."""
+
+    workspace_profile = profile or resolve_workspace_profile(cwd)
+    caps = resolve_workspace_capabilities(cwd, profile=workspace_profile)
+    if caps.errors:
+        raise ValueError("workspace capability profile is invalid: " + "; ".join(caps.errors[:3]))
+    if not caps.skills_enabled:
+        return None
+
+    attachable_names: set[str] = set()
+    excluded_names: list[str] = []
+    for summary in caps.skills:
+        if (
+            summary.disabled_reason
+            or not summary.user_invocable
+            or not summary.model_invocable
+            or (summary.context == "fork" and not include_fork)
+        ):
+            excluded_names.append(summary.name)
+            continue
+        attachable_names.add(summary.name)
+
+    if not attachable_names:
+        return None
+
+    root = Path(workspace_profile.workspace_root).expanduser().resolve()
+    skills = tuple(
+        skill
+        for skill in _load_skill_objects(root, caps.skill_directories)
+        if getattr(skill, "name", None) in attachable_names
+    )
+    if not skills:
+        return None
+
+    async def provider(_config: object, _ctx: object) -> tuple[object, ...]:
+        return skills
+
+    return WorkspaceSkillRuntime(
+        provider=provider,
+        skill_names=tuple(str(getattr(skill, "name", "")) for skill in skills),
+        excluded_skill_names=tuple(excluded_names),
     )
 
 
@@ -299,6 +356,22 @@ def _load_skill_for_command(
         if skill.name == name and _valid_name(skill.name):
             return skill
     return None
+
+
+def _load_skill_objects(root: Path, directories: Sequence[str]) -> tuple[object, ...]:
+    try:
+        from raygent_harness.skills import load_skill_directories
+    except Exception as exc:
+        raise RuntimeError(f"workspace skills unavailable: {_bounded_text(str(exc))}") from exc
+
+    skill_dirs, errors = _contained_dirs(root, directories, "skills")
+    if errors:
+        raise ValueError("; ".join(errors[:3]))
+    return tuple(
+        item.skill
+        for item in load_skill_directories(skill_dirs, source="projectSettings")
+        if _valid_name(item.skill.name)
+    )
 
 
 def _render_skill_prompt_relative(
@@ -624,7 +697,9 @@ __all__ = [
     "WorkspaceAgentSummary",
     "WorkspaceCapabilities",
     "WorkspaceSkillCommand",
+    "WorkspaceSkillRuntime",
     "WorkspaceSkillSummary",
+    "build_workspace_skill_runtime",
     "render_workspace_skill_command",
     "resolve_workspace_capabilities",
 ]

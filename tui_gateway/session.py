@@ -28,6 +28,7 @@ from tui_gateway.session_catalog import (
     new_catalog_record,
 )
 from tui_gateway.session_recovery import SessionRecoveryPlan, plan_session_recovery
+from tui_gateway.workspace_capabilities import build_workspace_skill_runtime
 from tui_gateway.workspace_profile import WorkspaceProfile, resolve_workspace_profile
 
 ProviderResolver = Callable[[object | None], object]
@@ -385,6 +386,14 @@ class GatewaySessionManager:
             if runtime_profile.tools != "none" and self._permission_handler is not None:
                 factory_kwargs["permission_handler"] = self._permission_handler
 
+        factory_kwargs.update(
+            _workspace_skill_factory_options(
+                cwd,
+                workspace_profile=workspace_profile,
+                runtime_profile=runtime_profile,
+                preset_profile=preset_profile,
+            )
+        )
         session = self._raygent_factory()(
             **factory_kwargs,
         )
@@ -1527,6 +1536,57 @@ def _preset_factory_options(
         "preset": preset_profile.preset,
         "preset_options": _raygent_preset_options(preset_profile, cwd=cwd),
     }
+
+
+def _workspace_skill_factory_options(
+    cwd: str,
+    *,
+    workspace_profile: WorkspaceProfile,
+    runtime_profile: GatewayRuntimeProfile,
+    preset_profile: GatewayPresetProfile,
+) -> dict[str, object]:
+    if not _session_runtime_supports_model_visible_skills(
+        runtime_profile,
+        preset_profile,
+    ):
+        return {}
+
+    runtime = build_workspace_skill_runtime(cwd, profile=workspace_profile)
+    if runtime is None:
+        return {}
+
+    try:
+        sdk_module = importlib.import_module("raygent_harness.sdk")
+        tools_module = importlib.import_module("raygent_harness.tools")
+    except ModuleNotFoundError as exc:
+        raise ValueError(
+            "raygent_harness is required for runtime workspace skills"
+        ) from exc
+
+    agent_options_type = getattr(sdk_module, "RaygentAgentOptions", None)
+    create_skill_catalog_provider = getattr(
+        tools_module,
+        "create_skill_catalog_provider",
+        None,
+    )
+    if not callable(agent_options_type) or not callable(create_skill_catalog_provider):
+        raise ValueError(
+            "raygent_harness does not expose runtime workspace skill support"
+        )
+
+    return {
+        "agent_options": agent_options_type(skill_provider=runtime.provider),
+        "tool_catalog_provider": create_skill_catalog_provider(),
+    }
+
+
+def _session_runtime_supports_model_visible_skills(
+    runtime_profile: GatewayRuntimeProfile,
+    preset_profile: GatewayPresetProfile,
+) -> bool:
+    if preset_profile.preset is not None:
+        return _PRESET_TOOL_PROFILE.get(preset_profile.preset, "none") != "none"
+    return runtime_profile.tools != "none"
 
 
 def _raygent_preset_options(
