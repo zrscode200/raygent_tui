@@ -1,0 +1,304 @@
+"""RTUIH-014A workspace session catalog tests."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from tui_gateway.session_catalog import (
+    CATALOG_RELATIVE_PATH,
+    CATALOG_SCHEMA_VERSION,
+    SessionCatalogError,
+    SessionCatalogStore,
+    catalog_path_for_workspace,
+    new_catalog_record,
+    record_from_json_dict,
+    to_json_dict,
+    workspace_profile_fingerprint,
+)
+
+
+class SessionCatalogStoreTests(unittest.TestCase):
+    def test_catalog_path_stays_under_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            expected = root.resolve() / CATALOG_RELATIVE_PATH
+
+            self.assertEqual(catalog_path_for_workspace(root), expected)
+            with self.assertRaisesRegex(SessionCatalogError, "must stay under workspace"):
+                catalog_path_for_workspace(root, catalog_path=root.parent / "outside.json")
+
+    def test_record_round_trips_through_schema_file(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            store = SessionCatalogStore(root)
+            record = new_catalog_record(
+                session_id="session-1",
+                created_at=10.0,
+                last_active_at=12.0,
+                message_count=3,
+                model="deepseek-v4-flash",
+                provider_profile="deepseek",
+                runtime_profile={
+                    "preset": "long_running_task",
+                    "tools": "none",
+                },
+                workspace_profile={
+                    "config_present": True,
+                    "name": "Clean Space",
+                    "session_defaults": {"provider_profile": "deepseek"},
+                },
+                title="Plan cleanup",
+            )
+
+            result = store.upsert(record)
+
+            self.assertTrue(result.ok)
+            raw_payload = json.loads((root / CATALOG_RELATIVE_PATH).read_text(encoding="utf-8"))
+            self.assertEqual(raw_payload["schema_version"], CATALOG_SCHEMA_VERSION)
+            [loaded] = store.list_records().records
+            self.assertEqual(loaded.session_id, "session-1")
+            self.assertEqual(loaded.model, "deepseek-v4-flash")
+            self.assertEqual(loaded.provider_profile, "deepseek")
+            self.assertEqual(loaded.runtime_profile["preset"], "long_running_task")
+            self.assertEqual(loaded.workspace_profile["name"], "Clean Space")
+            self.assertEqual(
+                loaded.workspace_profile_hash,
+                workspace_profile_fingerprint(record.workspace_profile),
+            )
+
+            encoded = to_json_dict(loaded)
+            self.assertEqual(record_from_json_dict(encoded), loaded)
+
+    def test_list_records_sorts_by_last_active_descending(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            store = SessionCatalogStore(raw)
+            store.upsert(
+                new_catalog_record(
+                    session_id="older",
+                    created_at=1.0,
+                    last_active_at=1.0,
+                )
+            )
+            store.upsert(
+                new_catalog_record(
+                    session_id="newer",
+                    created_at=2.0,
+                    last_active_at=4.0,
+                )
+            )
+            store.upsert(
+                new_catalog_record(
+                    session_id="middle",
+                    created_at=3.0,
+                    last_active_at=3.0,
+                )
+            )
+
+            self.assertEqual(
+                [record.session_id for record in store.list_records().records],
+                ["newer", "middle", "older"],
+            )
+
+    def test_direct_string_fields_are_normalized_and_bounded(self) -> None:
+        record = new_catalog_record(
+            session_id=" session-1 ",
+            model=" demo-model ",
+            provider_profile=" deepseek ",
+            preview="x" * 3000,
+            source=" raygent_tui ",
+            title=" A compact title ",
+        )
+
+        self.assertEqual(record.session_id, "session-1")
+        self.assertEqual(record.model, "demo-model")
+        self.assertEqual(record.provider_profile, "deepseek")
+        self.assertEqual(record.source, "raygent_tui")
+        self.assertEqual(record.title, "A compact title")
+        self.assertLess(len(record.preview), 2100)
+        self.assertTrue(record.preview.endswith("…"))
+
+    def test_rejects_bool_and_non_finite_numeric_record_fields(self) -> None:
+        with self.assertRaisesRegex(SessionCatalogError, "created_at"):
+            new_catalog_record(session_id="bad-created", created_at=True)
+
+        with self.assertRaisesRegex(SessionCatalogError, "last_active_at"):
+            new_catalog_record(session_id="bad-active", last_active_at=float("nan"))
+
+        with self.assertRaisesRegex(SessionCatalogError, "message_count"):
+            new_catalog_record(session_id="bad-count", message_count=True)
+
+        with self.assertRaisesRegex(SessionCatalogError, "closed_at"):
+            new_catalog_record(session_id="bad-closed", closed_at=float("inf"))
+
+    def test_rejects_bool_and_non_finite_numeric_schema_fields(self) -> None:
+        with self.assertRaisesRegex(SessionCatalogError, "created_at"):
+            record_from_json_dict(
+                {
+                    "created_at": True,
+                    "last_active_at": 1.0,
+                    "session_id": "bad-created",
+                }
+            )
+
+        with self.assertRaisesRegex(SessionCatalogError, "last_active_at"):
+            record_from_json_dict(
+                {
+                    "created_at": 1.0,
+                    "last_active_at": float("nan"),
+                    "session_id": "bad-active",
+                }
+            )
+
+        with self.assertRaisesRegex(SessionCatalogError, "message_count"):
+            record_from_json_dict(
+                {
+                    "created_at": 1.0,
+                    "last_active_at": 1.0,
+                    "message_count": True,
+                    "session_id": "bad-count",
+                }
+            )
+
+        with self.assertRaisesRegex(SessionCatalogError, "closed_at"):
+            record_from_json_dict(
+                {
+                    "closed_at": float("inf"),
+                    "created_at": 1.0,
+                    "last_active_at": 1.0,
+                    "session_id": "bad-closed",
+                }
+            )
+
+    def test_corrupt_catalog_degrades_to_empty_with_warning_and_can_be_replaced(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            path = root / CATALOG_RELATIVE_PATH
+            path.parent.mkdir(parents=True)
+            path.write_text("{not-json", encoding="utf-8")
+            store = SessionCatalogStore(root)
+
+            first = store.list_records()
+            write_result = store.upsert(new_catalog_record(session_id="replacement"))
+
+            self.assertEqual(first.records, ())
+            self.assertIn("unreadable", first.warnings[0])
+            self.assertTrue(write_result.ok)
+            self.assertIn("unreadable", write_result.warnings[0])
+            self.assertEqual(
+                [record.session_id for record in store.list_records().records],
+                ["replacement"],
+            )
+
+    def test_delete_removes_catalog_rows_without_claiming_live_session_authority(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            store = SessionCatalogStore(raw)
+            store.upsert(new_catalog_record(session_id="keep", last_active_at=1.0))
+            store.upsert(new_catalog_record(session_id="drop", last_active_at=2.0))
+
+            deleted = store.delete("drop")
+            missing = store.delete("missing")
+
+            self.assertTrue(deleted.ok)
+            self.assertFalse(missing.ok)
+            self.assertEqual(
+                [record.session_id for record in store.list_records().records],
+                ["keep"],
+            )
+
+    def test_tombstone_can_hide_deleted_rows_unless_requested(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            store = SessionCatalogStore(raw)
+            store.upsert(new_catalog_record(session_id="old", last_active_at=1.0))
+
+            result = store.delete("old", tombstone=True)
+
+            self.assertTrue(result.ok)
+            self.assertEqual(store.list_records().records, ())
+            [deleted] = store.list_records(include_deleted=True).records
+            self.assertEqual(deleted.session_id, "old")
+            self.assertEqual(deleted.status, "deleted")
+
+    def test_rejects_secret_like_catalog_metadata(self) -> None:
+        with self.assertRaisesRegex(SessionCatalogError, "secret field"):
+            new_catalog_record(
+                session_id="secret-key",
+                runtime_profile={"api_key": "redacted"},
+            )
+
+        with self.assertRaisesRegex(SessionCatalogError, "secret value"):
+            new_catalog_record(
+                session_id="secret-value",
+                workspace_profile={"note": "token=abc123"},
+            )
+
+    def test_rejects_raw_absolute_paths_in_catalog_metadata(self) -> None:
+        with self.assertRaisesRegex(SessionCatalogError, "raw local path"):
+            new_catalog_record(
+                session_id="raw-path",
+                runtime_identity={"transcript_path": "/tmp/session.jsonl"},
+            )
+
+    def test_invalid_rows_are_skipped_with_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            path = root / CATALOG_RELATIVE_PATH
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": CATALOG_SCHEMA_VERSION,
+                        "sessions": [
+                            {
+                                "created_at": 1.0,
+                                "last_active_at": 1.0,
+                                "session_id": "valid",
+                                "source": "raygent_tui",
+                                "status": "cataloged",
+                                "title": "",
+                            },
+                            {
+                                "created_at": 1.0,
+                                "last_active_at": 1.0,
+                                "session_id": "",
+                                "status": "cataloged",
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            result = SessionCatalogStore(root).list_records()
+
+            self.assertEqual([record.session_id for record in result.records], ["valid"])
+            self.assertIn("row 1 skipped", result.warnings[0])
+
+    def test_workspace_profile_fingerprint_is_stable_and_sensitive_to_defaults(self) -> None:
+        left = {
+            "config_present": True,
+            "session_defaults": {"model": "deepseek-v4-flash"},
+        }
+        right = {
+            "session_defaults": {"model": "deepseek-v4-flash"},
+            "config_present": True,
+        }
+        changed = {
+            "config_present": True,
+            "session_defaults": {"model": "deepseek-v4-pro"},
+        }
+
+        self.assertEqual(
+            workspace_profile_fingerprint(left),
+            workspace_profile_fingerprint(right),
+        )
+        self.assertNotEqual(
+            workspace_profile_fingerprint(left),
+            workspace_profile_fingerprint(changed),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
