@@ -52,6 +52,61 @@ You can also select the workspace explicitly:
 Node version, built Ink bundle, gateway Python, `tui_gateway`, and
 `raygent_harness` importability.
 
+## Workspace Profile
+
+Raygent TUI can read a workspace-local profile at `.raygent/project.toml`.
+This is a TUI product-layer file for safe defaults and display, not a Raygent
+kernel config file and not a credential store.
+
+Create one from the workspace root:
+
+```bash
+mkdir -p .raygent
+$EDITOR .raygent/project.toml
+```
+
+Minimal example:
+
+```toml
+[workspace]
+name = "Clean Space"
+
+[session]
+provider_profile = "deepseek"
+model = "deepseek-v4-flash"
+preset = "chat"
+```
+
+When a profile is detected, the intro panel shows a compact Workspace Profile
+summary. New sessions use valid profile defaults only for fields you did not
+choose explicitly. Picker selections and typed command flags always win.
+
+Supported profile keys:
+
+- `[workspace].name`: display label only.
+- `[session].provider_profile`: `deepseek`, `openai`, `anthropic`, or `custom`.
+- `[session].model`: model id string, such as `deepseek-v4-pro`.
+- `[session].preset`: `chat` or `long_running_task`.
+- `[session].overlays`: safe overlays such as `task_output` or `recovery`,
+  only when `preset` is set.
+- `[runtime].tools`: `none`, `file`, or `project`.
+- `[runtime].context`: `none`, `environment`, or `project`.
+- `[runtime].permission_mode`: `default`, `acceptEdits`, `dontAsk`, or `plan`.
+- `[runtime].enable_bash`, `[runtime].enable_goal_runtime`, and
+  `[runtime].goal_runtime_install_on_create`: booleans.
+
+Use either `[session].preset` or `[runtime]` defaults, not both.
+`full_developer` is intentionally not allowed as a workspace auto-default; use
+the picker and acknowledgement flow when you want that preset.
+
+Do not put API keys, tokens, passwords, provider payloads, tool inputs/results,
+or other secrets in `.raygent/project.toml`. Invalid profiles block session
+creation before provider setup or Raygent construction.
+
+The TUI also detects known instruction files such as `AGENTS.md`, `CLAUDE.md`,
+`AGENTS.local.md`, `CLAUDE.local.md`, and `.claude/rules` by presence only. It
+does not read their bodies during profile resolution.
+
 ## Provider Setup
 
 By default, Raygent TUI uses a no-network fake provider for local development.
@@ -270,7 +325,7 @@ explicitly runs a real-provider smoke.
 
 ## Staged Work
 
-Still staged after RTUIH-012:
+Still staged after RTUIH-013:
 
 - published install/release packaging beyond the local source checkout;
 - durable session history/recovery and persisted session catalog;
@@ -278,4 +333,5 @@ Still staged after RTUIH-012:
 - live hidden reasoning content or reasoning deltas beyond Raygent's safe
   availability marker;
 - provider credential save/delete UI;
+- workspace skill/agent loading;
 - personal preset authoring/storage.

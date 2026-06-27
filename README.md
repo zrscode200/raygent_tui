@@ -16,8 +16,8 @@ fork or a parallel runtime.
 
 ## Current State
 
-The active Hermes-adapted shell has completed the RTUIH-012 preset registry
-and runtime switching arc:
+The active Hermes-adapted shell has completed the RTUIH-013 workspace profile
+bootstrap arc:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
@@ -42,7 +42,17 @@ and runtime switching arc:
   cooperative abort hook while a prompt is still running.
 - `setup.status` reports fake-provider dev mode plus safe real-provider
   readiness facts. It can say which built-in provider profiles have env/`.env`
-  credentials and optional SDK availability without exposing secret values.
+  credentials and optional SDK availability without exposing secret values. It
+  also reports bounded workspace profile facts when a workspace has
+  `.raygent/project.toml` or known instruction files.
+- Launching from a workspace can detect a TUI-owned `.raygent/project.toml`
+  profile. Valid profile defaults can fill missing `session.create` fields for
+  provider profile, model, Raygent preset/overlays, or manual runtime profile.
+  Explicit operator choices always win. Invalid profiles fail visibly before
+  provider resolution or Raygent session construction.
+- The intro panel shows a compact Workspace Profile summary when profile or
+  instruction-file facts are present. No profile file and no instruction files
+  keeps the prior no-profile UI.
 - Provider injection is optional and supports either an import string or a
   structured `{ ref, config }` mapping. Omitting it uses the no-network fake
   provider unless a built-in `provider_profile` with a default provider factory
@@ -98,13 +108,14 @@ and runtime switching arc:
   exposes reasoning availability only; hidden reasoning content and reasoning
   deltas are not forwarded.
 
-Still staged after the RTUIH-011 stream work:
+Still staged after the RTUIH-013 workspace profile work:
 
 - live reasoning content/deltas beyond Raygent's availability marker;
 - credential storage/mutation or provider SDK ownership decisions beyond the
   existing optional factories;
 - durable task-output/tool-result browsing beyond bounded stream summaries;
 - durable session history/recovery and a persisted session catalog;
+- workspace skill/agent loading and personal preset authoring;
 - published install/release packaging beyond the local source-checkout launch
   path.
 
@@ -137,6 +148,40 @@ Node 20+, the built Ink bundle, gateway Python, `tui_gateway`, and
 `raygent_harness` imports before launch. If the bundle is missing, rebuild it
 with `cd ui-tui && npm run build`. Published wheel/pipx-style packaging that
 embeds or locates the Ink bundle outside the source checkout remains staged.
+
+## Workspace Profiles
+
+Workspaces may define safe TUI-owned defaults in `.raygent/project.toml`.
+Profile files are product-layer metadata, not Raygent kernel state and not
+credential stores. The gateway reads only bounded session defaults and
+instruction-file presence; it must not accept or expose provider tokens, call
+providers, start tools, mutate files, or create durable session history while
+resolving the profile.
+
+Minimal example:
+
+```toml
+[workspace]
+name = "Clean Space"
+
+[session]
+provider_profile = "deepseek"
+model = "deepseek-v4-flash"
+preset = "chat"
+```
+
+Supported session preset defaults are `chat` and `long_running_task`.
+`full_developer` must be selected explicitly through the picker because it
+carries higher authority. Do not put API keys, tokens, passwords, provider
+payloads, raw tool bodies, or secret-like values in the profile file.
+
+The profile may also use a manual `[runtime]` default instead of a
+`[session].preset`, with supported values matching the gateway runtime profile
+contract: `tools` (`none`, `file`, `project`), `context` (`none`,
+`environment`, `project`), `permission_mode` (`default`, `acceptEdits`,
+`dontAsk`, `plan`), `enable_bash`, `enable_goal_runtime`, and
+`goal_runtime_install_on_create`. A profile cannot combine preset mode and
+manual runtime defaults.
 
 ## Provider Setup
 

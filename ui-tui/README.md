@@ -52,7 +52,9 @@ Current Raygent SDK attach status:
 - the Python gateway creates a headless Raygent session through the SDK with
   fake-provider-safe defaults;
 - `session.create` emits `session.info` with the minimal Ink `SessionInfo`
-  payload (`model`, `skills`, `tools`) and optional safe scalar facts;
+  payload (`model`, `skills`, `tools`) plus optional safe scalar facts and
+  bounded `workspace_profile` metadata when a workspace profile or instruction
+  files are detected;
 - provider injection is optional and supports either an import string or
   `{ ref, config }` mapping; omitting it uses the no-network fake provider;
 - `prompt.submit` and `session.prompt` run prompts through that session and
@@ -87,7 +89,13 @@ Current Raygent SDK attach status:
 - `setup.status` reports fake-provider dev mode plus bounded real-provider
   readiness rows derived from env/`.env` key presence, optional SDK package
   availability, and provider import availability without exposing secret
-  values;
+  values. It also reports bounded workspace profile facts for the gateway
+  workspace cwd;
+- `.raygent/project.toml` is a TUI-owned workspace profile file. Valid
+  provider/model/preset/runtime defaults are applied by the Python gateway only
+  when the operator did not provide explicit session-create fields. TypeScript
+  renders the resulting `workspace_profile` summary but does not parse the
+  profile file or merge defaults;
 - `model.options` returns safe static provider/profile metadata for
   `custom`, `deepseek`, `openai`, and `anthropic`, including no-secret
   readiness fields such as credential/dependency/import status;
@@ -124,10 +132,11 @@ Current Raygent SDK attach status:
 Not implemented yet: live reasoning content/deltas beyond Raygent's
 availability marker, credential save/delete from the TUI, provider/runtime
 rebuilds for already-live sessions, durable session history/recovery, durable
-task-output/tool-result browsing beyond bounded stream summaries, and published
-install/release packaging beyond the local source-checkout launch path. Default
-rendering events must not expose hidden reasoning, raw tool input/result
-bodies, provider payloads, content-opt-in kernel data, or raw local paths.
+task-output/tool-result browsing beyond bounded stream summaries, workspace
+skill/agent loading, personal preset authoring, and published install/release
+packaging beyond the local source-checkout launch path. Default rendering
+events must not expose hidden reasoning, raw tool input/result bodies, provider
+payloads, content-opt-in kernel data, or raw local paths.
 
 ## Running it
 

@@ -64,7 +64,8 @@ Core process:
   real-provider readiness rows. Readiness may include provider slug/name,
   `ready`, `credential_status`, `dependency_status`,
   `provider_import_status`, `key_env`, and `setup_hint`; it never includes
-  secret values or raw `.env` contents.
+  secret values or raw `.env` contents. It also includes bounded
+  `workspace_profile` facts for the gateway process workspace cwd.
 
 Configuration and startup compatibility:
 
@@ -94,6 +95,26 @@ Model/provider metadata:
 - `model.save_key` and `model.disconnect` are intentionally unsupported by the
   gateway. Credential changes must happen outside the picker.
 
+Workspace profile metadata:
+
+- the gateway resolves `.raygent/project.toml` from the selected workspace cwd
+  and ancestor roots;
+- `workspace_profile` payloads may include `config_present`, `config_relpath`,
+  `valid`, `name`, `instruction_files`, `session_defaults`, `warnings`, and
+  `errors`;
+- `instruction_files` is presence-only metadata for known files/directories
+  such as `AGENTS.md`, `CLAUDE.md`, `AGENTS.local.md`, `CLAUDE.local.md`, and
+  `.claude/rules`; profile resolution does not read instruction bodies;
+- profile payloads do not include raw API keys, provider payloads, tool
+  inputs/results, transcript bodies, task-output bodies, or absolute workspace
+  path facts;
+- supported profile defaults are bounded to provider profile, model,
+  `chat`/`long_running_task` preset plus safe overlays, or the same manual
+  runtime profile fields accepted by `session.create`;
+- `full_developer` is intentionally rejected as a workspace auto-default and
+  must go through explicit picker acknowledgement;
+- preset defaults and manual runtime defaults cannot be combined in one profile.
+
 Session lifecycle:
 
 - `session.create`, accepting safe local creation fields such as `model`,
@@ -103,9 +124,15 @@ Session lifecycle:
   gateway process cwd for attached/no-launch cases. If `provider_profile` names
   a built-in profile and explicit `provider` is omitted, the gateway resolves
   that profile's default provider factory for the new session. Explicit
-  `provider` values still win. Missing credentials or optional SDK dependencies
-  can fail the create call; prompt-created sessions surface those failures as
-  bounded transcript and Activity errors before prompt submission;
+  `provider` values still win. Before runtime-profile/preset/provider
+  resolution, the gateway resolves the workspace profile for that `cwd` and
+  merges valid profile defaults only for absent request fields. Explicit
+  operator choices for provider, provider profile, model, preset, overlays, and
+  runtime profile remain authoritative. Invalid workspace profiles fail with a
+  bounded validation error before provider resolution or Raygent factory
+  construction. Missing credentials or optional SDK dependencies can fail the
+  create call; prompt-created sessions surface those failures as bounded
+  transcript and Activity errors before prompt submission;
 - `session.close`;
 - `session.active_list`;
 - `session.activate`;
@@ -199,6 +226,7 @@ It records:
 
 - session id;
 - safe `SessionInfo` facts;
+- bounded `workspace_profile` facts when supplied by the gateway;
 - created/last-active timestamps;
 - bounded prompt/assistant transcript summaries for live-session switching;
 - approximate message count and preview for UI listing;

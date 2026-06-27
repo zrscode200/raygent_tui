@@ -463,6 +463,54 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(captured["overlays"], ())
         self.assertEqual(response["result"]["info"]["runtime_profile"]["preset"], "chat")
 
+    def test_session_create_explicit_runtime_wins_over_workspace_preset_default(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_workspace_profile(
+                root,
+                """
+                [session]
+                model = "profile-model"
+                preset = "chat"
+                """,
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(
+                    create_raygent=fake_create_raygent,
+                    provider_resolver=lambda spec: StaticGatewayProvider(),
+                ),
+            )
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "context": "project",
+                        "cwd": str(root),
+                        "session_id": "runtime-wins",
+                        "tools": "file",
+                    },
+                }
+            )
+
+        self.assertNotIn("preset", captured)
+        self.assertEqual(captured["tools"], "file")
+        self.assertEqual(captured["context"], "project")
+        self.assertEqual(response["result"]["info"]["model"], "profile-model")
+        self.assertNotIn("preset", response["result"]["info"]["runtime_profile"])
+        self.assertEqual(response["result"]["info"]["runtime_profile"]["tools"], "file")
+
     def test_session_create_explicit_provider_wins_over_workspace_provider_profile(self) -> None:
         captured: dict[str, Any] = {}
         provider_specs: list[object | None] = []

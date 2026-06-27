@@ -1196,7 +1196,11 @@ def _session_params_with_workspace_defaults(
         merged["provider_profile"] = defaults["provider_profile"]
 
     applied_profile_preset = False
-    if "preset" not in merged and "preset" in defaults:
+    if (
+        "preset" not in merged
+        and "preset" in defaults
+        and not _has_runtime_profile_request(merged)
+    ):
         merged["preset"] = defaults["preset"]
         applied_profile_preset = True
     if applied_profile_preset and "overlays" not in merged and "overlays" in defaults:
