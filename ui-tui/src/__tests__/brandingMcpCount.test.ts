@@ -4,7 +4,13 @@ import { renderSync } from '@raygent/ink'
 import React from 'react'
 import { describe, expect, it } from 'vitest'
 
-import { presetCapabilityLines, presetDisplayName, presetToolFallbackLines, SessionPanel } from '../components/branding.js'
+import {
+  presetCapabilityLines,
+  presetDisplayName,
+  presetToolFallbackLines,
+  SessionPanel,
+  workspaceProfileLines
+} from '../components/branding.js'
 import { DEFAULT_THEME } from '../theme.js'
 import type { McpServerStatus, SessionInfo } from '../types.js'
 
@@ -232,5 +238,74 @@ describe('branding Raygent preset summary', () => {
     expect(frame).toContain('Personal Writer')
     expect(frame).toContain('preset tool profile: project tools')
     expect(frame).toContain('capabilities: project tools · drafting')
+  })
+})
+
+describe('branding workspace profile summary', () => {
+  it('renders safe workspace profile facts in the intro panel', async () => {
+    const info = {
+      ...baseInfo([]),
+      workspace_profile: {
+        config_present: true,
+        instruction_files: ['AGENTS.md', '.claude/rules'],
+        name: 'Clean Space',
+        session_defaults: {
+          model: 'deepseek-v4-pro',
+          preset: 'chat',
+          provider_profile: 'deepseek'
+        },
+        valid: true
+      }
+    } satisfies SessionInfo
+
+    const frame = await renderFooter(info)
+
+    expect(workspaceProfileLines(info)).toContain('config: detected')
+    expect(workspaceProfileLines(info)).toContain('profile: Clean Space')
+    expect(workspaceProfileLines(info)).toContain('instructions: AGENTS.md · .claude/rules')
+    expect(workspaceProfileLines(info)).toContain('defaults: provider deepseek · model deepseek-v4-pro · preset Chat')
+    expect(workspaceProfileLines(info).join('\n')).not.toContain('/Users/')
+    expect(frame).toContain('Workspace Profile')
+    expect(frame).toContain('Clean Space')
+    expect(frame).toContain('provider deepseek')
+  })
+
+  it('keeps the no-profile intro clean when nothing was detected', async () => {
+    const info = {
+      ...baseInfo([]),
+      workspace_profile: {
+        config_present: false,
+        instruction_files: [],
+        valid: true
+      }
+    } satisfies SessionInfo
+
+    const frame = await renderFooter(info)
+
+    expect(workspaceProfileLines(info)).toEqual([])
+    expect(frame).not.toContain('Workspace Profile')
+  })
+
+  it('renders invalid profile diagnostics without secret text', async () => {
+    const info = {
+      ...baseInfo([]),
+      workspace_profile: {
+        config_present: true,
+        errors: ['session.api_key looks like a secret value'],
+        instruction_files: [],
+        session_defaults: {
+          model: 'demo-model'
+        },
+        valid: false
+      }
+    } satisfies SessionInfo
+
+    const frame = await renderFooter(info)
+
+    expect(workspaceProfileLines(info)).toContain('status: invalid')
+    expect(workspaceProfileLines(info)).toContain('error: session.api_key looks like a secret value')
+    expect(frame).toContain('Workspace Profile')
+    expect(frame).toContain('status: invalid')
+    expect(frame).not.toContain('sk-')
   })
 })

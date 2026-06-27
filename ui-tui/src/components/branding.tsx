@@ -5,7 +5,7 @@ import unicodeSpinners from 'unicode-animations'
 import { artWidth, hero, HERO_WIDTH, logo, LOGO_WIDTH } from '../banner.js'
 import { flat } from '../lib/text.js'
 import type { Theme } from '../theme.js'
-import type { PanelSection, SessionInfo } from '../types.js'
+import type { PanelSection, SessionInfo, WorkspaceProfileInfo } from '../types.js'
 
 const LOADER_TICK_MS = 120
 
@@ -106,6 +106,118 @@ export const presetToolFallbackLines = (info: SessionInfo): string[] => {
   if (capabilities.length) {
     lines.push(`capabilities: ${capabilities.join(' · ')}`)
   }
+
+  return lines
+}
+
+const nonEmptyString = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : '')
+
+const stringList = (value: unknown) => Array.isArray(value)
+  ? value.map(nonEmptyString).filter(Boolean)
+  : []
+
+const workspaceDefaultLines = (defaults?: Record<string, unknown>) => {
+  if (!defaults) {
+    return []
+  }
+
+  const parts: string[] = []
+  const provider = nonEmptyString(defaults.provider_profile)
+  const model = nonEmptyString(defaults.model)
+  const preset = nonEmptyString(defaults.preset)
+  const overlays = stringList(defaults.overlays)
+  const runtime = defaults.runtime_profile && typeof defaults.runtime_profile === 'object'
+    ? defaults.runtime_profile as Record<string, unknown>
+    : null
+
+  if (provider) {
+    parts.push(`provider ${provider}`)
+  }
+
+  if (model) {
+    parts.push(`model ${model}`)
+  }
+
+  if (preset) {
+    parts.push(`preset ${presetDisplayName(preset) || preset}`)
+  }
+
+  if (overlays.length) {
+    parts.push(`overlays ${overlays.join(', ')}`)
+  }
+
+  if (runtime) {
+    const tools = nonEmptyString(runtime.tools)
+    const context = nonEmptyString(runtime.context)
+    const permission = nonEmptyString(runtime.permission_mode)
+
+    if (tools) {
+      parts.push(`tools ${tools}`)
+    }
+
+    if (context) {
+      parts.push(`context ${context}`)
+    }
+
+    if (permission && permission !== 'default') {
+      parts.push(`permission ${permission}`)
+    }
+
+    if (runtime.enable_bash === true) {
+      parts.push('bash on')
+    }
+
+    if (runtime.enable_goal_runtime === true) {
+      parts.push(runtime.goal_runtime_install_on_create === true ? 'goal install' : 'goal runtime')
+    }
+  }
+
+  return parts.length ? [`defaults: ${parts.join(' · ')}`] : []
+}
+
+export const workspaceProfileLines = (info: SessionInfo): string[] => {
+  const profile: WorkspaceProfileInfo | undefined = info.workspace_profile
+
+  if (!profile) {
+    return []
+  }
+
+  const errors = stringList(profile.errors)
+  const warnings = stringList(profile.warnings)
+  const instructions = stringList(profile.instruction_files)
+  const shouldShow =
+    profile.config_present === true ||
+    errors.length > 0 ||
+    warnings.length > 0 ||
+    instructions.length > 0 ||
+    Boolean(nonEmptyString(profile.name))
+
+  if (!shouldShow) {
+    return []
+  }
+
+  const lines: string[] = []
+  const name = nonEmptyString(profile.name)
+
+  if (profile.valid === false) {
+    lines.push('status: invalid')
+  } else if (profile.config_present === true) {
+    lines.push('config: detected')
+  } else {
+    lines.push('config: not configured')
+  }
+
+  if (name) {
+    lines.push(`profile: ${name}`)
+  }
+
+  if (instructions.length) {
+    lines.push(`instructions: ${instructions.slice(0, 4).join(' · ')}${instructions.length > 4 ? ` · +${instructions.length - 4}` : ''}`)
+  }
+
+  lines.push(...workspaceDefaultLines(profile.session_defaults))
+  lines.push(...warnings.slice(0, 2).map(warning => `warning: ${warning}`))
+  lines.push(...errors.slice(0, 2).map(error => `error: ${error}`))
 
   return lines
 }
@@ -326,6 +438,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
   const presetName = presetDisplayName(info.runtime_profile?.preset)
   const presetLines = presetCapabilityLines(info)
   const presetToolLines = presetToolFallbackLines(info)
+  const workspaceLines = workspaceProfileLines(info)
 
   // MCP headline counts *connected* servers, not configured-but-disabled ones,
   // so it matches the classic CLI banner (`sum(s.connected)` in
@@ -469,6 +582,29 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
             </Text>
             {presetLines.map(line => (
               <Text color={line.startsWith('staged:') ? t.color.muted : t.color.label} key={line} wrap="truncate">
+                {line}
+              </Text>
+            ))}
+          </Box>
+        )}
+
+        {workspaceLines.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold color={info.workspace_profile?.valid === false ? t.color.error : t.color.accent}>
+              Workspace Profile
+            </Text>
+            {workspaceLines.map(line => (
+              <Text
+                color={
+                  line.startsWith('error:')
+                    ? t.color.error
+                    : line.startsWith('warning:')
+                      ? t.color.warn
+                      : t.color.label
+                }
+                key={line}
+                wrap="truncate"
+              >
                 {line}
               </Text>
             ))}
