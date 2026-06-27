@@ -314,7 +314,10 @@ class GatewayServer:
             record = self._session_manager.create_session(params)
             payload = record.info.payload()
             self._emit("session.info", payload, session_id=record.session_id)
-            return {"session_id": record.session_id, "info": payload}
+            response: dict[str, Any] = {"session_id": record.session_id, "info": payload}
+            if record.catalog_warnings:
+                response["catalog_warnings"] = list(record.catalog_warnings)
+            return response
 
         if method == "session.close":
             return self._session_manager.close(params)

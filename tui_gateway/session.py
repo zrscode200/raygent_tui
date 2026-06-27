@@ -22,6 +22,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from tui_gateway.session_catalog import (
+    SessionCatalogRecord,
+    SessionCatalogStore,
+    new_catalog_record,
+)
 from tui_gateway.workspace_profile import WorkspaceProfile, resolve_workspace_profile
 
 ProviderResolver = Callable[[object | None], object]
@@ -29,6 +34,7 @@ RaygentCreateFactory = Callable[..., object]
 SDKMessageCallback = Callable[[object], None]
 KernelEventCallback = Callable[[object], None]
 SDKStreamEventCallback = Callable[[object], None]
+CatalogStoreFactory = Callable[[str | Path], SessionCatalogStore]
 
 _FALLBACK_PROVIDER_PROFILES: dict[str, dict[str, object]] = {
     "custom": {
@@ -175,6 +181,8 @@ class GatewaySessionRecord:
     messages: list[dict[str, str]] = field(default_factory=list)
     title: str = ""
     running: bool = False
+    catalog_warnings: tuple[str, ...] = ()
+    catalog_enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -299,10 +307,12 @@ class GatewaySessionManager:
         self,
         *,
         create_raygent: RaygentCreateFactory | None = None,
+        catalog_store_factory: CatalogStoreFactory | None = None,
         permission_handler: object | None = None,
         provider_resolver: ProviderResolver | None = None,
     ) -> None:
         self._create_raygent = create_raygent
+        self._catalog_store_factory = catalog_store_factory or SessionCatalogStore
         self._permission_handler = permission_handler
         self._provider_resolver = provider_resolver or resolve_provider
         self._sessions: dict[str, GatewaySessionRecord] = {}
@@ -315,7 +325,8 @@ class GatewaySessionManager:
 
     def create_session(self, params: Mapping[str, Any] | None) -> GatewaySessionRecord:
         raw_params = params or {}
-        cwd = _non_empty_str(raw_params.get("cwd")) or str(Path.cwd())
+        requested_cwd = _non_empty_str(raw_params.get("cwd"))
+        cwd = requested_cwd or str(Path.cwd())
         workspace_profile = resolve_workspace_profile(cwd)
         params = _session_params_with_workspace_defaults(raw_params, workspace_profile)
         runtime_profile = _runtime_profile_from_params(params)
@@ -379,7 +390,9 @@ class GatewaySessionManager:
             info,
             created_at=now,
             last_active_at=now,
+            catalog_enabled=requested_cwd is not None,
         )
+        record.catalog_warnings = self._upsert_catalog_record(record, status="live")
         with self._lock:
             self._sessions[resolved_session_id] = record
             self._active_session_id = resolved_session_id
@@ -417,9 +430,16 @@ class GatewaySessionManager:
                 "result": getattr(result, "result", None),
             }
         finally:
+            catalog_record: GatewaySessionRecord | None = None
             with self._lock:
                 record.running = False
                 record.last_active_at = time.time()
+                catalog_record = record
+            if catalog_record is not None:
+                catalog_record.catalog_warnings = self._upsert_catalog_record(
+                    catalog_record,
+                    status="live",
+                )
 
     def abort(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
@@ -456,11 +476,22 @@ class GatewaySessionManager:
         if record is None:
             return {"ok": True, "closed": False}
         _close_attached_session(record.session)
+        closed_at = time.time()
+        with self._lock:
+            record.last_active_at = closed_at
+        catalog_warnings = self._upsert_catalog_record(
+            record,
+            status="closed",
+            closed_at=closed_at,
+        )
         with self._lock:
             self._sessions.pop(target, None)
             if self._active_session_id == target:
                 self._active_session_id = next(iter(self._sessions), None)
-        return {"ok": True, "closed": True}
+        response: dict[str, Any] = {"ok": True, "closed": True}
+        if catalog_warnings:
+            response["catalog_warnings"] = list(catalog_warnings)
+        return response
 
     def active_list(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
@@ -493,17 +524,26 @@ class GatewaySessionManager:
             record = self._record_for(_non_empty_str(params.get("session_id")))
             self._active_session_id = record.session_id
             record.last_active_at = time.time()
-            return _activation_payload(record)
+            payload = _activation_payload(record)
+        record.catalog_warnings = self._upsert_catalog_record(record, status="live")
+        return payload
 
     def list_sessions(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
-        _ = params
-        return {
-            "sessions": [],
-            "warning": (
-                "durable session history is staged; current gateway exposes "
-                "live process sessions through session.active_list"
-            ),
+        params = params or {}
+        cwd = _non_empty_str(params.get("cwd")) or str(Path.cwd())
+        limit = _limit_from_params(params.get("limit"))
+        result = self._catalog_store(cwd).list_records(limit=limit)
+        with self._lock:
+            live_ids = frozenset(self._sessions)
+        response: dict[str, Any] = {
+            "sessions": [
+                _session_list_item(record, live_ids=live_ids)
+                for record in result.records
+            ],
         }
+        if result.warnings:
+            response["warning"] = "; ".join(result.warnings[:3])
+        return response
 
     def most_recent(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         _ = params
@@ -525,14 +565,14 @@ class GatewaySessionManager:
     def resume(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
         session_id = _non_empty_str(params.get("session_id"))
+        cwd = _non_empty_str(params.get("cwd")) or str(Path.cwd())
         if not session_id:
             raise ValueError("session_id is required")
         with self._lock:
             record = self._sessions.get(session_id)
             if record is None:
                 raise LookupError(
-                    "durable session recovery is staged; only live gateway sessions "
-                    "can be resumed"
+                    self._resume_unavailable_message(session_id, cwd)
                 )
             self._active_session_id = record.session_id
             record.last_active_at = time.time()
@@ -550,10 +590,14 @@ class GatewaySessionManager:
                 raise PermissionError(
                     "live gateway sessions must be closed with session.close"
                 )
-        raise LookupError(
-            "durable session history deletion is staged; no persisted session "
-            "catalog is attached"
-        )
+        cwd = _non_empty_str(params.get("cwd")) or str(Path.cwd())
+        result = self._catalog_store(cwd).delete(session_id)
+        if not result.ok:
+            raise LookupError("session catalog row not found")
+        response: dict[str, Any] = {"deleted": session_id}
+        if result.warnings:
+            response["warning"] = "; ".join(result.warnings[:3])
+        return response
 
     def model_options(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
@@ -619,6 +663,7 @@ class GatewaySessionManager:
             )
             record.last_active_at = time.time()
             payload = record.info.payload()
+        record.catalog_warnings = self._upsert_catalog_record(record, status="live")
 
         response: dict[str, Any] = {
             "info": payload,
@@ -636,11 +681,55 @@ class GatewaySessionManager:
             if title is not None:
                 record.title = title
                 record.last_active_at = time.time()
-            return {
+            response = {
                 "pending": False,
                 "session_key": record.session_id,
                 "title": record.title,
             }
+        if title is not None:
+            record.catalog_warnings = self._upsert_catalog_record(
+                record,
+                status="live",
+            )
+        return response
+
+    def _catalog_store(self, workspace_root: str | Path) -> SessionCatalogStore:
+        return self._catalog_store_factory(workspace_root)
+
+    def _upsert_catalog_record(
+        self,
+        record: GatewaySessionRecord,
+        *,
+        status: str,
+        closed_at: float | None = None,
+    ) -> tuple[str, ...]:
+        if not record.catalog_enabled:
+            return ()
+        try:
+            catalog_record = _catalog_record_from_gateway_record(
+                record,
+                status=status,
+                closed_at=closed_at,
+            )
+            result = self._catalog_store(record.info.cwd or Path.cwd()).upsert(catalog_record)
+            return result.warnings
+        except Exception as exc:  # catalog failures must not break live sessions
+            return (_catalog_warning(exc),)
+
+    def _resume_unavailable_message(self, session_id: str, cwd: str | Path) -> str:
+        try:
+            record = self._catalog_store(cwd).get(session_id)
+        except Exception:
+            record = None
+        if record is not None:
+            return (
+                "recoverable session resume is staged; catalog row is not a "
+                "live gateway session"
+            )
+        return (
+            "durable session recovery is staged; only live gateway sessions "
+            "can be resumed"
+        )
 
     def _record_for(self, session_id: str | None) -> GatewaySessionRecord:
         selected = session_id or self._active_session_id
@@ -659,6 +748,132 @@ class GatewaySessionManager:
                 "Raygent checkout before creating a gateway session"
             ) from exc
         return create_raygent
+
+
+def _catalog_record_from_gateway_record(
+    record: GatewaySessionRecord,
+    *,
+    status: str,
+    closed_at: float | None = None,
+) -> SessionCatalogRecord:
+    return new_catalog_record(
+        session_id=record.session_id,
+        created_at=record.created_at,
+        last_active_at=record.last_active_at,
+        status=status,
+        title=record.title,
+        preview=_session_preview(record),
+        message_count=len(record.messages),
+        model=record.info.model,
+        provider_profile=record.info.profile_name,
+        runtime_profile=record.info.runtime_profile or {},
+        workspace_profile=record.info.workspace_profile or {},
+        runtime_identity=_runtime_identity_summary(record.session),
+        closed_at=closed_at,
+    )
+
+
+def _session_list_item(
+    record: SessionCatalogRecord,
+    *,
+    live_ids: frozenset[str],
+) -> dict[str, Any]:
+    status = record.status
+    if status == "live" and record.session_id not in live_ids:
+        status = "recovery_staged"
+    return {
+        "id": record.session_id,
+        "last_active": record.last_active_at,
+        "message_count": record.message_count,
+        "model": record.model or "",
+        "preview": record.preview,
+        "provider_profile": record.provider_profile or "",
+        "runtime_profile": dict(record.runtime_profile),
+        "session_key": record.session_id,
+        "source": "catalog",
+        "started_at": record.created_at,
+        "status": status,
+        "title": record.title,
+        "workspace_profile_hash": record.workspace_profile_hash or "",
+    }
+
+
+def _runtime_identity_summary(session: object) -> dict[str, Any]:
+    if not hasattr(session, "handles"):
+        return {}
+    try:
+        from raygent_harness.services.runtime_identity import describe_runtime_session
+    except Exception:
+        return {}
+    try:
+        snapshot = describe_runtime_session(session)
+    except Exception as exc:
+        return {
+            "available": False,
+            "warning": _catalog_warning(exc),
+        }
+
+    descriptors = tuple(getattr(snapshot, "descriptors", ()) or ())
+    kinds: list[str] = []
+    descriptor_types: list[str] = []
+    refs: list[dict[str, Any]] = []
+    for descriptor in descriptors[:20]:
+        descriptor_type = type(descriptor).__name__
+        if descriptor_type not in descriptor_types:
+            descriptor_types.append(descriptor_type)
+        ref = getattr(descriptor, "ref", None)
+        kind = _non_empty_str(getattr(ref, "kind", None))
+        if kind and kind not in kinds:
+            kinds.append(kind)
+        if kind:
+            refs.append(
+                {
+                    "agent_id_present": bool(getattr(ref, "agent_id", None)),
+                    "kind": kind,
+                    "runtime_session_id_present": bool(
+                        getattr(ref, "runtime_session_id", None)
+                    ),
+                    "session_id_present": bool(getattr(ref, "session_id", None)),
+                }
+            )
+
+    warnings = [
+        _catalog_warning_text(str(warning))
+        for warning in tuple(getattr(snapshot, "warnings", ()) or ())[:5]
+    ]
+    return {
+        "available": True,
+        "descriptor_count": len(descriptors),
+        "descriptor_kinds": kinds,
+        "descriptor_refs": refs,
+        "descriptor_types": descriptor_types,
+        "schema": "raygent_runtime_identity",
+        "session_id_present": bool(getattr(snapshot, "session_id", None)),
+        "truncated": bool(getattr(snapshot, "truncated", False)),
+        "warnings": warnings,
+    }
+
+
+def _limit_from_params(value: object) -> int:
+    if isinstance(value, bool):
+        return 200
+    if isinstance(value, int):
+        return max(0, min(value, 200))
+    return 200
+
+
+def _catalog_warning(exc: BaseException) -> str:
+    return _catalog_warning_text(f"session catalog warning: {exc}")
+
+
+def _catalog_warning_text(value: str) -> str:
+    text = " ".join(str(value).split())
+    if _LOCAL_PATH_RE.search(text):
+        text = _LOCAL_PATH_RE.sub("[path]", text)
+    lowered = text.casefold()
+    if any(marker in lowered for marker in _SECRET_MARKERS):
+        return "session catalog warning redacted"
+    return text[:300]
 
 
 def _activation_payload(record: GatewaySessionRecord) -> dict[str, Any]:

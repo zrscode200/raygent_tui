@@ -2380,7 +2380,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertFalse(sessions["session-b"]["current"])
         self.assertEqual(sessions["session-a"]["preview"], "answer for session-a")
 
-    def test_session_history_rpcs_are_staged_and_live_only(self) -> None:
+    def test_session_history_rpcs_keep_live_resume_and_empty_catalog_default(self) -> None:
         server = GatewayServer(
             session_manager=GatewaySessionManager(
                 create_raygent=lambda **kwargs: FakeRaygentSession(
@@ -2429,17 +2429,17 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "params": {"session_id": "live-session"},
             }
         )
-        missing_delete = server.dispatch(
-            {
-                "jsonrpc": "2.0",
-                "id": 7,
-                "method": "session.delete",
-                "params": {"session_id": "missing-session"},
-            }
-        )
+        with tempfile.TemporaryDirectory() as raw:
+            missing_delete = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "session.delete",
+                    "params": {"cwd": raw, "session_id": "missing-session"},
+                }
+            )
 
         self.assertEqual(listed["result"]["sessions"], [])
-        self.assertIn("durable session history is staged", listed["result"]["warning"])
         self.assertEqual(recent["result"]["session_id"], "live-session")
         self.assertEqual(recent["result"]["source"], "live")
         self.assertEqual(resumed["result"]["session_id"], "live-session")
@@ -2450,7 +2450,210 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(live_delete["error"]["code"], -32000)
         self.assertIn("must be closed with session.close", live_delete["error"]["message"])
         self.assertEqual(missing_delete["error"]["code"], -32004)
-        self.assertIn("deletion is staged", missing_delete["error"]["message"])
+        self.assertIn("catalog row not found", missing_delete["error"]["message"])
+
+    def test_session_catalog_lists_closed_workspace_rows_after_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+
+            def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+                return FakeRaygentSession(
+                    session_id=str(kwargs["session_id"]),
+                    model=str(kwargs["model"]),
+                    cwd=str(kwargs["cwd"]),
+                    assistant_text="catalog answer",
+                )
+
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "model": "demo-model",
+                        "provider_profile": "custom",
+                        "session_id": "catalog-session",
+                    },
+                }
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "prompt.submit",
+                    "params": {"session_id": "catalog-session", "text": "hello"},
+                }
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "session.title",
+                    "params": {"session_id": "catalog-session", "title": "Catalog title"},
+                }
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "config.set",
+                    "params": {
+                        "key": "model",
+                        "session_id": "catalog-session",
+                        "value": "updated-model",
+                    },
+                }
+            )
+            close = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "session.close",
+                    "params": {"session_id": "catalog-session"},
+                }
+            )
+
+            restarted = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+            )
+            listed = restarted.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+            recent = restarted.dispatch(
+                {"jsonrpc": "2.0", "id": 7, "method": "session.most_recent", "params": {}}
+            )
+            resume = restarted.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 8,
+                    "method": "session.resume",
+                    "params": {"cwd": str(root), "session_id": "catalog-session"},
+                }
+            )
+            delete = restarted.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 9,
+                    "method": "session.delete",
+                    "params": {"cwd": str(root), "session_id": "catalog-session"},
+                }
+            )
+            after_delete = restarted.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+
+        self.assertEqual(close["result"], {"ok": True, "closed": True})
+        [row] = listed["result"]["sessions"]
+        self.assertEqual(row["id"], "catalog-session")
+        self.assertEqual(row["session_key"], "catalog-session")
+        self.assertEqual(row["title"], "Catalog title")
+        self.assertEqual(row["preview"], "catalog answer")
+        self.assertEqual(row["message_count"], 2)
+        self.assertEqual(row["model"], "updated-model")
+        self.assertEqual(row["provider_profile"], "custom")
+        self.assertEqual(row["source"], "catalog")
+        self.assertEqual(row["status"], "closed")
+        self.assertEqual(recent["result"]["session_id"], None)
+        self.assertEqual(recent["result"]["source"], "live")
+        self.assertEqual(resume["error"]["code"], -32004)
+        self.assertIn("recoverable session resume is staged", resume["error"]["message"])
+        self.assertEqual(delete["result"]["deleted"], "catalog-session")
+        self.assertEqual(after_delete["result"]["sessions"], [])
+
+    def test_session_catalog_write_failure_is_nonfatal_and_bounded(self) -> None:
+        class FailingCatalogStore:
+            def __init__(self, _workspace: str | Path) -> None:
+                pass
+
+            def upsert(self, _record: object) -> object:
+                raise OSError("/tmp/not-for-display/token=secret")
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(
+                catalog_store_factory=FailingCatalogStore,  # type: ignore[arg-type]
+                create_raygent=lambda **kwargs: FakeRaygentSession(
+                    session_id=str(kwargs["session_id"]),
+                    model=str(kwargs["model"]),
+                    cwd=str(kwargs["cwd"]),
+                ),
+            ),
+        )
+
+        with tempfile.TemporaryDirectory() as raw:
+            create = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {"cwd": raw, "session_id": "catalog-warning"},
+                }
+            )
+            active = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.active_list",
+                    "params": {},
+                }
+            )
+
+        self.assertEqual(create["result"]["session_id"], "catalog-warning")
+        [warning] = create["result"]["catalog_warnings"]
+        self.assertIn("session catalog warning", warning)
+        self.assertNotIn("/tmp/not-for-display", warning)
+        self.assertNotIn("token=secret", warning)
+        [item] = active["result"]["sessions"]
+        self.assertEqual(item["id"], "catalog-warning")
+
+    def test_session_catalog_stale_live_rows_list_as_recovery_staged(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(
+                    create_raygent=lambda **kwargs: FakeRaygentSession(
+                        session_id=str(kwargs["session_id"]),
+                        model=str(kwargs["model"]),
+                        cwd=str(kwargs["cwd"]),
+                    )
+                ),
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {"cwd": str(root), "session_id": "stale-live"},
+                }
+            )
+
+            restarted = GatewayServer()
+            listed = restarted.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+
+        [row] = listed["result"]["sessions"]
+        self.assertEqual(row["id"], "stale-live")
+        self.assertEqual(row["status"], "recovery_staged")
 
     def test_prompt_submit_forwards_assistant_message_events(self) -> None:
         frames: list[dict[str, Any]] = []
