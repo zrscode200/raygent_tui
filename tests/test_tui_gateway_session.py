@@ -255,6 +255,47 @@ class PermissionAskingSession(FakeRaygentSession):
 
 
 class GatewaySessionLifecycleTests(unittest.TestCase):
+    def test_setup_status_reports_workspace_profile_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_workspace_profile(
+                root,
+                """
+                [workspace]
+                name = "Clean Space"
+
+                [session]
+                provider_profile = "deepseek"
+                model = "deepseek-v4-pro"
+                preset = "chat"
+                """,
+            )
+            (root / "AGENTS.md").write_text("project rules\n", encoding="utf-8")
+            with patch("tui_gateway.session.Path.cwd", return_value=root):
+                server = GatewayServer()
+                response = server.dispatch(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "setup.status",
+                        "params": {},
+                    }
+                )
+
+        profile = response["result"]["workspace_profile"]
+        self.assertTrue(profile["valid"])
+        self.assertTrue(profile["config_present"])
+        self.assertEqual(profile["name"], "Clean Space")
+        self.assertEqual(profile["instruction_files"], ["AGENTS.md"])
+        self.assertEqual(
+            profile["session_defaults"],
+            {
+                "model": "deepseek-v4-pro",
+                "preset": "chat",
+                "provider_profile": "deepseek",
+            },
+        )
+
     def test_session_create_emits_ui_session_info_with_safe_raygent_defaults(self) -> None:
         frames: list[dict[str, Any]] = []
         captured: dict[str, Any] = {}
@@ -317,6 +358,211 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(event["params"]["session_id"], "session-1")
         self.assertEqual(event["params"]["payload"]["model"], "demo-model")
         self.assertEqual(event["params"]["payload"]["profile_name"], "fake")
+
+    def test_session_create_merges_workspace_profile_defaults(self) -> None:
+        captured: dict[str, Any] = {}
+        provider_specs: list[object | None] = []
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        def fake_provider_resolver(spec: object | None) -> StaticGatewayProvider:
+            provider_specs.append(spec)
+            return StaticGatewayProvider()
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_workspace_profile(
+                root,
+                """
+                [session]
+                provider_profile = "deepseek"
+                model = "deepseek-v4-pro"
+                preset = "chat"
+                """,
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(
+                    create_raygent=fake_create_raygent,
+                    provider_resolver=fake_provider_resolver,
+                ),
+            )
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "session_id": "workspace-defaults",
+                    },
+                }
+            )
+
+        self.assertEqual(captured["model"], "deepseek-v4-pro")
+        self.assertEqual(captured["preset"], "chat")
+        self.assertEqual(
+            provider_specs,
+            ["raygent_tui.providers.deepseek:build_provider"],
+        )
+        info = response["result"]["info"]
+        self.assertEqual(info["profile_name"], "deepseek")
+        self.assertEqual(info["runtime_profile"]["preset"], "chat")
+        self.assertTrue(info["workspace_profile"]["config_present"])
+
+    def test_session_create_explicit_params_win_over_workspace_profile_defaults(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_workspace_profile(
+                root,
+                """
+                [session]
+                model = "profile-model"
+                preset = "long_running_task"
+                overlays = ["recovery"]
+                provider_profile = "deepseek"
+                """,
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(
+                    create_raygent=fake_create_raygent,
+                    provider_resolver=lambda spec: StaticGatewayProvider(),
+                ),
+            )
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "model": "explicit-model",
+                        "preset": "chat",
+                        "session_id": "explicit-wins",
+                    },
+                }
+            )
+
+        self.assertEqual(captured["model"], "explicit-model")
+        self.assertEqual(captured["preset"], "chat")
+        self.assertEqual(captured["overlays"], ())
+        self.assertEqual(response["result"]["info"]["runtime_profile"]["preset"], "chat")
+
+    def test_session_create_explicit_provider_wins_over_workspace_provider_profile(self) -> None:
+        captured: dict[str, Any] = {}
+        provider_specs: list[object | None] = []
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        def fake_provider_resolver(spec: object | None) -> StaticGatewayProvider:
+            provider_specs.append(spec)
+            return StaticGatewayProvider()
+
+        provider_spec = {
+            "config": {"response_text": "custom"},
+            "ref": "tui_gateway.session:StaticGatewayProvider",
+        }
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_workspace_profile(
+                root,
+                """
+                [session]
+                provider_profile = "deepseek"
+                model = "deepseek-v4-pro"
+                """,
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(
+                    create_raygent=fake_create_raygent,
+                    provider_resolver=fake_provider_resolver,
+                ),
+            )
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "provider": provider_spec,
+                        "session_id": "explicit-provider",
+                    },
+                }
+            )
+
+        self.assertEqual(provider_specs, [provider_spec])
+        self.assertEqual(captured["model"], "deepseek-v4-pro")
+        self.assertNotIn("profile_name", response["result"]["info"])
+
+    def test_invalid_workspace_profile_blocks_session_create_before_factory(self) -> None:
+        calls = 0
+        provider_calls = 0
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            nonlocal calls
+            calls += 1
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        def fake_provider_resolver(spec: object | None) -> StaticGatewayProvider:
+            nonlocal provider_calls
+            provider_calls += 1
+            return StaticGatewayProvider()
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_workspace_profile(
+                root,
+                """
+                [session]
+                api_key = "sk-123456789"
+                model = "demo-model"
+                """,
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(
+                    create_raygent=fake_create_raygent,
+                    provider_resolver=fake_provider_resolver,
+                ),
+            )
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {"cwd": str(root), "session_id": "invalid-profile"},
+                }
+            )
+
+        self.assertEqual(calls, 0)
+        self.assertEqual(provider_calls, 0)
+        self.assertEqual(response["error"]["code"], -32602)
+        self.assertIn("invalid workspace profile", response["error"]["message"])
 
     def test_session_create_accepts_valid_runtime_profile(self) -> None:
         captured: dict[str, Any] = {}
@@ -2452,6 +2698,12 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 for frame in frames
             )
         )
+
+
+def _write_workspace_profile(root: Path, text: str) -> None:
+    profile_dir = root / ".raygent"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    (profile_dir / "project.toml").write_text(text, encoding="utf-8")
 
 
 if __name__ == "__main__":

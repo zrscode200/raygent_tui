@@ -179,6 +179,18 @@ export interface SessionInfo {
   update_command?: string
   usage?: Usage
   version?: string
+  workspace_profile?: WorkspaceProfileInfo
+}
+
+export interface WorkspaceProfileInfo {
+  config_present?: boolean
+  config_relpath?: string
+  errors?: string[]
+  instruction_files?: string[]
+  name?: string
+  session_defaults?: Record<string, unknown>
+  valid?: boolean
+  warnings?: string[]
 }
 
 export interface Usage {

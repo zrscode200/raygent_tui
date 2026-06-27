@@ -22,6 +22,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from tui_gateway.workspace_profile import WorkspaceProfile, resolve_workspace_profile
+
 ProviderResolver = Callable[[object | None], object]
 RaygentCreateFactory = Callable[..., object]
 SDKMessageCallback = Callable[[object], None]
@@ -141,6 +143,7 @@ class GatewaySessionInfo:
     version: str | None = None
     profile_name: str | None = None
     runtime_profile: dict[str, Any] | None = None
+    workspace_profile: dict[str, object] | None = None
 
     def payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -156,6 +159,8 @@ class GatewaySessionInfo:
             payload["profile_name"] = self.profile_name
         if self.runtime_profile:
             payload["runtime_profile"] = dict(self.runtime_profile)
+        if self.workspace_profile:
+            payload["workspace_profile"] = dict(self.workspace_profile)
         return payload
 
 
@@ -309,7 +314,10 @@ class GatewaySessionManager:
         return self._active_session_id is not None
 
     def create_session(self, params: Mapping[str, Any] | None) -> GatewaySessionRecord:
-        params = params or {}
+        raw_params = params or {}
+        cwd = _non_empty_str(raw_params.get("cwd")) or str(Path.cwd())
+        workspace_profile = resolve_workspace_profile(cwd)
+        params = _session_params_with_workspace_defaults(raw_params, workspace_profile)
         runtime_profile = _runtime_profile_from_params(params)
         preset_profile = _preset_profile_from_params(params)
         _validate_runtime_profile_preset_boundary(params, preset_profile)
@@ -319,7 +327,7 @@ class GatewaySessionManager:
             or _default_model_for_provider_profile(profile_name)
             or "raygent-gateway-fake"
         )
-        cwd = _non_empty_str(params.get("cwd")) or str(Path.cwd())
+        cwd = _non_empty_str(params.get("cwd")) or cwd
         requested_session_id = _non_empty_str(params.get("session_id"))
         session_id = requested_session_id or f"raygent-tui-{uuid.uuid4().hex}"
         if preset_profile.requires_permission_handler and self._permission_handler is None:
@@ -362,6 +370,7 @@ class GatewaySessionManager:
                 runtime_profile,
                 preset_profile,
             ),
+            workspace_profile=workspace_profile.payload(),
         )
         now = time.time()
         record = GatewaySessionRecord(
@@ -570,6 +579,7 @@ class GatewaySessionManager:
         return {"presets": _raygent_preset_descriptors()}
 
     def setup_status(self) -> dict[str, Any]:
+        workspace_profile = resolve_workspace_profile(Path.cwd())
         provider_rows = _model_option_providers(
             current_model="raygent-gateway-fake",
             current_profile=None,
@@ -590,6 +600,7 @@ class GatewaySessionManager:
             "real_provider_configured": bool(ready_profiles),
             "ready_provider_profiles": ready_profiles,
             "provider_readiness": readiness,
+            "workspace_profile": workspace_profile.payload(),
         }
 
     def set_model(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -604,6 +615,7 @@ class GatewaySessionManager:
                 version=record.info.version,
                 profile_name=parsed.provider or record.info.profile_name,
                 runtime_profile=record.info.runtime_profile,
+                workspace_profile=record.info.workspace_profile,
             )
             record.last_active_at = time.time()
             payload = record.info.payload()
@@ -1158,6 +1170,50 @@ def _session_runtime_profile_payload(
     if preset_profile.enabled:
         return preset_profile.payload()
     return runtime_profile.payload()
+
+
+def _session_params_with_workspace_defaults(
+    params: Mapping[str, Any],
+    workspace_profile: WorkspaceProfile,
+) -> dict[str, Any]:
+    if workspace_profile.config_present and not workspace_profile.valid:
+        raise ValueError(
+            "invalid workspace profile: " + "; ".join(workspace_profile.errors[:3])
+        )
+
+    merged = dict(params)
+    defaults = dict(workspace_profile.session_defaults)
+    if not defaults:
+        return merged
+
+    if "model" not in merged and "model" in defaults:
+        merged["model"] = defaults["model"]
+    if (
+        "provider_profile" not in merged
+        and "provider" not in merged
+        and "provider_profile" in defaults
+    ):
+        merged["provider_profile"] = defaults["provider_profile"]
+
+    applied_profile_preset = False
+    if "preset" not in merged and "preset" in defaults:
+        merged["preset"] = defaults["preset"]
+        applied_profile_preset = True
+    if applied_profile_preset and "overlays" not in merged and "overlays" in defaults:
+        merged["overlays"] = defaults["overlays"]
+
+    if (
+        "runtime_profile" in defaults
+        and "preset" not in merged
+        and not _has_runtime_profile_request(merged)
+    ):
+        merged["runtime_profile"] = defaults["runtime_profile"]
+
+    return merged
+
+
+def _has_runtime_profile_request(params: Mapping[str, Any]) -> bool:
+    return "runtime_profile" in params or any(key in params for key in _RUNTIME_PROFILE_KEYS)
 
 
 def _runtime_profile_from_params(params: Mapping[str, Any]) -> GatewayRuntimeProfile:
