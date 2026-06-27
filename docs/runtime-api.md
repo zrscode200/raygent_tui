@@ -22,11 +22,13 @@ Raygent TUI owns:
 - prompt submission UI;
 - JSON-RPC transport to the gateway;
 - no-network fake-provider development fixtures;
-- safe shell metadata such as transient session titles and active-list rows.
+- safe shell metadata such as transient session titles and active-list rows;
+- workspace-scoped product catalog records for UI session selection.
 
 The gateway may translate current Raygent SDK session facts into UI events. It
-must not become a durable catalog, recovery engine, provider credential store,
-tool runner, or permission-policy owner.
+must not become a Raygent recovery engine, provider credential store, tool
+runner, or permission-policy owner. Its TUI-owned catalog records are product
+metadata over Raygent facts, not Raygent kernel state.
 
 ## Transport
 
@@ -136,12 +138,12 @@ Session lifecycle:
 - `session.close`;
 - `session.active_list`;
 - `session.activate`;
-- `session.list`, returning an empty staged history result;
+- `session.list`, returning workspace catalog rows for the selected cwd;
 - `session.most_recent`, reflecting only current live gateway state;
 - `session.resume`, which can activate an already-live session but does not
   perform durable recovery;
-- `session.delete`, which refuses live sessions and does not claim persisted
-  deletion;
+- `session.delete`, which refuses live sessions and removes non-live TUI catalog
+  rows;
 - `session.title`;
 - `session.interrupt`;
 - `session.abort`.
@@ -221,8 +223,9 @@ display by default.
 
 ## Session Metadata
 
-`GatewaySessionManager` keeps an in-memory map of currently attached sessions.
-It records:
+`GatewaySessionManager` keeps an in-memory map of currently attached sessions
+and, for explicit-workspace sessions, updates a TUI-owned workspace catalog. The
+live session record stores:
 
 - session id;
 - safe `SessionInfo` facts;
@@ -233,12 +236,29 @@ It records:
 - transient title;
 - running status for the current in-process prompt.
 
-This is not a durable session index. It is only the current gateway process's
-view of sessions it created. `session.activate` and `session.resume` can switch
-to already-live gateway sessions. `session.list` returns an empty staged history
-list, `session.most_recent` reports only the active live session when one
-exists, and `session.delete` does not delete persisted history because no
-durable Raygent catalog/recovery store is attached here yet.
+The workspace catalog lives under:
+
+```text
+.raygent/tui/session-catalog.json
+```
+
+Catalog rows are schema-versioned TUI product records. They store bounded
+metadata such as Raygent session id, title, preview, message count,
+started/last-active/closed timestamps, provider profile, model,
+preset/runtime-profile facts, workspace profile hash, and safe runtime-identity
+summary facts when public Raygent descriptors are available. The catalog must
+not store secret values, raw provider payloads, raw prompt bodies, hidden
+reasoning, raw tool input/result bodies, task-output bytes, or broad raw local
+paths.
+
+`session.activate` and `session.resume` can switch to already-live gateway
+sessions. `session.list` returns current-workspace catalog rows sorted by last
+use; catalog rows whose recorded status is `live` but are not live in the
+current gateway process are reported as `recovery_staged`. `session.most_recent`
+reports live sessions only. `session.resume` does not construct a recovered
+Raygent runtime for catalog-only rows; that boundary is reserved for RTUIH-015.
+`session.delete` can remove non-live catalog rows while live rows still require
+`session.close`.
 
 Only one prompt may run per gateway session at a time. A second prompt submitted
 for the same session while one is running is rejected instead of racing two

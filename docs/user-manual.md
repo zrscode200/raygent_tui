@@ -170,6 +170,29 @@ Important command detail:
 - The overlay has a visible `+new` row.
 - The typed command is `/sessions new ...`, not `/sessions +new`.
 
+## Sessions And Catalog Rows
+
+Raygent TUI keeps a workspace-scoped product catalog for sessions it creates
+from an explicit workspace cwd. The catalog file lives under:
+
+```text
+.raygent/tui/session-catalog.json
+```
+
+This file is TUI product state, not Raygent kernel state. It stores bounded
+metadata such as session id, title/preview, message count, provider profile,
+model, preset/runtime profile facts, workspace profile hash, timestamps, and
+safe runtime-identity summary facts when Raygent exposes them. It must not
+store API keys, provider payloads, raw prompts, hidden reasoning, tool
+inputs/results, task-output bytes, or broad raw local paths.
+
+When you reopen `raygent` in the same workspace, `/sessions` can show catalog
+rows from prior TUI runs. Those rows are labeled as cataloged or
+recovery-staged, not as live sessions. Enter/click on a catalog-only row shows
+that recoverable resume is staged; it does not restore the old runtime yet.
+RTUIH-015 is the planned recovery/replay group. Deleting a catalog-only row
+removes that TUI catalog record; live sessions still use live close behavior.
+
 ## Presets
 
 Raygent presets are creation-time runtime shapes owned by Raygent. The current
@@ -325,10 +348,10 @@ explicitly runs a real-provider smoke.
 
 ## Staged Work
 
-Still staged after RTUIH-013:
+Still staged after RTUIH-014:
 
 - published install/release packaging beyond the local source checkout;
-- durable session history/recovery and persisted session catalog;
+- recoverable session resume/replay beyond the current workspace catalog;
 - durable task-output/tool-result browsing beyond bounded stream summaries;
 - live hidden reasoning content or reasoning deltas beyond Raygent's safe
   availability marker;

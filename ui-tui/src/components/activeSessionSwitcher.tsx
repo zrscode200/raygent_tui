@@ -629,8 +629,8 @@ export function ActiveSessionSwitcher({
       return
     }
 
-    // Two-press history delete: once armed, only a second `d` deletes; any
-    // other key cancels the prompt (mirrors the standalone resume picker).
+    // Two-press catalog-row delete: once armed, only a second `d` deletes; any
+    // other key cancels the prompt.
     if (confirmDelete !== null) {
       if (ch?.toLowerCase() === 'd') {
         const id = confirmDelete

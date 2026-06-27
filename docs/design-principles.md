@@ -62,10 +62,10 @@ the TUI.
 Live assistant text deltas, reasoning availability, and Raygent tool lifecycle
 events are now consumed through Raygent's opt-in display-safe SDK stream
 surface. Live reasoning content/deltas, provider/runtime rebuilds for
-already-live sessions, durable session history/recovery, durable
-task-output/tool-result browsing, and published install/release packaging remain
-staged. They should not distort the current objective: a usable, quiet,
-multi-turn Raygent chat shell with truthful capability labels.
+already-live sessions, recoverable session replay beyond the current workspace
+catalog, durable task-output/tool-result browsing, and published install/release
+packaging remain staged. They should not distort the current objective: a
+usable, quiet, multi-turn Raygent chat shell with truthful capability labels.
 
 Default rendering must avoid raw hidden reasoning, raw tool input/result
 bodies, provider payloads, content-opt-in kernel data, and raw local paths.

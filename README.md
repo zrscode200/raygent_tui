@@ -16,8 +16,8 @@ fork or a parallel runtime.
 
 ## Current State
 
-The active Hermes-adapted shell has completed the RTUIH-013 workspace profile
-bootstrap arc:
+The active Hermes-adapted shell has completed the RTUIH-014 workspace session
+catalog implementation arc and is in closeout:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
@@ -87,9 +87,12 @@ bootstrap arc:
   a visible message.
 - The sessions overlay can switch among already-live gateway sessions and
   restores bounded in-memory prompt/assistant summaries for those live
-  sessions. Durable history and recovery remain staged: `session.list` returns
-  an empty staged history result, `session.resume` is live-session-only, and
-  `session.delete` does not claim persisted deletion.
+  sessions. It also reads the TUI-owned workspace session catalog under
+  `.raygent/tui/session-catalog.json` and shows catalog rows from the current
+  workspace after restart. Catalog rows are visibly not live/recovered
+  sessions: Enter/click reports that recoverable resume is staged until
+  RTUIH-015, `session.resume` is live-session-only, and `session.delete` only
+  removes non-live catalog rows.
 - For tool-enabled runtime profiles, the gateway installs a Raygent
   `PermissionHandler`-compatible approval bridge and the UI carries
   `approval.request` request ids back through `approval.respond`. This resolves
@@ -108,13 +111,13 @@ bootstrap arc:
   exposes reasoning availability only; hidden reasoning content and reasoning
   deltas are not forwarded.
 
-Still staged after the RTUIH-013 workspace profile work:
+Still staged after the RTUIH-014 workspace session catalog work:
 
 - live reasoning content/deltas beyond Raygent's availability marker;
 - credential storage/mutation or provider SDK ownership decisions beyond the
   existing optional factories;
 - durable task-output/tool-result browsing beyond bounded stream summaries;
-- durable session history/recovery and a persisted session catalog;
+- recoverable session resume/replay beyond the current workspace catalog;
 - workspace skill/agent loading and personal preset authoring;
 - published install/release packaging beyond the local source-checkout launch
   path.
