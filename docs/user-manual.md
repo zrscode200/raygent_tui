@@ -187,11 +187,19 @@ store API keys, provider payloads, raw prompts, hidden reasoning, tool
 inputs/results, task-output bytes, or broad raw local paths.
 
 When you reopen `raygent` in the same workspace, `/sessions` can show catalog
-rows from prior TUI runs. Those rows are labeled as cataloged or
-recovery-staged, not as live sessions. Enter/click on a catalog-only row shows
-that recoverable resume is staged; it does not restore the old runtime yet.
-RTUIH-015 is the planned recovery/replay group. Deleting a catalog-only row
-removes that TUI catalog record; live sessions still use live close behavior.
+rows from prior TUI runs. Those rows are labeled as cataloged or as recovery
+candidates, not as current-process live sessions. Enter/click on a
+catalog-only row explicitly asks the gateway to recover it. When the workspace
+transcript and safe creation snapshot are available, the gateway creates a new
+live replay-backed Raygent runtime for that session and future prompts append
+through the recovered transcript chain.
+
+Recovery is not exact process resurrection. It does not resume mid-token,
+mid-tool-call, hidden provider state, or arbitrary in-memory state from the old
+process. Recovery can fail with bounded messages for missing/corrupt/unreadable
+transcripts, unsupported provider/profile facts, unsafe preset or permission
+mismatches, or Raygent recovery warnings. Deleting a catalog-only row removes
+that TUI catalog record; live sessions still use live close behavior.
 
 ## Presets
 
@@ -201,7 +209,8 @@ TUI exposes them as session choices.
 Useful presets today:
 
 - `chat`: normal chat, no project tools by default.
-- `long_running_task`: project-oriented long task intent with staged recovery
+- `long_running_task`: project-oriented long task intent with recovery
+  support
   and task-output browsing still called out honestly.
 - `full_developer`: developer preset with higher authority; requires explicit
   acknowledgement and the permission bridge before construction.
@@ -348,10 +357,11 @@ explicitly runs a real-provider smoke.
 
 ## Staged Work
 
-Still staged after RTUIH-014:
+Still staged after RTUIH-015:
 
 - published install/release packaging beyond the local source checkout;
-- recoverable session resume/replay beyond the current workspace catalog;
+- exact in-flight process resurrection, mid-token resume, and mid-tool-call
+  resume after the old process exited;
 - durable task-output/tool-result browsing beyond bounded stream summaries;
 - live hidden reasoning content or reasoning deltas beyond Raygent's safe
   availability marker;

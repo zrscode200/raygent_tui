@@ -42,7 +42,7 @@ const CATALOG_STATUS_LABEL: Record<string, string> = {
   closed: 'closed',
   deleted: 'deleted',
   live: 'live',
-  recovery_staged: 'recovery staged'
+  recovery_staged: 'recovery candidate'
 }
 
 const DRAFT_MODEL_VALUE_FLAGS = new Set(['--context', '--overlay', '--overlays', '--permission-mode', '--preset', '--provider', '--tools'])

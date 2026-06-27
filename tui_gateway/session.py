@@ -597,8 +597,8 @@ class GatewaySessionManager:
         catalog_record = self._catalog_store(cwd).get(session_id)
         if catalog_record is None:
             raise LookupError(
-                "durable session recovery is staged; only live gateway sessions "
-                "can be resumed"
+                "session not found in live gateway sessions or the current "
+                "workspace catalog"
             )
         plan = _run_blocking(plan_session_recovery(catalog_record, workspace_root=cwd))
         if not plan.recoverable:

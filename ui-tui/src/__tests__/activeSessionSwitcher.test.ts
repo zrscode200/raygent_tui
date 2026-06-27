@@ -237,8 +237,8 @@ describe('unified Sessions overlay helpers', () => {
       title: 'Catalog session'
     } satisfies SessionListItem
 
-    expect(catalogStatusLabel(row)).toBe('recovery staged')
-    expect(catalogStatusText(row)).toBe('recovery staged today')
+    expect(catalogStatusLabel(row)).toBe('recovery candidate')
+    expect(catalogStatusText(row)).toBe('recovery candidate today')
     expect(catalogRuntimeLabel(row)).toBe('deepseek-v4-flash')
     expect(catalogRowContextHintSegments.map(s => s.text).join('')).toBe('Catalog: Enter recover · d delete')
   })

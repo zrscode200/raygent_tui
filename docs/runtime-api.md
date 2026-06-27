@@ -140,8 +140,9 @@ Session lifecycle:
 - `session.activate`;
 - `session.list`, returning workspace catalog rows for the selected cwd;
 - `session.most_recent`, reflecting only current live gateway state;
-- `session.resume`, which can activate an already-live session but does not
-  perform durable recovery;
+- `session.resume`, which activates an already-live session or explicitly
+  recovers an eligible catalog-only row into a new replay-backed Raygent
+  runtime;
 - `session.delete`, which refuses live sessions and removes non-live TUI catalog
   rows;
 - `session.title`;
@@ -251,14 +252,22 @@ not store secret values, raw provider payloads, raw prompt bodies, hidden
 reasoning, raw tool input/result bodies, task-output bytes, or broad raw local
 paths.
 
-`session.activate` and `session.resume` can switch to already-live gateway
-sessions. `session.list` returns current-workspace catalog rows sorted by last
-use; catalog rows whose recorded status is `live` but are not live in the
-current gateway process are reported as `recovery_staged`. `session.most_recent`
-reports live sessions only. `session.resume` does not construct a recovered
-Raygent runtime for catalog-only rows; that boundary is reserved for RTUIH-015.
-`session.delete` can remove non-live catalog rows while live rows still require
-`session.close`.
+`session.activate` can switch to already-live gateway sessions. `session.list`
+returns current-workspace catalog rows sorted by last use; catalog rows whose
+recorded status is `live` but are not live in the current gateway process are
+reported with the protocol status `recovery_staged`, displayed to operators as
+recovery candidates. `session.most_recent` reports live sessions only.
+`session.resume` preserves already-live activation for live rows. For eligible
+catalog-only rows, it runs a bounded recovery plan, probes Raygent transcript
+availability under the workspace, reconstructs safe creation facts from the
+catalog, calls Raygent public recovery/replay primitives, and registers the new
+live gateway session only after recovery succeeds. This is a new replay-backed
+runtime boundary; it is not exact process resurrection, mid-token resume, or
+mid-tool-call resume. Missing/corrupt/unreadable transcripts, unsupported
+provider/profile facts, unsafe preset/permission mismatches, and Raygent
+recovery warnings are returned as bounded errors or warnings without raw
+transcript bodies, raw paths, provider payloads, or secrets. `session.delete`
+can remove non-live catalog rows while live rows still require `session.close`.
 
 Only one prompt may run per gateway session at a time. A second prompt submitted
 for the same session while one is running is rejected instead of racing two

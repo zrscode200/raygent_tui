@@ -16,8 +16,8 @@ fork or a parallel runtime.
 
 ## Current State
 
-The active Hermes-adapted shell has completed the RTUIH-014 workspace session
-catalog implementation arc and is in closeout:
+The active Hermes-adapted shell has completed the RTUIH-015 recoverable session
+resume implementation arc and is in closeout:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
@@ -89,10 +89,12 @@ catalog implementation arc and is in closeout:
   restores bounded in-memory prompt/assistant summaries for those live
   sessions. It also reads the TUI-owned workspace session catalog under
   `.raygent/tui/session-catalog.json` and shows catalog rows from the current
-  workspace after restart. Catalog rows are visibly not live/recovered
-  sessions: Enter/click reports that recoverable resume is staged until
-  RTUIH-015, `session.resume` is live-session-only, and `session.delete` only
-  removes non-live catalog rows.
+  workspace after restart. Catalog rows are visibly not current-process live
+  sessions: Enter/click explicitly asks the gateway to recover eligible rows
+  through `session.resume`, creating a new replay-backed Raygent runtime when
+  the workspace transcript and safe creation snapshot are available.
+  `session.most_recent` remains live-only, no provider/network turn runs during
+  recovery, and `session.delete` only removes non-live catalog rows.
 - For tool-enabled runtime profiles, the gateway installs a Raygent
   `PermissionHandler`-compatible approval bridge and the UI carries
   `approval.request` request ids back through `approval.respond`. This resolves
@@ -111,13 +113,14 @@ catalog implementation arc and is in closeout:
   exposes reasoning availability only; hidden reasoning content and reasoning
   deltas are not forwarded.
 
-Still staged after the RTUIH-014 workspace session catalog work:
+Still staged after the RTUIH-015 recoverable resume work:
 
 - live reasoning content/deltas beyond Raygent's availability marker;
 - credential storage/mutation or provider SDK ownership decisions beyond the
   existing optional factories;
 - durable task-output/tool-result browsing beyond bounded stream summaries;
-- recoverable session resume/replay beyond the current workspace catalog;
+- exact in-flight process resurrection, mid-token resume, and mid-tool-call
+  resume after the old process exited;
 - workspace skill/agent loading and personal preset authoring;
 - published install/release packaging beyond the local source-checkout launch
   path.

@@ -2447,7 +2447,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(resumed["result"]["resumed"], "live-session")
         self.assertEqual(resumed["result"]["messages"], [])
         self.assertEqual(missing_resume["error"]["code"], -32004)
-        self.assertIn("durable session recovery is staged", missing_resume["error"]["message"])
+        self.assertIn("current workspace catalog", missing_resume["error"]["message"])
         self.assertEqual(live_delete["error"]["code"], -32000)
         self.assertIn("must be closed with session.close", live_delete["error"]["message"])
         self.assertEqual(missing_delete["error"]["code"], -32004)

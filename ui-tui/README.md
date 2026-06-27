@@ -82,12 +82,13 @@ Current Raygent SDK attach status:
   `session.active_list`, `session.activate`, `session.list`,
   `session.most_recent`, `session.resume`, `session.delete`, and
   `session.title`;
-- `session.active_list`, `session.activate`, `session.resume`, and
-  `session.title` use live gateway metadata. `session.list` reads the
-  TUI-owned workspace catalog under `.raygent/tui/session-catalog.json`, while
-  `session.resume` remains live-session-only until the later recovery group.
-  Catalog-only rows are shown as cataloged/recovery-staged and can be deleted
-  without claiming Raygent runtime recovery;
+- `session.active_list`, `session.activate`, and `session.title` use live
+  gateway metadata. `session.list` reads the TUI-owned workspace catalog under
+  `.raygent/tui/session-catalog.json`. `session.resume` activates live rows or
+  explicitly recovers eligible catalog-only rows into new replay-backed
+  Raygent runtimes. Catalog-only rows are shown as cataloged/recovery-candidate,
+  can be recovered through Enter/click, and can be deleted without touching
+  live sessions;
 - `setup.status` reports fake-provider dev mode plus bounded real-provider
   readiness rows derived from env/`.env` key presence, optional SDK package
   availability, and provider import availability without exposing secret
@@ -133,13 +134,13 @@ Current Raygent SDK attach status:
 
 Not implemented yet: live reasoning content/deltas beyond Raygent's
 availability marker, credential save/delete from the TUI, provider/runtime
-rebuilds for already-live sessions, recoverable session replay beyond the
-workspace catalog, durable task-output/tool-result browsing beyond bounded
-stream summaries, workspace skill/agent loading, personal preset authoring, and
-published install/release packaging beyond the local source-checkout launch
-path. Default rendering events must not expose hidden reasoning, raw tool
-input/result bodies, provider payloads, content-opt-in kernel data, or raw
-local paths.
+rebuilds for already-live sessions, exact in-flight process resurrection,
+mid-token resume, mid-tool-call resume, durable task-output/tool-result
+browsing beyond bounded stream summaries, workspace skill/agent loading,
+personal preset authoring, and published install/release packaging beyond the
+local source-checkout launch path. Default rendering events must not expose
+hidden reasoning, raw tool input/result bodies, provider payloads,
+content-opt-in kernel data, or raw local paths.
 
 ## Running it
 
@@ -286,7 +287,7 @@ Notes:
 | clarify free-text mode      | `Enter`             | Submit typed answer                               |
 | sudo / secret prompt        | `Enter`             | Submit typed value                                |
 | sudo / secret prompt        | `Ctrl+C`            | Cancel by sending an empty response               |
-| sessions overlay            | `Up/Down`, `Enter`  | Move and switch live rows; catalog rows explain staged recovery |
+| sessions overlay            | `Up/Down`, `Enter`  | Move/switch live rows; recover catalog rows |
 | sessions overlay            | `d`                 | Delete a selected non-live catalog row with confirmation |
 | sessions overlay            | `Esc`, `Ctrl+C`     | Close the overlay                                 |
 
@@ -320,10 +321,10 @@ Notes:
   rebuilt by these picker choices. `full_developer` requires a second explicit
   acknowledgement in the picker before the preset flags are emitted.
 - The sessions overlay also displays current-workspace catalog rows from
-  `.raygent/tui/session-catalog.json`. These rows are cataloged product records,
-  not live or recovered runtimes. Enter/click on a catalog-only row reports that
-  recoverable resume is staged; it does not call `session.resume` before the
-  recovery group lands.
+  `.raygent/tui/session-catalog.json`. These rows are cataloged product
+  records, not current-process live sessions. Enter/click on a catalog-only row
+  calls `session.resume`; eligible rows recover into a new replay-backed
+  Raygent runtime, while ineligible rows return bounded recovery errors.
 - `/preset_agent` opens a preset-only picker using the same descriptor-backed
   rows and full-developer acknowledgement path. Typed forms such as
   `/preset_agent chat` are accepted; unsupported typed presets surface the
@@ -353,8 +354,7 @@ The Python gateway can pause the main loop and request structured input:
 - `clarify.request`: pick from choices or type a custom answer
 - `sudo.request`: masked password entry
 - `secret.request`: masked value entry for a named env var
-- `session.list`: used by `/sessions` to show workspace catalog rows; future
-  recovery work may reuse the same catalog facts for `/resume`
+- `session.list`: used by `/sessions` to show workspace catalog rows
 
 These are stateful UI branches in `app.tsx`, not separate screens.
 

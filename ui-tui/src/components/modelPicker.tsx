@@ -34,7 +34,7 @@ export const RAYGENT_PRESET_CHOICES: RaygentPresetChoice[] = [
     label: 'Chat'
   },
   {
-    detail: 'project context · task output intent · recovery staged',
+    detail: 'project context · task output intent · recovery intent',
     flags: '--preset long_running_task --overlay task_output --overlay recovery',
     id: 'long-running-task',
     label: 'Long-running task'

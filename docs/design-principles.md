@@ -23,7 +23,7 @@ is a quiet core-chat shell:
 The Python gateway may translate Raygent SDK sessions and callback messages into
 UI protocol events. It should stay low authority:
 
-- no durable product catalog;
+- no Raygent-kernel catalog semantics hidden inside the product shell;
 - no hidden provider/client construction;
 - no credential storage;
 - no TUI-owned tool execution;
@@ -32,7 +32,9 @@ UI protocol events. It should stay low authority:
 
 In-memory shell metadata such as current session title or active-list rows is
 allowed when it helps the terminal shell operate, but it must be described as
-process-local UI metadata.
+process-local UI metadata. The TUI-owned workspace session catalog is product
+state for selection and recovery UX; Raygent remains the owner of transcript,
+runtime recovery, provider, tool, and permission truth.
 
 ## Prefer Proven Boundaries Over Cosmetic Parity
 
@@ -59,13 +61,14 @@ presentation, gateway, and local-source-checkout affordances; they do not move
 provider clients, tool execution, durable recovery, or permission policy into
 the TUI.
 
-Live assistant text deltas, reasoning availability, and Raygent tool lifecycle
-events are now consumed through Raygent's opt-in display-safe SDK stream
-surface. Live reasoning content/deltas, provider/runtime rebuilds for
-already-live sessions, recoverable session replay beyond the current workspace
-catalog, durable task-output/tool-result browsing, and published install/release
-packaging remain staged. They should not distort the current objective: a
-usable, quiet, multi-turn Raygent chat shell with truthful capability labels.
+Live assistant text deltas, reasoning availability, Raygent tool lifecycle
+events, workspace catalog rows, and explicit catalog-row recovery now use
+Raygent-owned public runtime facts. Live reasoning content/deltas,
+provider/runtime rebuilds for already-live sessions, exact in-flight process
+resurrection, mid-token resume, mid-tool-call resume, durable task-output/
+tool-result browsing, and published install/release packaging remain staged.
+They should not distort the current objective: a usable, quiet, multi-turn
+Raygent chat shell with truthful capability labels.
 
 Default rendering must avoid raw hidden reasoning, raw tool input/result
 bodies, provider payloads, content-opt-in kernel data, and raw local paths.
