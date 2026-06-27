@@ -15,9 +15,10 @@ from typing import Any
 
 PROFILE_RELATIVE_PATH = Path(".raygent") / "project.toml"
 
-_TOP_LEVEL_SECTIONS = frozenset({"runtime", "session", "workspace"})
+_TOP_LEVEL_SECTIONS = frozenset({"agents", "runtime", "session", "skills", "workspace"})
 _WORKSPACE_KEYS = frozenset({"name"})
 _SESSION_KEYS = frozenset({"model", "overlays", "preset", "provider_profile"})
+_CAPABILITY_KEYS = frozenset({"directories", "enabled"})
 _RUNTIME_KEYS = frozenset(
     {
         "context",
@@ -55,6 +56,7 @@ class WorkspaceProfile:
     config_relpath: str | None = None
     name: str | None = None
     session_defaults: Mapping[str, object] = field(default_factory=dict)
+    capability_defaults: Mapping[str, object] = field(default_factory=dict)
     instruction_files: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
@@ -76,6 +78,8 @@ class WorkspaceProfile:
             payload["name"] = self.name
         if self.session_defaults:
             payload["session_defaults"] = dict(self.session_defaults)
+        if self.capability_defaults:
+            payload["capability_defaults"] = dict(self.capability_defaults)
         if self.errors:
             payload["errors"] = list(self.errors)
         return payload
@@ -92,6 +96,7 @@ def resolve_workspace_profile(cwd: str | Path) -> WorkspaceProfile:
     warnings: list[str] = []
     name: str | None = None
     session_defaults: dict[str, object] = {}
+    capability_defaults: dict[str, object] = {}
 
     if not workspace_cwd.exists() or not workspace_cwd.is_dir():
         errors.append(f"workspace cwd is not a directory: {workspace_cwd}")
@@ -105,6 +110,7 @@ def resolve_workspace_profile(cwd: str | Path) -> WorkspaceProfile:
             parsed = _parse_profile(raw)
             name = parsed.name
             session_defaults = parsed.session_defaults
+            capability_defaults = parsed.capability_defaults
             errors.extend(parsed.errors)
             warnings.extend(parsed.warnings)
 
@@ -115,6 +121,7 @@ def resolve_workspace_profile(cwd: str | Path) -> WorkspaceProfile:
         config_relpath=str(PROFILE_RELATIVE_PATH) if config_path.is_file() else None,
         name=name,
         session_defaults=session_defaults,
+        capability_defaults=capability_defaults,
         instruction_files=instruction_files,
         warnings=tuple(warnings),
         errors=tuple(errors),
@@ -125,6 +132,7 @@ def resolve_workspace_profile(cwd: str | Path) -> WorkspaceProfile:
 class _ParsedProfile:
     name: str | None
     session_defaults: dict[str, object]
+    capability_defaults: dict[str, object]
     warnings: tuple[str, ...]
     errors: tuple[str, ...]
 
@@ -138,6 +146,7 @@ def _parse_profile(raw: Mapping[str, object]) -> _ParsedProfile:
         return _ParsedProfile(
             name=None,
             session_defaults={},
+            capability_defaults={},
             warnings=(),
             errors=("workspace profile must be a TOML table",),
         )
@@ -148,12 +157,16 @@ def _parse_profile(raw: Mapping[str, object]) -> _ParsedProfile:
     workspace = _table(raw.get("workspace"), "workspace", errors)
     session = _table(raw.get("session"), "session", errors)
     runtime = _table(raw.get("runtime"), "runtime", errors)
+    skills = _table(raw.get("skills"), "skills", errors)
+    agents = _table(raw.get("agents"), "agents", errors)
 
     name = _optional_str(workspace.get("name"), "workspace.name", errors)
 
     errors.extend(_unsupported_keys("workspace", workspace, _WORKSPACE_KEYS))
     errors.extend(_unsupported_keys("session", session, _SESSION_KEYS))
     errors.extend(_unsupported_keys("runtime", runtime, _RUNTIME_KEYS))
+    errors.extend(_unsupported_keys("skills", skills, _CAPABILITY_KEYS))
+    errors.extend(_unsupported_keys("agents", agents, _CAPABILITY_KEYS))
 
     provider_profile = _choice(
         session.get("provider_profile"),
@@ -183,9 +196,18 @@ def _parse_profile(raw: Mapping[str, object]) -> _ParsedProfile:
     elif runtime_profile:
         session_defaults["runtime_profile"] = runtime_profile
 
+    capability_defaults: dict[str, object] = {}
+    skills_profile = _capability_profile("skills", skills, errors, warnings)
+    agents_profile = _capability_profile("agents", agents, errors, warnings)
+    if skills_profile:
+        capability_defaults["skills"] = skills_profile
+    if agents_profile:
+        capability_defaults["agents"] = agents_profile
+
     return _ParsedProfile(
         name=name,
         session_defaults=session_defaults,
+        capability_defaults=capability_defaults,
         warnings=tuple(warnings),
         errors=tuple(errors),
     )
@@ -343,6 +365,65 @@ def _optional_bool(value: object, field: str, errors: list[str]) -> bool | None:
         return value
     errors.append(f"{field} must be a boolean")
     return None
+
+
+def _capability_profile(
+    section_name: str,
+    section: Mapping[str, object],
+    errors: list[str],
+    warnings: list[str],
+) -> dict[str, object]:
+    if not section:
+        return {}
+
+    enabled = _optional_bool(section.get("enabled"), f"{section_name}.enabled", errors)
+    directories = _relative_path_list(
+        section.get("directories"),
+        f"{section_name}.directories",
+        errors,
+    )
+    profile: dict[str, object] = {}
+    if enabled is not None:
+        profile["enabled"] = enabled
+    elif directories:
+        profile["enabled"] = True
+        warnings.append(f"{section_name}.enabled defaults to true when directories are set")
+    if directories:
+        profile["directories"] = list(directories)
+    if profile and "enabled" not in profile:
+        profile["enabled"] = False
+    return profile
+
+
+def _relative_path_list(
+    value: object,
+    field: str,
+    errors: list[str],
+) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        errors.append(f"{field} must be an array of relative paths")
+        return ()
+    items: list[str] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str):
+            errors.append(f"{field}[{index}] must be a string")
+            continue
+        normalized = item.strip().replace("\\", "/")
+        if not normalized:
+            errors.append(f"{field}[{index}] must not be empty")
+            continue
+        if _SECRET_VALUE_RE.search(normalized):
+            errors.append(f"{field}[{index}] looks like a secret value")
+            continue
+        path = Path(normalized)
+        if path.is_absolute() or ".." in path.parts:
+            errors.append(f"{field}[{index}] must stay inside the workspace")
+            continue
+        if normalized not in items:
+            items.append(normalized)
+    return tuple(items)
 
 
 def _secret_findings(value: object, path: str = "profile") -> tuple[str, ...]:

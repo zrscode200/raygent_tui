@@ -55,6 +55,39 @@ class WorkspaceProfileTests(unittest.TestCase):
         self.assertEqual(profile.instruction_files, ("AGENTS.md",))
         self.assertEqual(profile.payload()["config_relpath"], ".raygent/project.toml")
 
+    def test_valid_capability_profile_resolves_safe_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [skills]
+                enabled = true
+                directories = [".raygent/skills", ".claude/skills"]
+
+                [agents]
+                enabled = true
+                directories = [".raygent/agents"]
+                """,
+            )
+            profile = resolve_workspace_profile(root)
+
+        self.assertTrue(profile.valid, profile.errors)
+        self.assertEqual(
+            profile.capability_defaults,
+            {
+                "agents": {
+                    "directories": [".raygent/agents"],
+                    "enabled": True,
+                },
+                "skills": {
+                    "directories": [".raygent/skills", ".claude/skills"],
+                    "enabled": True,
+                },
+            },
+        )
+        self.assertEqual(profile.payload()["capability_defaults"], profile.capability_defaults)
+
     def test_valid_manual_runtime_profile_resolves_nested_runtime_defaults(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
@@ -167,6 +200,23 @@ class WorkspaceProfileTests(unittest.TestCase):
         self.assertIn("profile.session.api_key looks like a secret field", profile.errors)
         self.assertIn("profile.session.api_key looks like a secret value", profile.errors)
         self.assertIn("profile.session.model looks like a secret value", profile.errors)
+
+    def test_capability_directories_must_stay_relative(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [skills]
+                enabled = true
+                directories = ["/tmp/skills", "../secrets"]
+                """,
+            )
+            profile = resolve_workspace_profile(root)
+
+        self.assertFalse(profile.valid)
+        self.assertIn("skills.directories[0] must stay inside the workspace", profile.errors)
+        self.assertIn("skills.directories[1] must stay inside the workspace", profile.errors)
 
     def test_instruction_file_presence_detects_local_files_and_rule_dir(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
