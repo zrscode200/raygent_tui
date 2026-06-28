@@ -159,8 +159,9 @@ cd ui-tui
 npm run build
 cd ..
 .venv/bin/raygent doctor
+scripts/install-raygent-path.sh
 cd /path/to/your/project
-/path/to/raygent_TUI/.venv/bin/raygent
+raygent
 ```
 
 `raygent` is the preferred local source-checkout / editable-install command.
@@ -170,6 +171,8 @@ the TUI app root, and the Ink app starts the Python gateway over stdio. The
 Raygent workspace cwd is separate: by default it is the directory where the
 operator invoked `raygent`, and `--cwd <path>` selects another existing readable
 project directory.
+If `raygent` is not found after running the path installer, reload your shell
+config or open a new terminal.
 
 `raygent doctor` runs without a TTY and checks the TUI app root, workspace cwd,
 Node 20+, the built Ink bundle, gateway Python, `tui_gateway`, and

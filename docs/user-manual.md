@@ -22,6 +22,7 @@ npm install
 npm run build
 cd ..
 .venv/bin/raygent doctor
+scripts/install-raygent-path.sh
 ```
 
 If the Python environment is missing or stale, refresh it from the repository
@@ -35,17 +36,34 @@ The `sdk-smoke` group expects Raygent to be available from the sibling checkout
 configured in `pyproject.toml` (`../raygent`) unless your environment already
 provides `raygent_harness`.
 
+The path installer adds the checkout's `.venv/bin` directory to your shell
+startup file so `raygent` works from any directory. Reload the shell config or
+open a new terminal, then verify:
+
+```bash
+source ~/.zshrc
+command -v raygent
+raygent doctor
+```
+
 Open the TUI from the project directory you want Raygent to operate in:
 
 ```bash
 cd /path/to/your/workspace
-/path/to/raygent_TUI/.venv/bin/raygent
+raygent
+```
+
+If you prefer to edit your shell config by hand, add this PATH line instead of
+running the installer:
+
+```bash
+export PATH="/path/to/raygent_TUI/.venv/bin:$PATH"
 ```
 
 You can also select the workspace explicitly:
 
 ```bash
-/path/to/raygent_TUI/.venv/bin/raygent --cwd /path/to/your/workspace
+raygent --cwd /path/to/your/workspace
 ```
 
 `raygent doctor` does not start the TUI. It checks the app root, workspace cwd,
@@ -370,13 +388,27 @@ apply to the current request only. The TUI does not expose a
 
 `raygent: command not found`
 
-Use the full local path:
+Your shell cannot find the source-checkout launcher. From the Raygent TUI
+repository, run:
+
+```bash
+scripts/install-raygent-path.sh
+```
+
+Then reload your shell config or open a new terminal:
+
+```bash
+source ~/.zshrc
+command -v raygent
+raygent doctor
+```
+
+The installer appends the checkout `.venv/bin` directory to PATH. If you do not
+want to modify shell config, use the full local path:
 
 ```bash
 /path/to/raygent_TUI/.venv/bin/raygent
 ```
-
-or activate the repo venv before launching.
 
 `doctor` says the Ink bundle is missing
 

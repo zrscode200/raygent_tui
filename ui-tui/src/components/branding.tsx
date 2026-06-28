@@ -2,6 +2,7 @@ import { Box, Text, useStdout } from '@raygent/ink'
 import { useEffect, useState } from 'react'
 import unicodeSpinners from 'unicode-animations'
 
+import type { Line } from '../banner.js'
 import { artWidth, hero, HERO_WIDTH, logo, LOGO_WIDTH } from '../banner.js'
 import { flat } from '../lib/text.js'
 import type { Theme } from '../theme.js'
@@ -338,12 +339,16 @@ function InlineLoader({ label, t }: { label: string; t: Theme }) {
   )
 }
 
-export function ArtLines({ lines }: { lines: [string, string][] }) {
+export function ArtLines({ lines }: { lines: Line[] }) {
   return (
     <Box flexDirection="column" height={lines.length} opaque width={artWidth(lines)}>
-      {lines.map(([c, text], i) => (
-        <Text color={c} key={i} wrap="truncate-end">
-          {text}
+      {lines.map((line, i) => (
+        <Text key={i} wrap="truncate-end">
+          {line.map(([c, text], j) => (
+            <Text color={c || undefined} key={j}>
+              {text}
+            </Text>
+          ))}
         </Text>
       ))}
     </Box>
@@ -471,7 +476,8 @@ const TOOLSETS_MAX = 8
 export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
   const term = useStdout().stdout?.columns ?? 100
   const cols = Math.max(20, Math.min(term, maxWidth ?? term))
-  const heroLines = hero(t.color, t.bannerHero || undefined)
+  const maxHeroWidth = Math.max(0, Math.floor(cols * 0.4) - 4)
+  const heroLines = hero(t.color, t.bannerHero || undefined, maxHeroWidth)
   const leftW = Math.min((artWidth(heroLines) || HERO_WIDTH) + 4, Math.floor(cols * 0.4))
   const wide = cols >= 90 && leftW + 40 < cols
   const w = Math.max(20, wide ? cols - leftW - 14 : cols - 12)

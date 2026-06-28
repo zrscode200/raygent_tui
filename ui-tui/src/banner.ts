@@ -9,7 +9,7 @@ export function parseRichMarkup(markup: string): Line[] {
     const trimmed = raw.trimEnd()
 
     if (!trimmed) {
-      lines.push(['', ' '])
+      lines.push([['', ' ']])
 
       continue
     }
@@ -17,27 +17,30 @@ export function parseRichMarkup(markup: string): Line[] {
     const matches = [...trimmed.matchAll(RICH_RE)]
 
     if (!matches.length) {
-      lines.push(['', trimmed])
+      lines.push([['', trimmed]])
 
       continue
     }
 
     let cursor = 0
+    const segments: Line = []
 
     for (const m of matches) {
       const before = trimmed.slice(cursor, m.index)
 
       if (before) {
-        lines.push(['', before])
+        segments.push(['', before])
       }
 
-      lines.push([m[1]!, m[2]!])
+      segments.push([m[1]!, m[2]!])
       cursor = m.index! + m[0].length
     }
 
     if (cursor < trimmed.length) {
-      lines.push(['', trimmed.slice(cursor)])
+      segments.push(['', trimmed.slice(cursor)])
     }
+
+    lines.push(segments.length ? segments : [['', trimmed]])
   }
 
   return lines
@@ -53,34 +56,106 @@ const LOGO_ART = [
   '                         RAYGENT'
 ]
 
-const HERO_ART = [
-  '        ╭──────────────╮        ',
-  '    ╭───┤   RUNTIME    ├───╮    ',
-  '╭───╯   ╰──────┬───────╯   ╰───╮',
-  '│   SDK   ◇  SESSION  ◇  TOOLS  │',
-  '╰───╮        EVENTS        ╭───╯',
-  '    ╰───◇── PROVENANCE ─◇──╯    ',
-  '        ╰───── RAYGENT ─────╯   '
+const ARMILLARY_ORB_48: RichArt = [
+  [['', ' ']],
+  [['', '                    '], ['muted', '⣠⠒⠒⠦⢤']],
+  [['', '                    '], ['muted', '⡛⡂⠸⠅'], ['', ' '], ['muted', '⢉⡐⢒⠠⢄⡀']],
+  [['', '                '], ['muted', '⢀⣀⠤⠒⠓⢿'], ['primary', '⡿'], ['muted', '⠓'], ['', '    '], ['muted', '⠈⠒⠬⡐⢄']],
+  [['', '             '], ['muted', '⢀⣀⡀⠉'], ['', '   '], ['muted', '⢀'], ['primary', '⢼⣧'], ['muted', '⣠'], ['primary', '⡲'], ['muted', '⣖⣒⣠⣀'], ['', '  '], ['muted', '⠈⠃⣑⢦']],
+  [['', '           '], ['accent', '⣰'], ['primary', '⡾'], ['muted', '⠛⠉⠉⠈'], ['primary', '⢉'], ['muted', '⣽'], ['primary', '⣟'], ['muted', '⠳⠬'], ['primary', '⠞'], ['muted', '⠋⠉⢉'], ['primary', '⡉'], ['', '  '], ['muted', '⠉'], ['', '   '], ['muted', '⠈⢢⡑⡀']],
+  [['', '         '], ['muted', '⢀'], ['accent', '⣾'], ['muted', '⡟'], ['', '    '], ['muted', '⠘⢥⠈'], ['', '  '], ['label', '⢴⣶'], ['muted', '⡚⠢⣉'], ['primary', '⣻⣆'], ['', '  '], ['muted', '⡀'], ['', '    '], ['muted', '⠱⠘⣆']],
+  [['', '         '], ['muted', '⡞⣻'], ['primary', '⡗'], ['', '  '], ['muted', '⡀'], ['', '   '], ['muted', '⡠'], ['', '  '], ['label', '⢺⣏'], ['muted', '⣉⡉⠙⠻⡿'], ['', '  '], ['muted', '⢀⠠'], ['', '    '], ['muted', '⣓⠘⡀']],
+  [['', '        '], ['muted', '⢀⡗⠘'], ['primary', '⣷'], ['', ' '], ['muted', '⡀'], ['', '  '], ['muted', '⣠⠎⠐⢒'], ['label', '⢒⣿⣿⣄'], ['muted', '⡈⠑⠄⡗'], ['', ' '], ['muted', '⢀'], ['', ' '], ['muted', '⡂⡆'], ['', '    '], ['muted', '⠠⠖']],
+  [['', '        '], ['muted', '⣸⣃'], ['', ' '], ['muted', '⠘⢧'], ['', '  '], ['primary', '⡔'], ['muted', '⠡⠂⠑'], ['label', '⣡⣾'], ['warn', '⣿⣿⣦'], ['label', '⣀'], ['muted', '⠓⢲⠃'], ['', ' '], ['muted', '⢸⢰⡿⡇'], ['', '   '], ['muted', '⡀'], ['', ' '], ['muted', '⢀⡀']],
+  [['', '        '], ['muted', '⡇⡞'], ['', '  '], ['muted', '⠘⣃⡼⢠⡆⣀'], ['label', '⣶'], ['warn', '⣵⣿⣿⣿⣿⣿'], ['label', '⣦'], ['muted', '⣼⡀⢀'], ['label', '⡀'], ['muted', '⢰⣧⡇'], ['', '   '], ['muted', '⣉⣁⡀']],
+  [['', '        '], ['muted', '⡟⡓⠐'], ['', ' '], ['muted', '⡐⠚'], ['label', '⢿⣿⡷⣿⣿'], ['warn', '⣿⣿⣿⣿⣿⣿⣿'], ['label', '⣿⠟⢿⡟⠰⣿'], ['muted', '⢲⡄'], ['', '  '], ['muted', '⠇'], ['', ' '], ['muted', '⠁']],
+  [['', '        '], ['muted', '⡇⡆⠐'], ['', '  '], ['muted', '⠂⢀'], ['primary', '⠙⠷'], ['label', '⡈⠘⠿⣿'], ['warn', '⣿⣿'], ['label', '⣿⡿'], ['muted', '⡁⠁'], ['', ' '], ['primary', '⢺⠇'], ['muted', '⣰⠃⠈⢷']],
+  [['', '        '], ['muted', '⢃⢰⡀⠐⢸⡀⠁'], ['', '  '], ['primary', '⠈⠳⣄⢮'], ['warn', '⣿⣿'], ['label', '⠏'], ['', '  '], ['muted', '⢀'], ['primary', '⣰⣏'], ['muted', '⣣⠃⢀'], ['', ' '], ['muted', '⢸⡆⠂⢰⠂']],
+  [['', '        '], ['muted', '⠘⡌⠅⠐⢸⡄'], ['', ' '], ['muted', '⠠⣀'], ['', '  '], ['muted', '⠈'], ['label', '⠙⢿'], ['muted', '⣷⡄⠐⠚'], ['primary', '⠛'], ['muted', '⣁⡴'], ['primary', '⠃'], ['', '  '], ['muted', '⠄⣼⠇⢀⠆']],
+  [['', '         '], ['muted', '⠰'], ['accent', '⡜'], ['muted', '⠄'], ['', ' '], ['muted', '⣧'], ['', '  '], ['muted', '⠈⠁'], ['', '     '], ['muted', '⠙⠂⠾⢭⡊'], ['', '   '], ['muted', '⣠⠔⠍⠠⠎']],
+  [['', '          '], ['muted', '⠘⢟⢦⠌⢧⣄⣀⣁⣐⣀⣠'], ['warn', '⣶⣇'], ['muted', '⣀'], ['', '    '], ['muted', '⠈⠉⠁⠰'], ['', ' '], ['muted', '⣠']],
+  [['', '            '], ['muted', '⠑⠱⣄⠉⠉⠙⠻⠖'], ['label', '⠚⣻'], ['warn', '⡿'], ['', ' '], ['muted', '⠉'], ['', '      '], ['muted', '⡀⠞⠁']],
+  [['', '             '], ['muted', '⠆⡀⠑⠢'], ['', '    '], ['label', '⢸⡧'], ['', '     '], ['muted', '⢀⠤⠘'], ['primary', '⠁']],
+  [['', '               '], ['muted', '⠙⠂'], ['', ' '], ['muted', '⠈⠉'], ['primary', '⡟⣿'], ['label', '⡏'], ['muted', '⠉'], ['', '   '], ['primary', '⠋'], ['muted', '⠁']],
+  [['', '                    '], ['muted', '⠑⢿'], ['label', '⠇'], ['muted', '⢀⢀']],
+  [['', '                     '], ['label', '⢹⡗']]
+]
+
+const ARMILLARY_ORB_36: RichArt = [
+  [['', ' ']],
+  [['', '               '], ['muted', '⡔⠐⡖⢤⡀']],
+  [['', '             '], ['muted', '⢀⣀⢍'], ['label', '⣤'], ['muted', '⡥'], ['', ' '], ['muted', '⠒'], ['', ' '], ['muted', '⠠⡂⢄']],
+  [['', '          '], ['muted', '⣀⠐⠊⠁'], ['', ' '], ['muted', '⢀'], ['primary', '⣽'], ['muted', '⣀⣤⣀⣀⣀'], ['', ' '], ['muted', '⠐⠎⡢⡀']],
+  [['', '        '], ['accent', '⣰'], ['muted', '⠞⠉⠉⢈⠽⡯⠑⠖⢋⠉⣉⡀'], ['', ' '], ['muted', '⠁'], ['', '  '], ['muted', '⠑⢄⠄']],
+  [['', '       '], ['muted', '⡾⡯'], ['', '   '], ['muted', '⠈'], ['', '   '], ['label', '⣿'], ['muted', '⠂⠱⢮⣷'], ['', ' '], ['muted', '⠐'], ['', '   '], ['muted', '⠈⡌⠆']],
+  [['', '      '], ['muted', '⢘⠄'], ['primary', '⢷'], ['', '   '], ['muted', '⡠⠆⠐⢴'], ['label', '⣿'], ['muted', '⣍⠑⠂⡡'], ['', ' '], ['muted', '⡀'], ['', ' '], ['muted', '⡄'], ['', '  '], ['muted', '⠁⠰']],
+  [['', '      '], ['muted', '⡼⡀⠈⢧'], ['', ' '], ['muted', '⡔⠁'], ['', ' '], ['muted', '⣡'], ['label', '⣿'], ['warn', '⣿'], ['label', '⣷⣄'], ['muted', '⠓⡇'], ['', ' '], ['muted', '⠇⡾⡄'], ['', '  '], ['muted', '⣀']],
+  [['', '      '], ['muted', '⣷⠁'], ['', '  '], ['muted', '⢾'], ['label', '⣴'], ['muted', '⣧'], ['label', '⣾'], ['warn', '⣿⣿⣿⣿⣿'], ['label', '⣿⣧⣴⡄'], ['primary', '⣿'], ['muted', '⣁'], ['', '  '], ['muted', '⡖⠂']],
+  [['', '      '], ['muted', '⣿'], ['', '    '], ['label', '⠙⢧⡙⢿'], ['warn', '⣿⣿⣿'], ['label', '⡟⠉'], ['', ' '], ['primary', '⢻'], ['muted', '⢀⠏⠘⡄']],
+  [['', '      '], ['muted', '⢡⡄'], ['', ' '], ['muted', '⢺'], ['', '   '], ['primary', '⠙'], ['muted', '⢦'], ['label', '⣺'], ['warn', '⣿'], ['label', '⠋'], ['', ' '], ['muted', '⣀⡴⢯⠎'], ['', '  '], ['muted', '⣧'], ['', ' '], ['muted', '⠰']],
+  [['', '      '], ['muted', '⠈⢸⡄⢸⡀⠈⠂'], ['', '  '], ['label', '⠈'], ['muted', '⠛⠧⢈⣥⡴⠊'], ['', '  '], ['muted', '⣠⠋⡰⠁']],
+  [['', '       '], ['muted', '⠈⠖⢄⠳⣄⡀'], ['', ' '], ['muted', '⢀⣠'], ['label', '⣤'], ['muted', '⣀'], ['', ' '], ['muted', '⠈⠁⠐⠂⠨'], ['', ' '], ['muted', '⡀⠁']],
+  [['', '         '], ['muted', '⠉⠢⡈⠉⠙⠛⠛'], ['label', '⣿'], ['muted', '⠁'], ['', '     '], ['muted', '⡀⠊']],
+  [['', '           '], ['muted', '⠠⠁'], ['', ' '], ['muted', '⠤⣤'], ['label', '⣿'], ['muted', '⠄'], ['', '  '], ['muted', '⠠⠐⠁']],
+  [['', '               '], ['muted', '⠡'], ['label', '⡿'], ['muted', '⢀']],
+  [['', '               '], ['muted', '⠈'], ['label', '⠿']]
+]
+
+const ARMILLARY_ORB_28: RichArt = [
+  [['', '             '], ['muted', '⣀']],
+  [['', '           '], ['muted', '⢈⣂⣂'], ['', ' '], ['muted', '⠄']],
+  [['', '       '], ['muted', '⢀⣀⠒⡉⠁⢸⣅⣤⣀⢀'], ['', ' '], ['muted', '⠐']],
+  [['', '     '], ['muted', '⢀'], ['accent', '⡴'], ['muted', '⠋'], ['', ' '], ['muted', '⠠⠜⠋'], ['primary', '⢓'], ['muted', '⡡'], ['', ' '], ['muted', '⢤'], ['', '    '], ['muted', '⠠']],
+  [['', '     '], ['muted', '⠌⢿'], ['', '   '], ['muted', '⡀⢀'], ['label', '⣸⡇'], ['muted', '⠌⠙⠃'], ['', '     '], ['muted', '⡀']],
+  [['', '     '], ['muted', '⣇⠘⣆⢠⠊'], ['', ' '], ['label', '⣤'], ['warn', '⣿'], ['label', '⣯'], ['muted', '⡔⠲'], ['', '  '], ['muted', '⣾'], ['', '  '], ['muted', '⡀']],
+  [['', '    '], ['muted', '⢰⡆'], ['', '  '], ['primary', '⢧'], ['label', '⣶⣾'], ['warn', '⣿⣿⣿⣿'], ['label', '⡿⢶'], ['muted', '⡦⡿⡄'], ['', ' '], ['muted', '⠂']],
+  [['', '    '], ['muted', '⠘⢃'], ['', ' '], ['muted', '⡄'], ['', ' '], ['primary', '⠙'], ['muted', '⢬'], ['label', '⡛'], ['warn', '⣿'], ['label', '⡿⠋'], ['', ' '], ['primary', '⣸'], ['muted', '⡰⠁⢱'], ['', ' '], ['muted', '⢀']],
+  [['', '     '], ['muted', '⠙⡀⢃'], ['', '   '], ['muted', '⠉'], ['label', '⠻'], ['muted', '⢧⢐⣈⠜⠁'], ['', ' '], ['muted', '⡼⠠']],
+  [['', '      '], ['muted', '⠰⡌⠦⣀⣀⣀'], ['warn', '⣤'], ['label', '⡄'], ['', ' '], ['muted', '⠉'], ['', '  '], ['muted', '⠈⡀⠁']],
+  [['', '       '], ['muted', '⠈⠒'], ['', ' '], ['muted', '⠈⠉'], ['label', '⢹'], ['muted', '⡇'], ['', '   '], ['muted', '⠠⠊']],
+  [['', '           '], ['muted', '⠈⣻⠁'], ['', '  '], ['muted', '⠁']],
+  [['', '            '], ['label', '⠸'], ['muted', '⠎']]
 ]
 
 const LOGO_GRADIENT = [0, 0, 1, 1, 2, 2, 3] as const
-const HERO_GRADIENT = [2, 1, 1, 0, 1, 2, 3] as const
 
 const colorize = (art: string[], gradient: readonly number[], c: ThemeColors): Line[] => {
   const p = [c.primary, c.accent, c.border, c.muted]
 
-  return art.map((text, i) => [p[gradient[i]!] ?? c.muted, text])
+  return art.map((text, i) => [[p[gradient[i]!] ?? c.muted, text]])
 }
 
+const richArtWidth = (art: RichArt) =>
+  art.reduce((m, line) => Math.max(m, line.reduce((sum, [, text]) => sum + text.length, 0)), 0)
+
 export const LOGO_WIDTH = Math.max(...LOGO_ART.map(line => line.length))
-export const HERO_WIDTH = Math.max(...HERO_ART.map(line => line.length))
+export const HERO_WIDTH = richArtWidth(ARMILLARY_ORB_48)
 
 export const logo = (c: ThemeColors, customLogo?: string): Line[] =>
   customLogo ? parseRichMarkup(customLogo) : colorize(LOGO_ART, LOGO_GRADIENT, c)
 
-export const hero = (c: ThemeColors, customHero?: string): Line[] =>
-  customHero ? parseRichMarkup(customHero) : colorize(HERO_ART, HERO_GRADIENT, c)
+export const hero = (c: ThemeColors, customHero?: string, maxWidth = Infinity): Line[] => {
+  if (customHero) {
+    return parseRichMarkup(customHero)
+  }
 
-export const artWidth = (lines: Line[]) => lines.reduce((m, [, t]) => Math.max(m, t.length), 0)
+  if (maxWidth >= 48) {
+    return fromRoles(ARMILLARY_ORB_48, c)
+  }
 
-type Line = [string, string]
+  if (maxWidth >= 36) {
+    return fromRoles(ARMILLARY_ORB_36, c)
+  }
+
+  return fromRoles(ARMILLARY_ORB_28, c)
+}
+
+const fromRoles = (art: RichArt, c: Pick<ThemeColors, ColorRole>): Line[] =>
+  art.map(line => line.map(([role, text]) => [role ? c[role] : '', text]))
+
+export const artWidth = (lines: Line[]) =>
+  lines.reduce((m, line) => Math.max(m, line.reduce((sum, [, text]) => sum + text.length, 0)), 0)
+
+type ColorRole = 'accent' | 'label' | 'muted' | 'primary' | 'warn'
+type RichArt = readonly (readonly (readonly [ColorRole | '', string])[])[]
+export type Line = [string, string][]
