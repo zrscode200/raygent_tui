@@ -7,13 +7,14 @@ import type {
   DelegationStatusResponse,
   GatewayEvent,
   GatewaySkin,
-  SessionMostRecentResponse
+  SessionMostRecentResponse,
+  SetupStatusResponse
 } from '../gatewayTypes.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import { topLevelSubagents } from '../lib/subagentTree.js'
 import { formatAbandonedClarify, formatToolCall, stripAnsi } from '../lib/text.js'
 import { fromSkin } from '../theme.js'
-import type { Msg, SubagentProgress, SubagentStatus } from '../types.js'
+import type { Msg, SessionInfo, SubagentProgress, SubagentStatus } from '../types.js'
 
 import { applyDelegationStatus, getDelegationState } from './delegationStore.js'
 import type { GatewayEventHandlerContext } from './interfaces.js'
@@ -306,6 +307,52 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     }, 0)
   }
 
+  const idleSetupInfo = (setup: null | SetupStatusResponse): null | SessionInfo => {
+    if (!setup?.workspace_profile && !setup?.workspace_capabilities) {
+      return null
+    }
+
+    return {
+      model: 'workspace idle',
+      skills: {},
+      tools: {},
+      workspace_capabilities: setup.workspace_capabilities,
+      workspace_profile: setup.workspace_profile
+    }
+  }
+
+  const refreshIdleSetupPreview = () => {
+    rpc<SetupStatusResponse>('setup.status', {})
+      .then(setup => {
+        const info = idleSetupInfo(setup)
+
+        if (!info || getUiState().sid) {
+          return
+        }
+
+        patchUiState({ info })
+        setHistoryItems(prev => prev.map(m => (m.kind === 'intro' ? { ...m, info } : m)))
+      })
+      .catch(() => {})
+  }
+
+  const enterIdleWorkspace = () => {
+    patchUiState({ status: 'ready' })
+    refreshIdleSetupPreview()
+  }
+
+  const createStartupPromptSessionOrIdle = () => {
+    if (STARTUP_QUERY || STARTUP_IMAGE) {
+      patchUiState({ status: 'forging session…' })
+      newSession()
+      scheduleStartupPrompt()
+
+      return
+    }
+
+    enterIdleWorkspace()
+  }
+
   // Terminal statuses are never overwritten by late-arriving live events —
   // otherwise a stale `subagent.start` / `spawn_requested` can clobber a
   // terminal state from complete (failed/interrupted/timeout/error).
@@ -379,9 +426,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     getFullConfigOnce()
       .then(cfg => {
         if (!cfg?.config?.display?.tui_auto_resume_recent) {
-          patchUiState({ status: 'forging session…' })
-          newSession()
-          scheduleStartupPrompt()
+          createStartupPromptSessionOrIdle()
 
           return
         }
@@ -397,15 +442,11 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
             return
           }
 
-          patchUiState({ status: 'forging session…' })
-          newSession()
-          scheduleStartupPrompt()
+          createStartupPromptSessionOrIdle()
         })
       })
       .catch(() => {
-        patchUiState({ status: 'forging session…' })
-        newSession()
-        scheduleStartupPrompt()
+        createStartupPromptSessionOrIdle()
       })
   }
 

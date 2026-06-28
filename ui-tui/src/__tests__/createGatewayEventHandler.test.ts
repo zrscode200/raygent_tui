@@ -123,7 +123,8 @@ describe('createGatewayEventHandler', () => {
       type: 'message.complete'
     } as any)
 
-    expect(ctx.session.newSession).toHaveBeenCalledOnce()
+    expect(ctx.session.newSession).not.toHaveBeenCalled()
+    expect(getUiState().status).toBe('ready')
     expect(getTurnState().activity.some(item => item.text.includes('command catalog unavailable'))).toBe(false)
     expect(appended.filter(msg => msg.role === 'user' || msg.role === 'assistant')).toEqual([
       { role: 'user', text: 'first prompt' },
@@ -859,10 +860,11 @@ describe('createGatewayEventHandler', () => {
     expect(ctx.gateway.rpc).not.toHaveBeenCalled()
   })
 
-  it('on gateway.ready with no STARTUP_RESUME_ID and auto_resume off, forges a new session', async () => {
+  it('on gateway.ready with no STARTUP_RESUME_ID and auto_resume off, opens idle workspace', async () => {
     const appended: Msg[] = []
     const newSession = vi.fn()
     const resumeById = vi.fn()
+    let history: Msg[] = [{ kind: 'intro', role: 'system', text: '' }]
     const ctx = buildCtx(appended)
 
     ctx.session.newSession = newSession
@@ -873,13 +875,37 @@ describe('createGatewayEventHandler', () => {
         return { config: { display: { tui_auto_resume_recent: false } } }
       }
 
+      if (method === 'setup.status') {
+        return {
+          workspace_capabilities: {
+            skills: { enabled: true, items: [{ name: 'clean', type: 'skill' }] },
+            valid: true
+          },
+          workspace_profile: {
+            config_present: true,
+            name: 'Clean Space',
+            session_defaults: { model: 'deepseek-v4-flash', provider_profile: 'deepseek' },
+            valid: true
+          }
+        }
+      }
+
       return null
+    })
+    ctx.transcript.setHistoryItems = vi.fn((next: any) => {
+      history = typeof next === 'function' ? next(history) : next
     })
 
     createGatewayEventHandler(ctx)({ payload: {}, type: 'gateway.ready' } as any)
 
-    await vi.waitFor(() => expect(newSession).toHaveBeenCalled())
+    await vi.waitFor(() => expect(getUiState().status).toBe('ready'))
+    expect(getUiState().sid).toBeNull()
+    expect(newSession).not.toHaveBeenCalled()
+    expect(ctx.gateway.rpc).not.toHaveBeenCalledWith('session.create', expect.anything())
     expect(resumeById).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(history[0]?.info?.workspace_profile?.name).toBe('Clean Space'))
+    expect(getUiState().info?.model).toBe('workspace idle')
+    expect(getUiState().info?.workspace_capabilities?.skills?.items?.[0]?.name).toBe('clean')
   })
 
   it('on gateway.ready after a crash, resumes the recovered session once and skips forge', async () => {
@@ -934,7 +960,7 @@ describe('createGatewayEventHandler', () => {
     expect(newSession).not.toHaveBeenCalled()
   })
 
-  it('on gateway.ready with auto_resume on but no eligible session, falls back to new', async () => {
+  it('on gateway.ready with auto_resume on but no eligible session, stays idle', async () => {
     const appended: Msg[] = []
     const newSession = vi.fn()
     const resumeById = vi.fn()
@@ -957,11 +983,13 @@ describe('createGatewayEventHandler', () => {
 
     createGatewayEventHandler(ctx)({ payload: {}, type: 'gateway.ready' } as any)
 
-    await vi.waitFor(() => expect(newSession).toHaveBeenCalled())
+    await vi.waitFor(() => expect(getUiState().status).toBe('ready'))
+    expect(getUiState().sid).toBeNull()
+    expect(newSession).not.toHaveBeenCalled()
     expect(resumeById).not.toHaveBeenCalled()
   })
 
-  it('on gateway.ready when config.get rejects, falls back to new session', async () => {
+  it('on gateway.ready when config.get rejects, stays idle instead of creating a session', async () => {
     const appended: Msg[] = []
     const newSession = vi.fn()
     const resumeById = vi.fn()
@@ -980,11 +1008,13 @@ describe('createGatewayEventHandler', () => {
 
     createGatewayEventHandler(ctx)({ payload: {}, type: 'gateway.ready' } as any)
 
-    await vi.waitFor(() => expect(newSession).toHaveBeenCalled())
+    await vi.waitFor(() => expect(getUiState().status).toBe('ready'))
+    expect(getUiState().sid).toBeNull()
+    expect(newSession).not.toHaveBeenCalled()
     expect(resumeById).not.toHaveBeenCalled()
   })
 
-  it('on gateway.ready when session.most_recent rejects, falls back to new session', async () => {
+  it('on gateway.ready when session.most_recent rejects, stays idle', async () => {
     const appended: Msg[] = []
     const newSession = vi.fn()
     const resumeById = vi.fn()
@@ -1007,7 +1037,9 @@ describe('createGatewayEventHandler', () => {
 
     createGatewayEventHandler(ctx)({ payload: {}, type: 'gateway.ready' } as any)
 
-    await vi.waitFor(() => expect(newSession).toHaveBeenCalled())
+    await vi.waitFor(() => expect(getUiState().status).toBe('ready'))
+    expect(getUiState().sid).toBeNull()
+    expect(newSession).not.toHaveBeenCalled()
     expect(resumeById).not.toHaveBeenCalled()
   })
 
