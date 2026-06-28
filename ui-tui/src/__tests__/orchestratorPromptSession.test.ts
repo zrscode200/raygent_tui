@@ -7,6 +7,7 @@ import {
   runtimeProfileActivityLine,
   startPromptLiveSession
 } from '../app/useMainApp.js'
+import { startFirstPromptSession } from '../app/useSubmission.js'
 import { getTurnState, resetTurnState } from '../app/turnStore.js'
 
 describe('startPromptLiveSession', () => {
@@ -52,6 +53,47 @@ describe('startPromptLiveSession', () => {
       ['dispatch', 'Build the thing']
     ])
     expect(getTurnState().activity).toMatchObject([{ text: 'provider profile: ollama-cloud', tone: 'info' }])
+  })
+
+  it('creates a draft-backed first prompt session before sending', async () => {
+    const calls: Array<[string, unknown]> = []
+
+    const sid = await startFirstPromptSession({
+      createParams: {
+        model: 'deepseek-v4-pro',
+        preset: 'chat',
+        provider_profile: 'deepseek',
+        runtime_profile: { context: 'project', tools: 'file' }
+      },
+      full: 'hello raygent',
+      newLiveSession: async (message, title, createParams) => {
+        calls.push(['new', { createParams, message, title }])
+
+        return 'sid-draft'
+      },
+      onStarted: () => calls.push(['clear-draft', true]),
+      send: text => calls.push(['send', text]),
+      sys: text => calls.push(['sys', text])
+    })
+
+    expect(sid).toBe('sid-draft')
+    expect(calls).toEqual([
+      [
+        'new',
+        {
+          createParams: {
+            model: 'deepseek-v4-pro',
+            preset: 'chat',
+            provider_profile: 'deepseek',
+            runtime_profile: { context: 'project', tools: 'file' }
+          },
+          message: 'new live session started',
+          title: undefined
+        }
+      ],
+      ['clear-draft', true],
+      ['send', 'hello raygent']
+    ])
   })
 
   it('parses prompt-session model args without session-scope flags', () => {

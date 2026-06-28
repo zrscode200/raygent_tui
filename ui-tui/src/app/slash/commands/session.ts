@@ -18,6 +18,7 @@ import { fmtK } from '../../../lib/text.js'
 import type { Msg, PanelSection } from '../../../types.js'
 import { DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES, type IndicatorStyle } from '../../interfaces.js'
 import { openModelPickerOverlay, openSessionsOverlay, patchOverlayState } from '../../overlayStore.js'
+import { describeSessionDraftCreateParams, setSessionDraftCreateParams } from '../../sessionDraftStore.js'
 import { patchUiState } from '../../uiStore.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
 
@@ -97,11 +98,47 @@ const isConfiguredSessionSelection = (arg: string) => {
 }
 
 const attachModelToEmptySession = (arg: string, ctx: SlashRunCtx) => {
-  if (!isConfiguredSessionSelection(arg) || hasConversationMessages(ctx.local.getHistoryItems())) {
+  if (hasConversationMessages(ctx.local.getHistoryItems())) {
     return false
   }
 
   const createParams = promptSessionCreateParamsFromModelArg(arg)
+
+  if (!ctx.sid) {
+    setSessionDraftCreateParams(createParams)
+    ctx.transcript.sys(`session draft → ${describeSessionDraftCreateParams(createParams)}`)
+    patchUiState(state => ({
+      ...state,
+      info: state.info
+        ? {
+            ...state.info,
+            model: createParams.model || state.info.model,
+            profile_name: createParams.provider_profile || state.info.profile_name,
+            runtime_profile: {
+              ...state.info.runtime_profile,
+              ...createParams.runtime_profile,
+              ...(createParams.preset ? { preset: createParams.preset } : {})
+            }
+          }
+        : {
+            model: createParams.model || 'workspace idle',
+            profile_name: createParams.provider_profile,
+            runtime_profile: {
+              ...createParams.runtime_profile,
+              ...(createParams.preset ? { preset: createParams.preset } : {})
+            },
+            skills: {},
+            tools: {}
+          }
+    }))
+
+    return true
+  }
+
+  if (!isConfiguredSessionSelection(arg)) {
+    return false
+  }
+
   const result = ctx.session.newSession('model session started', undefined, createParams)
 
   if (result && typeof result === 'object' && 'then' in result) {

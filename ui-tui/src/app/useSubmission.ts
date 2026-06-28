@@ -7,15 +7,17 @@ import type { GatewayClient } from '../gatewayClient.js'
 import type {
   InputDetectDropResponse,
   PromptSubmitResponse,
+  SessionCreateParams,
   SessionSteerResponse,
   ShellExecResponse
 } from '../gatewayTypes.js'
-import { asRpcResult } from '../lib/rpc.js'
+import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import { hasInterpolation, INTERPOLATION_RE } from '../protocol/interpolation.js'
 import { PASTE_SNIPPET_RE } from '../protocol/paste.js'
 import type { Msg } from '../types.js'
 
 import type { ComposerActions, ComposerRefs, ComposerState, PasteSnippet } from './interfaces.js'
+import { clearSessionDraftCreateParams, getSessionDraftCreateParams } from './sessionDraftStore.js'
 import { turnController } from './turnController.js'
 import { getUiState, patchUiState } from './uiStore.js'
 
@@ -23,6 +25,60 @@ const DOUBLE_ENTER_MS = 450
 const SESSION_BUSY_RE = /session busy|waiting for model response/i
 
 const isSessionBusyError = (e: unknown) => e instanceof Error && SESSION_BUSY_RE.test(e.message)
+const SESSION_START_ERROR_LIMIT = 240
+
+const boundedSessionStartError = (err: unknown) => {
+  const message = rpcErrorMessage(err).replace(/\s+/g, ' ').trim() || 'failed to start new live session'
+
+  return message.length <= SESSION_START_ERROR_LIMIT
+    ? message
+    : `${message.slice(0, SESSION_START_ERROR_LIMIT - 1)}…`
+}
+
+export interface FirstPromptSessionOptions {
+  createParams: SessionCreateParams
+  full: string
+  newLiveSession: (
+    msg?: string,
+    title?: string,
+    createParams?: SessionCreateParams
+  ) => Promise<null | string> | null | string | void
+  onStarted?: () => void
+  send: (text: string) => void
+  sys: (text: string) => void
+}
+
+export async function startFirstPromptSession({
+  createParams,
+  full,
+  newLiveSession,
+  onStarted,
+  send,
+  sys
+}: FirstPromptSessionOptions) {
+  patchUiState({ status: 'forging session…' })
+
+  try {
+    const sid = (await newLiveSession('new live session started', undefined, createParams)) ?? null
+
+    if (!sid) {
+      throw new Error('failed to start new live session')
+    }
+
+    onStarted?.()
+    send(full)
+
+    return sid
+  } catch (err: unknown) {
+    const message = `session start failed: ${boundedSessionStartError(err)}`
+
+    turnController.pushActivity(message, 'error')
+    sys(`error: ${message}`)
+    patchUiState({ busy: false, status: 'ready' })
+
+    return null
+  }
+}
 
 const expandSnips = (snips: PasteSnippet[]) => {
   const byLabel = new Map<string, string[]>()
@@ -46,6 +102,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
     composerState,
     gw,
     maybeGoodVibes,
+    newLiveSession,
     setLastUserMsg,
     slashRef,
     submitRef,
@@ -298,8 +355,15 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
       if (!live.sid) {
         composerActions.pushHistory(full)
-        composerActions.enqueue(full)
         composerActions.clearIn()
+        void startFirstPromptSession({
+          createParams: getSessionDraftCreateParams(),
+          full,
+          newLiveSession,
+          onStarted: clearSessionDraftCreateParams,
+          send,
+          sys
+        })
 
         return
       }
@@ -347,7 +411,19 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
       send(full)
     },
-    [appendMessage, composerActions, composerRefs, handleBusyInput, interpolate, send, sendQueued, shellExec, slashRef]
+    [
+      appendMessage,
+      composerActions,
+      composerRefs,
+      handleBusyInput,
+      interpolate,
+      newLiveSession,
+      send,
+      sendQueued,
+      shellExec,
+      slashRef,
+      sys
+    ]
   )
 
   const submit = useCallback(
@@ -414,6 +490,11 @@ export interface UseSubmissionOptions {
   composerState: ComposerState
   gw: GatewayClient
   maybeGoodVibes: (text: string) => void
+  newLiveSession: (
+    msg?: string,
+    title?: string,
+    createParams?: SessionCreateParams
+  ) => Promise<null | string> | null | string | void
   setLastUserMsg: (value: string) => void
   slashRef: MutableRefObject<(cmd: string) => boolean>
   submitRef: MutableRefObject<(value: string) => void>

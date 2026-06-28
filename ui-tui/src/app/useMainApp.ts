@@ -772,6 +772,7 @@ export function useMainApp(gw: GatewayClient) {
     composerState,
     gw,
     maybeGoodVibes,
+    newLiveSession: session.newLiveSession,
     setLastUserMsg,
     slashRef,
     submitRef,

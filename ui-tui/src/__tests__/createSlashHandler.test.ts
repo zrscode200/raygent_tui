@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createSlashHandler } from '../app/createSlashHandler.js'
 import { getOverlayState, resetOverlayState } from '../app/overlayStore.js'
+import { clearSessionDraftCreateParams, getSessionDraftCreateParams } from '../app/sessionDraftStore.js'
 import { DASHBOARD_EXIT_DISABLED_MESSAGE, DASHBOARD_UPDATE_DISABLED_MESSAGE } from '../app/slash/commands/core.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { TUI_SESSION_MODEL_FLAG } from '../domain/slash.js'
@@ -25,6 +26,7 @@ describe('createSlashHandler', () => {
   beforeEach(() => {
     resetOverlayState()
     resetUiState()
+    clearSessionDraftCreateParams()
     envState.dashboardTuiMode = false
   })
 
@@ -234,6 +236,41 @@ describe('createSlashHandler', () => {
       }
     })
     expect(ctx.gateway.rpc).not.toHaveBeenCalledWith('config.set', expect.anything())
+  })
+
+  it('stores /model as a draft on the idle no-session shell', () => {
+    const ctx = buildCtx({
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [{ kind: 'intro', role: 'system', text: 'Raygent TUI' }])
+      }
+    })
+
+    expect(
+      createSlashHandler(ctx)(
+        `/model deepseek-v4-pro --provider deepseek --preset chat --tools none --context none ${TUI_SESSION_MODEL_FLAG}`
+      )
+    ).toBe(true)
+    expect(ctx.session.newSession).not.toHaveBeenCalled()
+    expect(ctx.gateway.rpc).not.toHaveBeenCalledWith('config.set', expect.anything())
+    expect(getSessionDraftCreateParams()).toEqual({
+      model: 'deepseek-v4-pro',
+      preset: 'chat',
+      provider_profile: 'deepseek',
+      runtime_profile: {
+        context: 'none',
+        tools: 'none'
+      }
+    })
+    expect(ctx.transcript.sys).toHaveBeenCalledWith(
+      'session draft → provider deepseek · model deepseek-v4-pro · preset chat · tools none · context none'
+    )
+    expect(getUiState().sid).toBeNull()
+    expect(getUiState().info).toMatchObject({
+      model: 'deepseek-v4-pro',
+      profile_name: 'deepseek',
+      runtime_profile: { context: 'none', preset: 'chat', tools: 'none' }
+    })
   })
 
   it('routes typed /model preset selections through empty-session creation for gateway validation', () => {
