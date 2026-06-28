@@ -1,4 +1,11 @@
-import type { SessionInfo, SlashCategory, SubagentStatus, Usage, WorkspaceProfileInfo } from './types.js'
+import type {
+  SessionInfo,
+  SlashCategory,
+  SubagentStatus,
+  Usage,
+  WorkspaceCapabilitiesInfo,
+  WorkspaceProfileInfo
+} from './types.js'
 
 export interface GatewaySkin {
   banner_hero?: string
@@ -140,6 +147,7 @@ export interface SetupStatusResponse {
   provider_mode?: 'fake' | 'real' | string
   ready_provider_profiles?: string[]
   real_provider_configured?: boolean
+  workspace_capabilities?: WorkspaceCapabilitiesInfo
   workspace_profile?: WorkspaceProfileInfo
 }
 

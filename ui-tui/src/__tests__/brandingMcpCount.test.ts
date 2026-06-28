@@ -9,6 +9,7 @@ import {
   presetDisplayName,
   presetToolFallbackLines,
   SessionPanel,
+  workspaceCapabilityLines,
   workspaceProfileLines
 } from '../components/branding.js'
 import { DEFAULT_THEME } from '../theme.js'
@@ -307,5 +308,128 @@ describe('branding workspace profile summary', () => {
     expect(frame).toContain('Workspace Profile')
     expect(frame).toContain('status: invalid')
     expect(frame).not.toContain('sk-')
+  })
+})
+
+describe('branding workspace capability summary', () => {
+  it('renders workspace skill and display-only agent facts without raw paths', async () => {
+    const info = {
+      ...baseInfo([]),
+      runtime_profile: {
+        context: 'none',
+        tools: 'none'
+      },
+      workspace_capabilities: {
+        agents: {
+          directories: ['.raygent/agents'],
+          enabled: true,
+          items: [
+            {
+              agent_type: 'reviewer',
+              context_policy: 'minimal',
+              description: 'Review changes',
+              relpath: '.raygent/agents/reviewer.toml',
+              system_prompt_present: true,
+              tools: ['Read']
+            }
+          ]
+        },
+        skills: {
+          directories: ['.raygent/skills'],
+          enabled: true,
+          items: [
+            {
+              description: 'Brief notes',
+              name: 'brief',
+              relpath: '.raygent/skills/brief/SKILL.md',
+              user_invocable: true,
+              model_invocable: true
+            },
+            {
+              description: 'Deploy',
+              disabled_reason: 'content looks like a secret value',
+              name: 'deploy',
+              relpath: '.raygent/skills/deploy/SKILL.md'
+            }
+          ]
+        },
+        valid: true,
+        warnings: ['duplicate skill command alias: review']
+      }
+    } satisfies SessionInfo
+
+    const frame = await renderFooter(info)
+    const lines = workspaceCapabilityLines(info)
+
+    expect(lines).toContain('skills: 1 skill command · 1 disabled')
+    expect(lines).toContain('runtime: slash commands only in this session')
+    expect(lines).toContain('agents: 1 agent · display only')
+    expect(lines).toContain('agent runtime: not wired yet')
+    expect(lines.join('\n')).not.toContain('/Users/')
+    expect(frame).toContain('Workspace Capabilities')
+    expect(frame).toContain('skills: 1 skill command')
+    expect(frame).toContain('agents: 1 agent')
+    expect(frame).not.toContain('Private agent prompt')
+  })
+
+  it('marks workspace Skill tool eligibility only for tool-capable sessions', () => {
+    const info = {
+      ...baseInfo([]),
+      runtime_profile: {
+        context: 'project',
+        tools: 'project'
+      },
+      workspace_capabilities: {
+        skills: {
+          enabled: true,
+          items: [
+            {
+              context: 'project',
+              description: 'Brief notes',
+              name: 'brief',
+              relpath: '.raygent/skills/brief/SKILL.md',
+              user_invocable: true,
+              model_invocable: true
+            }
+          ]
+        },
+        valid: true
+      }
+    } satisfies SessionInfo
+
+    expect(workspaceCapabilityLines(info)).toContain('runtime: Skill tool eligible for this session')
+  })
+
+  it('keeps disabled capability diagnostics bounded and visible', () => {
+    const info = {
+      ...baseInfo([]),
+      workspace_capabilities: {
+        agents: {
+          enabled: true,
+          items: [
+            {
+              agent_type: 'writer',
+              description: 'Write files',
+              disabled_reason: 'unsupported tool requested: Edit',
+              relpath: '.raygent/agents/writer.toml',
+              tools: ['Edit']
+            }
+          ]
+        },
+        errors: ['skills.directories[0] must stay inside the workspace'],
+        skills: {
+          enabled: true,
+          items: []
+        },
+        valid: false
+      }
+    } satisfies SessionInfo
+
+    expect(workspaceCapabilityLines(info)).toEqual([
+      'status: invalid',
+      'skills: enabled · none loaded',
+      'agents: enabled · none loaded · 1 disabled',
+      'error: skills.directories[0] must stay inside the workspace'
+    ])
   })
 })

@@ -269,9 +269,24 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 provider_profile = "deepseek"
                 model = "deepseek-v4-pro"
                 preset = "chat"
+
+                [skills]
+                enabled = true
+                directories = [".raygent/skills"]
+
+                [agents]
+                enabled = true
+                directories = [".raygent/agents"]
                 """,
             )
             (root / "AGENTS.md").write_text("project rules\n", encoding="utf-8")
+            _write_workspace_skill(
+                root,
+                "brief",
+                "description: Brief the workspace.",
+                "Write a brief.",
+            )
+            _write_workspace_agent(root, "reviewer", "Review changes before commit")
             with patch("tui_gateway.session.Path.cwd", return_value=root):
                 server = GatewayServer()
                 response = server.dispatch(
@@ -296,6 +311,14 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "provider_profile": "deepseek",
             },
         )
+        capabilities = response["result"]["workspace_capabilities"]
+        self.assertTrue(capabilities["valid"])
+        self.assertTrue(capabilities["skills"]["enabled"])
+        self.assertTrue(capabilities["agents"]["enabled"])
+        self.assertEqual(capabilities["skills"]["items"][0]["name"], "brief")
+        self.assertEqual(capabilities["agents"]["items"][0]["agent_type"], "reviewer")
+        self.assertNotIn(str(root), str(capabilities))
+        self.assertNotIn("Write a brief", str(capabilities))
 
     def test_session_create_emits_ui_session_info_with_safe_raygent_defaults(self) -> None:
         frames: list[dict[str, Any]] = []
@@ -337,6 +360,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(response["result"]["info"]["model"], "demo-model")
         self.assertEqual(response["result"]["info"]["skills"], {})
         self.assertEqual(response["result"]["info"]["tools"], {})
+        self.assertIn("workspace_capabilities", response["result"]["info"])
         self.assertEqual(
             response["result"]["info"]["runtime_profile"],
             {
@@ -359,6 +383,59 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(event["params"]["session_id"], "session-1")
         self.assertEqual(event["params"]["payload"]["model"], "demo-model")
         self.assertEqual(event["params"]["payload"]["profile_name"], "fake")
+
+    def test_session_create_reports_workspace_capability_inventory(self) -> None:
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_workspace_profile(
+                root,
+                """
+                [skills]
+                enabled = true
+                directories = [".raygent/skills"]
+
+                [agents]
+                enabled = true
+                directories = [".raygent/agents"]
+                """,
+            )
+            _write_workspace_skill(
+                root,
+                "notes",
+                "description: Summarize notes.",
+                "Summarize these notes.",
+            )
+            _write_workspace_agent(root, "researcher", "Research one topic")
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+            )
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "session_id": "workspace-caps",
+                    },
+                }
+            )
+
+        caps = response["result"]["info"]["workspace_capabilities"]
+        self.assertTrue(caps["valid"])
+        self.assertEqual(caps["skills"]["directories"], [".raygent/skills"])
+        self.assertEqual(caps["agents"]["directories"], [".raygent/agents"])
+        self.assertEqual(caps["skills"]["items"][0]["name"], "notes")
+        self.assertEqual(caps["agents"]["items"][0]["agent_type"], "researcher")
+        self.assertNotIn(str(root), str(caps))
+        self.assertNotIn("Summarize these notes", str(caps))
 
     def test_session_create_merges_workspace_profile_defaults(self) -> None:
         captured: dict[str, Any] = {}
@@ -3446,6 +3523,15 @@ def _write_workspace_skill(
     skill_root.mkdir(parents=True, exist_ok=True)
     (skill_root / "SKILL.md").write_text(
         f"---\n{frontmatter}\n---\n\n{body}\n",
+        encoding="utf-8",
+    )
+
+
+def _write_workspace_agent(root: Path, agent_type: str, description: str) -> None:
+    agent_dir = root / ".raygent" / "agents"
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    (agent_dir / f"{agent_type}.toml").write_text(
+        f'description = "{description}"\nsystem_prompt = "Private agent prompt."\ntools = ["Read"]\n',
         encoding="utf-8",
     )
 

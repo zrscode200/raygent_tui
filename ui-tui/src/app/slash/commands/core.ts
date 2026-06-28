@@ -106,7 +106,7 @@ export const coreCommands: SlashCommand[] = [
       }))
 
       if (ctx.local.catalog?.skillCount) {
-        sections.push({ text: `${ctx.local.catalog.skillCount} skill commands available — /skills to browse` })
+        sections.push({ text: `${ctx.local.catalog.skillCount} workspace skill command${ctx.local.catalog.skillCount === 1 ? '' : 's'} available above` })
       }
 
       sections.push(

@@ -17,7 +17,8 @@ fork or a parallel runtime.
 ## Current State
 
 The active Hermes-adapted shell has completed the RTUIH-015 recoverable session
-resume implementation arc and is in closeout:
+resume implementation arc and is closing the RTUIH-016 workspace
+skills/agents arc:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
@@ -50,9 +51,26 @@ resume implementation arc and is in closeout:
   provider profile, model, Raygent preset/overlays, or manual runtime profile.
   Explicit operator choices always win. Invalid profiles fail visibly before
   provider resolution or Raygent session construction.
-- The intro panel shows a compact Workspace Profile summary when profile or
-  instruction-file facts are present. No profile file and no instruction files
+- The intro panel shows compact Workspace Profile and Workspace Capabilities
+  summaries when profile, instruction-file, skill, or agent facts are present.
+  No profile file, no instruction files, and no enabled workspace capabilities
   keeps the prior no-profile UI.
+- Workspaces can opt into project-local skills and agents through
+  `.raygent/project.toml`. The gateway resolves bounded metadata only:
+  names, descriptions, relative metadata paths, disabled reasons, and safe
+  policy hints. It does not expose prompt bodies, system prompts, absolute
+  paths, or secrets.
+- Enabled workspace skills are listed in `/help` as slash commands and can be
+  invoked intentionally as `/<skill-name> [arguments]`. The rendered skill
+  prompt is sent into the current session as user input. Tool-capable sessions
+  can also attach compatible workspace skills through Raygent's public
+  `Skill` catalog provider. `tools=none`, `chat`, `long_running_task`,
+  disabled/secret-like skills, non-model-invocable skills, and `context: fork`
+  skills stay runtime-skill-tool-free.
+- Workspace agents are discovered and displayed as product metadata only.
+  Agent runtime execution is not wired yet; unsupported or unsafe agent
+  definitions stay visible with disabled reasons instead of silently enabling
+  subagent authority.
 - Provider injection is optional and supports either an import string or a
   structured `{ ref, config }` mapping. Omitting it uses the no-network fake
   provider unless a built-in `provider_profile` with a default provider factory
@@ -113,7 +131,7 @@ resume implementation arc and is in closeout:
   exposes reasoning availability only; hidden reasoning content and reasoning
   deltas are not forwarded.
 
-Still staged after the RTUIH-015 recoverable resume work:
+Still staged after the RTUIH-016 workspace skills/agents work:
 
 - live reasoning content/deltas beyond Raygent's availability marker;
 - credential storage/mutation or provider SDK ownership decisions beyond the
@@ -121,7 +139,8 @@ Still staged after the RTUIH-015 recoverable resume work:
 - durable task-output/tool-result browsing beyond bounded stream summaries;
 - exact in-flight process resurrection, mid-token resume, and mid-tool-call
   resume after the old process exited;
-- workspace skill/agent loading and personal preset authoring;
+- runtime execution for workspace agent definitions;
+- personal preset authoring;
 - published install/release packaging beyond the local source-checkout launch
   path.
 
@@ -159,10 +178,10 @@ embeds or locates the Ink bundle outside the source checkout remains staged.
 
 Workspaces may define safe TUI-owned defaults in `.raygent/project.toml`.
 Profile files are product-layer metadata, not Raygent kernel state and not
-credential stores. The gateway reads only bounded session defaults and
-instruction-file presence; it must not accept or expose provider tokens, call
-providers, start tools, mutate files, or create durable session history while
-resolving the profile.
+credential stores. The gateway reads only bounded session defaults,
+instruction-file presence, and enabled workspace skill/agent metadata; it must
+not accept or expose provider tokens, call providers, start tools, mutate
+files, or create durable session history while resolving the profile.
 
 Minimal example:
 
@@ -174,6 +193,14 @@ name = "Clean Space"
 provider_profile = "deepseek"
 model = "deepseek-v4-flash"
 preset = "chat"
+
+[skills]
+enabled = true
+directories = [".raygent/skills"]
+
+[agents]
+enabled = true
+directories = [".raygent/agents"]
 ```
 
 Supported session preset defaults are `chat` and `long_running_task`.
@@ -188,6 +215,22 @@ contract: `tools` (`none`, `file`, `project`), `context` (`none`,
 `dontAsk`, `plan`), `enable_bash`, `enable_goal_runtime`, and
 `goal_runtime_install_on_create`. A profile cannot combine preset mode and
 manual runtime defaults.
+
+Workspace skill directories use Raygent-compatible `SKILL.md` directory-format
+skills. Enabled, user-invocable skills appear as slash commands. Invoking a
+skill command renders bounded prompt text into the current chat; it does not
+run shell commands or provider calls by itself. Tool-capable sessions
+(`tools=file`, `tools=project`, or an explicitly acknowledged `full_developer`
+runtime) can additionally pass compatible skills to Raygent through the public
+Skill tool provider. No-tool sessions and the `chat`/`long_running_task`
+presets keep workspace skills as slash-command prompt helpers only.
+
+Workspace agent files under `[agents].directories` are displayed as
+product-layer metadata. They may declare names, descriptions, safe tool hints,
+context policy, permission mode, and a system-prompt presence flag, but the
+TUI does not expose the prompt body and does not wire workspace agents into
+runtime execution yet. Unsupported tools, duplicate definitions, unsafe paths,
+and secret-like content are shown as disabled reasons.
 
 ## Provider Setup
 

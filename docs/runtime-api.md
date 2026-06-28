@@ -67,7 +67,8 @@ Core process:
   `ready`, `credential_status`, `dependency_status`,
   `provider_import_status`, `key_env`, and `setup_hint`; it never includes
   secret values or raw `.env` contents. It also includes bounded
-  `workspace_profile` facts for the gateway process workspace cwd.
+  `workspace_profile` and `workspace_capabilities` facts for the gateway
+  process workspace cwd.
 
 Configuration and startup compatibility:
 
@@ -80,7 +81,13 @@ Configuration and startup compatibility:
   instantiate provider clients, read credentials, or call a model;
 - other scalar `config.set` keys return local display metadata only and may
   include a staged warning;
-- `commands.catalog`, returning an empty catalog for now;
+- `commands.catalog`, returning workspace skill command rows when the selected
+  workspace profile enables safe user-invocable skills. Built-in slash
+  commands are owned locally by the Ink UI;
+- `command.dispatch`, rendering an enabled workspace skill command into
+  bounded prompt text for the current session. Dispatch never invokes tools,
+  creates a Raygent session, calls a provider, mutates files, or exposes raw
+  absolute paths or secret values;
 - `terminal.resize`, acknowledgement only.
 
 Model/provider metadata:
@@ -116,6 +123,32 @@ Workspace profile metadata:
 - `full_developer` is intentionally rejected as a workspace auto-default and
   must go through explicit picker acknowledgement;
 - preset defaults and manual runtime defaults cannot be combined in one profile.
+
+Workspace capability metadata:
+
+- `.raygent/project.toml` may opt into `[skills]` and `[agents]` sections with
+  `enabled = true` and contained relative `directories` entries;
+- `workspace_capabilities` payloads may include `valid`, `warnings`, `errors`,
+  safe skill/agent directory relpaths, and bounded item rows;
+- skill rows may include name, display name, description, aliases,
+  allowed-tool hints, `user_invocable`, `model_invocable`, context, source,
+  relative metadata path, and disabled reason. They do not include the skill
+  prompt body;
+- agent rows may include agent type, description, context policy, permission
+  mode, safe tool/skill hints, system-prompt presence, source, relative
+  metadata path, and disabled reason. They do not include the system prompt
+  body;
+- disabled, secret-like, duplicate, or unsafe-path skill and agent definitions
+  remain visible as bounded metadata where possible but are not invocable or
+  runtime attached;
+- workspace skill commands are prompt helpers by default. Only tool-capable
+  sessions (`tools=file`, `tools=project`, or acknowledged `full_developer`)
+  attach compatible workspace skills through Raygent's public Skill catalog
+  provider. No-tool sessions, `chat`, `long_running_task`,
+  non-model-invocable skills, and `context: fork` skills stay runtime-skill-
+  tool-free;
+- workspace agents are display-only in this gateway revision. The TUI does not
+  compose Raygent's Agent catalog provider yet.
 
 Session lifecycle:
 
@@ -231,6 +264,7 @@ live session record stores:
 - session id;
 - safe `SessionInfo` facts;
 - bounded `workspace_profile` facts when supplied by the gateway;
+- bounded `workspace_capabilities` facts when supplied by the gateway;
 - created/last-active timestamps;
 - bounded prompt/assistant transcript summaries for live-session switching;
 - approximate message count and preview for UI listing;

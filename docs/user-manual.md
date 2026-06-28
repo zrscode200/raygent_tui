@@ -75,11 +75,21 @@ name = "Clean Space"
 provider_profile = "deepseek"
 model = "deepseek-v4-flash"
 preset = "chat"
+
+[skills]
+enabled = true
+directories = [".raygent/skills"]
+
+[agents]
+enabled = true
+directories = [".raygent/agents"]
 ```
 
 When a profile is detected, the intro panel shows a compact Workspace Profile
-summary. New sessions use valid profile defaults only for fields you did not
-choose explicitly. Picker selections and typed command flags always win.
+summary. When workspace skills or agents are enabled, the intro panel also
+shows a compact Workspace Capabilities summary. New sessions use valid profile
+defaults only for fields you did not choose explicitly. Picker selections and
+typed command flags always win.
 
 Supported profile keys:
 
@@ -94,6 +104,11 @@ Supported profile keys:
 - `[runtime].permission_mode`: `default`, `acceptEdits`, `dontAsk`, or `plan`.
 - `[runtime].enable_bash`, `[runtime].enable_goal_runtime`, and
   `[runtime].goal_runtime_install_on_create`: booleans.
+- `[skills].enabled`: boolean opt-in for workspace-local skills.
+- `[skills].directories`: relative directories such as `.raygent/skills` or
+  `.claude/skills`.
+- `[agents].enabled`: boolean opt-in for workspace-local agent metadata.
+- `[agents].directories`: relative directories such as `.raygent/agents`.
 
 Use either `[session].preset` or `[runtime]` defaults, not both.
 `full_developer` is intentionally not allowed as a workspace auto-default; use
@@ -106,6 +121,46 @@ creation before provider setup or Raygent construction.
 The TUI also detects known instruction files such as `AGENTS.md`, `CLAUDE.md`,
 `AGENTS.local.md`, `CLAUDE.local.md`, and `.claude/rules` by presence only. It
 does not read their bodies during profile resolution.
+
+## Workspace Skills And Agents
+
+Workspace skills use Raygent-compatible directory-format skills:
+
+```text
+.raygent/skills/<skill-name>/SKILL.md
+```
+
+When `[skills].enabled = true`, enabled user-invocable skills appear in
+`/help` as slash commands, for example `/brief research notes`. Calling a skill
+command renders that skill's prompt text and sends it into the current chat as
+user input. This path does not run tools, call providers, mutate files, or
+create a new Raygent session by itself.
+
+For tool-capable Raygent sessions, compatible workspace skills can also be
+attached through Raygent's public `Skill` catalog provider. Tool-capable means
+a manual runtime profile with `tools = "file"` or `tools = "project"`, or an
+explicitly acknowledged `full_developer` preset. Sessions whose runtime tool
+profile is `none`, plus the `chat` and `long_running_task` presets, keep
+workspace skills as slash-command prompt helpers only.
+
+Skills are excluded from runtime attachment when they are disabled, hidden,
+secret-like, non-model-invocable, duplicate, or marked with `context: fork`.
+The TUI shows disabled reasons when it can do so safely. It does not expose
+skill prompt bodies, raw absolute paths, provider payloads, or secrets in setup
+or session metadata.
+
+Workspace agents are currently display-only product metadata:
+
+```text
+.raygent/agents/<agent-type>.toml
+```
+
+The TUI can show agent names, descriptions, safe tool hints, context policy,
+permission mode, skills, and whether a system prompt exists. It does not show
+the system prompt body and does not wire workspace agents into runtime
+execution yet. Unsupported tools, unsafe paths, duplicate definitions, and
+secret-like content stay visible as disabled reasons instead of silently
+enabling agent authority.
 
 ## Provider Setup
 
@@ -280,6 +335,10 @@ Useful slash commands:
 /redraw
 ```
 
+Workspace skills, when enabled by the current workspace profile, appear in
+`/help` as additional slash commands named after the skill, such as
+`/brief <topic>`.
+
 The event/activity lane is separate from the main chat. Main chat should stay
 focused on user prompts and assistant answers. Raygent activity such as
 streaming status, reasoning availability markers, compact-boundary notices, and
@@ -357,7 +416,7 @@ explicitly runs a real-provider smoke.
 
 ## Staged Work
 
-Still staged after RTUIH-015:
+Still staged after RTUIH-016:
 
 - published install/release packaging beyond the local source checkout;
 - exact in-flight process resurrection, mid-token resume, and mid-tool-call
@@ -366,5 +425,5 @@ Still staged after RTUIH-015:
 - live hidden reasoning content or reasoning deltas beyond Raygent's safe
   availability marker;
 - provider credential save/delete UI;
-- workspace skill/agent loading;
+- runtime execution for workspace agent definitions;
 - personal preset authoring/storage.

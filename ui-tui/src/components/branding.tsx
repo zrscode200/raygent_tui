@@ -5,7 +5,7 @@ import unicodeSpinners from 'unicode-animations'
 import { artWidth, hero, HERO_WIDTH, logo, LOGO_WIDTH } from '../banner.js'
 import { flat } from '../lib/text.js'
 import type { Theme } from '../theme.js'
-import type { PanelSection, SessionInfo, WorkspaceProfileInfo } from '../types.js'
+import type { PanelSection, SessionInfo, WorkspaceCapabilitiesInfo, WorkspaceProfileInfo } from '../types.js'
 
 const LOADER_TICK_MS = 120
 
@@ -216,6 +216,104 @@ export const workspaceProfileLines = (info: SessionInfo): string[] => {
   }
 
   lines.push(...workspaceDefaultLines(profile.session_defaults))
+  lines.push(...warnings.slice(0, 2).map(warning => `warning: ${warning}`))
+  lines.push(...errors.slice(0, 2).map(error => `error: ${error}`))
+
+  return lines
+}
+
+const capabilityItems = <T extends { disabled_reason?: string }>(items: T[] | undefined) =>
+  Array.isArray(items) ? items : []
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`
+
+const sessionSupportsWorkspaceSkillTool = (info: SessionInfo) => {
+  const profile = info.runtime_profile
+  if (!profile) {
+    return false
+  }
+
+  if (profile.preset === 'full_developer') {
+    return true
+  }
+
+  return profile.tools === 'file' || profile.tools === 'project'
+}
+
+export const workspaceCapabilityLines = (info: SessionInfo): string[] => {
+  const caps: WorkspaceCapabilitiesInfo | undefined = info.workspace_capabilities
+
+  if (!caps) {
+    return []
+  }
+
+  const skillItems = capabilityItems(caps.skills?.items)
+  const agentItems = capabilityItems(caps.agents?.items)
+  const enabledSkills = skillItems.filter(skill => !skill.disabled_reason && skill.user_invocable !== false)
+  const runtimeEligibleSkills = enabledSkills.filter(
+    skill => skill.model_invocable !== false && skill.context !== 'fork'
+  )
+  const disabledSkills = skillItems.length - enabledSkills.length
+  const enabledAgents = agentItems.filter(agent => !agent.disabled_reason)
+  const disabledAgents = agentItems.length - enabledAgents.length
+  const warnings = stringList(caps.warnings)
+  const errors = stringList(caps.errors)
+  const skillsEnabled = caps.skills?.enabled === true
+  const agentsEnabled = caps.agents?.enabled === true
+  const shouldShow =
+    skillsEnabled ||
+    agentsEnabled ||
+    skillItems.length > 0 ||
+    agentItems.length > 0 ||
+    warnings.length > 0 ||
+    errors.length > 0 ||
+    caps.valid === false
+
+  if (!shouldShow) {
+    return []
+  }
+
+  const lines: string[] = []
+
+  if (caps.valid === false) {
+    lines.push('status: invalid')
+  }
+
+  if (skillsEnabled) {
+    const parts = enabledSkills.length
+      ? [plural(enabledSkills.length, 'skill command')]
+      : ['enabled · none loaded']
+
+    if (disabledSkills > 0) {
+      parts.push(`${disabledSkills} disabled`)
+    }
+
+    lines.push(`skills: ${parts.join(' · ')}`)
+
+    if (runtimeEligibleSkills.length > 0) {
+      lines.push(
+        sessionSupportsWorkspaceSkillTool(info)
+          ? 'runtime: Skill tool eligible for this session'
+          : 'runtime: slash commands only in this session'
+      )
+    }
+  }
+
+  if (agentsEnabled) {
+    const parts = enabledAgents.length
+      ? [plural(enabledAgents.length, 'agent'), 'display only']
+      : ['enabled · none loaded']
+
+    if (disabledAgents > 0) {
+      parts.push(`${disabledAgents} disabled`)
+    }
+
+    lines.push(`agents: ${parts.join(' · ')}`)
+    if (enabledAgents.length > 0) {
+      lines.push('agent runtime: not wired yet')
+    }
+  }
+
   lines.push(...warnings.slice(0, 2).map(warning => `warning: ${warning}`))
   lines.push(...errors.slice(0, 2).map(error => `error: ${error}`))
 
@@ -438,6 +536,8 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
   const presetName = presetDisplayName(info.runtime_profile?.preset)
   const presetLines = presetCapabilityLines(info)
   const presetToolLines = presetToolFallbackLines(info)
+  const workspaceCapability = info.workspace_capabilities
+  const workspaceCapabilityLinesForInfo = workspaceCapabilityLines(info)
   const workspaceLines = workspaceProfileLines(info)
 
   // MCP headline counts *connected* servers, not configured-but-disabled ones,
@@ -601,6 +701,31 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
                     : line.startsWith('warning:')
                       ? t.color.warn
                       : t.color.label
+                }
+                key={line}
+                wrap="truncate"
+              >
+                {line}
+              </Text>
+            ))}
+          </Box>
+        )}
+
+        {workspaceCapabilityLinesForInfo.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold color={workspaceCapability?.valid === false ? t.color.error : t.color.accent}>
+              Workspace Capabilities
+            </Text>
+            {workspaceCapabilityLinesForInfo.map(line => (
+              <Text
+                color={
+                  line.startsWith('error:')
+                    ? t.color.error
+                    : line.startsWith('warning:')
+                      ? t.color.warn
+                      : line.includes('not wired') || line.includes('slash commands only')
+                        ? t.color.muted
+                        : t.color.label
                 }
                 key={line}
                 wrap="truncate"

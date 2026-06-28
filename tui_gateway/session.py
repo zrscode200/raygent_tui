@@ -28,7 +28,10 @@ from tui_gateway.session_catalog import (
     new_catalog_record,
 )
 from tui_gateway.session_recovery import SessionRecoveryPlan, plan_session_recovery
-from tui_gateway.workspace_capabilities import build_workspace_skill_runtime
+from tui_gateway.workspace_capabilities import (
+    build_workspace_skill_runtime,
+    resolve_workspace_capabilities,
+)
 from tui_gateway.workspace_profile import WorkspaceProfile, resolve_workspace_profile
 
 ProviderResolver = Callable[[object | None], object]
@@ -151,6 +154,7 @@ class GatewaySessionInfo:
     version: str | None = None
     profile_name: str | None = None
     runtime_profile: dict[str, Any] | None = None
+    workspace_capabilities: dict[str, object] | None = None
     workspace_profile: dict[str, object] | None = None
 
     def payload(self) -> dict[str, Any]:
@@ -167,6 +171,8 @@ class GatewaySessionInfo:
             payload["profile_name"] = self.profile_name
         if self.runtime_profile:
             payload["runtime_profile"] = dict(self.runtime_profile)
+        if self.workspace_capabilities:
+            payload["workspace_capabilities"] = dict(self.workspace_capabilities)
         if self.workspace_profile:
             payload["workspace_profile"] = dict(self.workspace_profile)
         return payload
@@ -360,6 +366,10 @@ class GatewaySessionManager:
         cwd = _non_empty_str(params.get("cwd")) or cwd
         requested_session_id = _non_empty_str(params.get("session_id"))
         session_id = requested_session_id or f"raygent-tui-{uuid.uuid4().hex}"
+        workspace_capabilities = resolve_workspace_capabilities(
+            cwd,
+            profile=workspace_profile,
+        )
         if preset_profile.requires_permission_handler and self._permission_handler is None:
             raise ValueError(
                 "Raygent preset 'full_developer' requires a permission handler"
@@ -408,6 +418,7 @@ class GatewaySessionManager:
                 runtime_profile,
                 preset_profile,
             ),
+            workspace_capabilities=workspace_capabilities.payload(),
             workspace_profile=workspace_profile.payload(),
         )
         now = time.time()
@@ -683,6 +694,10 @@ class GatewaySessionManager:
 
     def setup_status(self) -> dict[str, Any]:
         workspace_profile = resolve_workspace_profile(Path.cwd())
+        workspace_capabilities = resolve_workspace_capabilities(
+            Path.cwd(),
+            profile=workspace_profile,
+        )
         provider_rows = _model_option_providers(
             current_model="raygent-gateway-fake",
             current_profile=None,
@@ -703,6 +718,7 @@ class GatewaySessionManager:
             "real_provider_configured": bool(ready_profiles),
             "ready_provider_profiles": ready_profiles,
             "provider_readiness": readiness,
+            "workspace_capabilities": workspace_capabilities.payload(),
             "workspace_profile": workspace_profile.payload(),
         }
 
@@ -718,6 +734,7 @@ class GatewaySessionManager:
                 version=record.info.version,
                 profile_name=parsed.provider or record.info.profile_name,
                 runtime_profile=record.info.runtime_profile,
+                workspace_capabilities=record.info.workspace_capabilities,
                 workspace_profile=record.info.workspace_profile,
             )
             record.last_active_at = time.time()

@@ -179,6 +179,7 @@ export interface SessionInfo {
   update_command?: string
   usage?: Usage
   version?: string
+  workspace_capabilities?: WorkspaceCapabilitiesInfo
   workspace_profile?: WorkspaceProfileInfo
 }
 
@@ -191,6 +192,52 @@ export interface WorkspaceProfileInfo {
   session_defaults?: Record<string, unknown>
   valid?: boolean
   warnings?: string[]
+}
+
+export interface WorkspaceCapabilitiesInfo {
+  agents?: {
+    directories?: string[]
+    enabled?: boolean
+    items?: WorkspaceAgentInfo[]
+  }
+  errors?: string[]
+  skills?: {
+    directories?: string[]
+    enabled?: boolean
+    items?: WorkspaceSkillInfo[]
+  }
+  valid?: boolean
+  warnings?: string[]
+}
+
+export interface WorkspaceSkillInfo {
+  aliases?: string[]
+  allowed_tools?: string[]
+  context?: string
+  description?: string
+  disabled_reason?: string
+  display_name?: string
+  model_invocable?: boolean
+  name?: string
+  relpath?: string
+  source?: string
+  user_invocable?: boolean
+  when_to_use?: string
+}
+
+export interface WorkspaceAgentInfo {
+  agent_type?: string
+  context_policy?: string
+  description?: string
+  disabled_reason?: string
+  disallowed_tools?: string[]
+  model?: string
+  permission_mode?: string
+  relpath?: string
+  skills?: string[]
+  source?: string
+  system_prompt_present?: boolean
+  tools?: string[]
 }
 
 export interface Usage {
