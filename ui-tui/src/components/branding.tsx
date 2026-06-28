@@ -633,7 +633,6 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
 
           <Text color={t.color.accent}>
             {info.model.split('/').pop()}
-            <Text color={t.color.muted}> · Raygent</Text>
           </Text>
 
           <Text color={t.color.muted} wrap="truncate-end">
@@ -651,20 +650,20 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
 
       <Box flexDirection="column" width={w}>
         {wide ? (
-          <Box justifyContent="center" marginBottom={1}>
-            <Text bold color={t.color.primary}>
-              {t.brand.name}
-              {info.version ? ` v${info.version}` : ''}
-              {info.release_date ? ` (${info.release_date})` : ''}
-            </Text>
-          </Box>
+          info.version || info.release_date ? (
+            <Box justifyContent="center" marginBottom={1}>
+              <Text bold color={t.color.primary}>
+                {info.version ? `v${info.version}` : ''}
+                {info.release_date ? ` (${info.release_date})` : ''}
+              </Text>
+            </Box>
+          ) : null
         ) : (
           // Narrow layout hides the hero column; surface model/cwd/session
           // here so they aren't lost.
           <Box flexDirection="column" marginBottom={1}>
             <Text color={t.color.accent} wrap="truncate-end">
               {info.model.split('/').pop()}
-              <Text color={t.color.muted}> · Raygent</Text>
             </Text>
             <Text color={t.color.muted} wrap="truncate-end">
               {info.cwd || process.cwd()}

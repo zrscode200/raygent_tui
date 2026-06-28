@@ -52,8 +52,7 @@ const LOGO_ART = [
   '██████╔╝███████║ ╚████╔╝ ██║  ███╗█████╗  ██╔██╗ ██║   ██║   ',
   '██╔══██╗██╔══██║  ╚██╔╝  ██║   ██║██╔══╝  ██║╚██╗██║   ██║   ',
   '██║  ██║██║  ██║   ██║   ╚██████╔╝███████╗██║ ╚████║   ██║   ',
-  '╚═╝  ╚═╝╚═╝  ╚═╝   ╚═╝    ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝   ',
-  '                         RAYGENT'
+  '╚═╝  ╚═╝╚═╝  ╚═╝   ╚═╝    ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝   '
 ]
 
 const ARMILLARY_ORB_48: RichArt = [
@@ -117,7 +116,7 @@ const ARMILLARY_ORB_28: RichArt = [
   [['', '            '], ['label', '⠸'], ['muted', '⠎']]
 ]
 
-const LOGO_GRADIENT = [0, 0, 1, 1, 2, 2, 3] as const
+const LOGO_GRADIENT = [0, 0, 1, 1, 2, 2] as const
 
 const colorize = (art: string[], gradient: readonly number[], c: ThemeColors): Line[] => {
   const p = [c.primary, c.accent, c.border, c.muted]

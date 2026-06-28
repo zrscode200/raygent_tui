@@ -10,7 +10,8 @@ describe('default banner art', () => {
   it('uses Raygent logo art by default', () => {
     const text = textOf(logo(DEFAULT_THEME.color))
 
-    expect(text).toContain('RAYGENT')
+    expect(text).toContain('██████╗')
+    expect(text).not.toContain('                         RAYGENT')
     expect(text).not.toMatch(/HERMES/i)
     expect(LOGO_WIDTH).toBeGreaterThan(0)
   })
