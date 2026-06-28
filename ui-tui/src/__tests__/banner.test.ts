@@ -5,6 +5,7 @@ import { hero, HERO_WIDTH, logo, LOGO_WIDTH } from '../banner.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 const textOf = (lines: Line[]) => lines.map(line => line.map(([, text]) => text).join('')).join('\n')
+const maxWidthOf = (lines: Line[]) => Math.max(...lines.map(line => line.reduce((sum, [, text]) => sum + text.length, 0)))
 
 describe('default banner art', () => {
   it('uses Raygent logo art by default', () => {
@@ -29,13 +30,16 @@ describe('default banner art', () => {
   })
 
   it('uses smaller armillary art when the available hero width is constrained', () => {
+    const expanded = hero(DEFAULT_THEME.color, undefined, 64)
     const wide = hero(DEFAULT_THEME.color, undefined, 48)
     const compact = hero(DEFAULT_THEME.color, undefined, 36)
 
-    expect(HERO_WIDTH).toBeGreaterThan(36)
+    expect(HERO_WIDTH).toBeGreaterThan(48)
+    expect(maxWidthOf(expanded)).toBeGreaterThan(48)
+    expect(maxWidthOf(wide)).toBeLessThanOrEqual(48)
     expect(textOf(wide)).toContain('⣿')
     expect(textOf(compact)).toContain('⣿')
-    expect(Math.max(...compact.map(line => line.reduce((sum, [, text]) => sum + text.length, 0)))).toBeLessThanOrEqual(36)
+    expect(maxWidthOf(compact)).toBeLessThanOrEqual(36)
   })
 
   it('preserves custom skin overrides for logo and hero art', () => {
