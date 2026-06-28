@@ -624,31 +624,32 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
     )
   }
 
+  const sessionMeta = () => (
+    <>
+      <Text color={t.color.accent} wrap="truncate-end">
+        {info.model.split('/').pop()}
+      </Text>
+      <Text color={t.color.muted} wrap="truncate-end">
+        {info.cwd || process.cwd()}
+      </Text>
+      {sid && (
+        <Text wrap="truncate-end">
+          <Text color={t.color.sessionLabel}>Session: </Text>
+          <Text color={t.color.sessionBorder}>{sid}</Text>
+        </Text>
+      )}
+    </>
+  )
+
   return (
     <Box borderColor={t.color.border} borderStyle="round" marginBottom={1} paddingX={2} paddingY={1}>
       {wide && (
         <Box flexDirection="column" marginRight={2} width={leftW}>
           <ArtLines lines={heroLines} />
-          <Text />
-
-          <Text color={t.color.accent}>
-            {info.model.split('/').pop()}
-          </Text>
-
-          <Text color={t.color.muted} wrap="truncate-end">
-            {info.cwd || process.cwd()}
-          </Text>
-
-          {sid && (
-            <Text>
-              <Text color={t.color.sessionLabel}>Session: </Text>
-              <Text color={t.color.sessionBorder}>{sid}</Text>
-            </Text>
-          )}
         </Box>
       )}
 
-      <Box flexDirection="column" width={w}>
+      <Box flexDirection="column" minHeight={wide ? heroLines.length : undefined} width={w}>
         {wide ? (
           info.version || info.release_date ? (
             <Box justifyContent="center" marginBottom={1}>
@@ -662,18 +663,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
           // Narrow layout hides the hero column; surface model/cwd/session
           // here so they aren't lost.
           <Box flexDirection="column" marginBottom={1}>
-            <Text color={t.color.accent} wrap="truncate-end">
-              {info.model.split('/').pop()}
-            </Text>
-            <Text color={t.color.muted} wrap="truncate-end">
-              {info.cwd || process.cwd()}
-            </Text>
-            {sid && (
-              <Text wrap="truncate-end">
-                <Text color={t.color.sessionLabel}>Session: </Text>
-                <Text color={t.color.sessionBorder}>{sid}</Text>
-              </Text>
-            )}
+            {sessionMeta()}
           </Box>
         )}
 
@@ -794,6 +784,8 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
           </Box>
         )}
 
+        {wide && <Box flexGrow={1} />}
+
         <Text />
 
         <Text color={t.color.text}>
@@ -819,6 +811,12 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
               to update
             </Text>
           </Text>
+        )}
+
+        {wide && (
+          <Box flexDirection="column" marginTop={1}>
+            {sessionMeta()}
+          </Box>
         )}
       </Box>
     </Box>
