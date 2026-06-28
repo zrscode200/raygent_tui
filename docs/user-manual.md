@@ -197,12 +197,14 @@ does not display secret values or save/delete provider keys.
 The preferred flow is picker-first:
 
 1. Launch `raygent` from the workspace directory.
-2. Enter `/sessions`.
-3. Choose the `+new` row in the sessions overlay.
-4. Pick a provider, such as DeepSeek, OpenAI, or Anthropic.
-5. Pick a model.
-6. Pick a Raygent preset.
-7. Send a normal chat prompt with `Enter`.
+2. The TUI opens an idle workspace-ready shell. It has not created a Raygent
+   backend session yet.
+3. Enter `/sessions`.
+4. Choose the `+new` row in the sessions overlay.
+5. Pick a provider, such as DeepSeek, OpenAI, or Anthropic.
+6. Pick a model.
+7. Pick a Raygent preset.
+8. Send a normal chat prompt with `Enter`.
 
 The typed equivalent is:
 
@@ -247,14 +249,18 @@ candidates, not as current-process live sessions. Enter/click on a
 catalog-only row explicitly asks the gateway to recover it. When the workspace
 transcript and safe creation snapshot are available, the gateway creates a new
 live replay-backed Raygent runtime for that session and future prompts append
-through the recovered transcript chain.
+through the recovered transcript chain. Eligible recovered sessions also hydrate
+bounded visible user/assistant/tool-summary rows from Raygent transcript facts
+into the main transcript, so the chat pane is not empty after recovery.
 
 Recovery is not exact process resurrection. It does not resume mid-token,
 mid-tool-call, hidden provider state, or arbitrary in-memory state from the old
 process. Recovery can fail with bounded messages for missing/corrupt/unreadable
 transcripts, unsupported provider/profile facts, unsafe preset or permission
-mismatches, or Raygent recovery warnings. Deleting a catalog-only row removes
-that TUI catalog record; live sessions still use live close behavior.
+mismatches, or Raygent recovery warnings. Hydration is bounded and excludes
+hidden reasoning, raw tool inputs/results, provider payloads, raw local paths,
+secrets, task-output bodies, and artifact bodies. Deleting a catalog-only row
+removes that TUI catalog record; live sessions still use live close behavior.
 
 ## Presets
 
@@ -302,6 +308,11 @@ Use:
 
 On an empty current session, selecting a provider/model can recreate that empty
 session with the selected runtime configuration.
+
+On the idle startup shell before any backend session exists, `/model` stages
+draft provider/model settings instead of creating a session immediately. The
+first prompt or the next explicit new-session flow consumes those draft
+settings.
 
 After real user/assistant conversation has started, `/model` is metadata-only.
 It updates the shell-facing label but does not rebuild the Raygent runtime,
@@ -416,7 +427,7 @@ explicitly runs a real-provider smoke.
 
 ## Staged Work
 
-Still staged after RTUIH-016:
+Still staged after RTUIH-017:
 
 - published install/release packaging beyond the local source checkout;
 - exact in-flight process resurrection, mid-token resume, and mid-tool-call

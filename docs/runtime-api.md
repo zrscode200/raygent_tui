@@ -152,6 +152,10 @@ Workspace capability metadata:
 
 Session lifecycle:
 
+- cold `gateway.ready` without a startup prompt, explicit resume target, or
+  recoverable crash target leaves the UI in an idle workspace-ready state. The
+  UI may call `setup.status` for bounded setup/workspace facts, but it must not
+  call `session.create` or write a catalog row merely because the TUI opened;
 - `session.create`, accepting safe local creation fields such as `model`,
   `provider_profile`, explicit `provider`, `cwd`, and `session_id`. If `cwd` is
   omitted, the UI injects the launcher workspace cwd from
@@ -175,7 +179,8 @@ Session lifecycle:
 - `session.most_recent`, reflecting only current live gateway state;
 - `session.resume`, which activates an already-live session or explicitly
   recovers an eligible catalog-only row into a new replay-backed Raygent
-  runtime;
+  runtime and returns bounded visible transcript rows when Raygent replay facts
+  are available;
 - `session.delete`, which refuses live sessions and removes non-live TUI catalog
   rows;
 - `session.title`;
@@ -297,11 +302,16 @@ availability under the workspace, reconstructs safe creation facts from the
 catalog, calls Raygent public recovery/replay primitives, and registers the new
 live gateway session only after recovery succeeds. This is a new replay-backed
 runtime boundary; it is not exact process resurrection, mid-token resume, or
-mid-tool-call resume. Missing/corrupt/unreadable transcripts, unsupported
-provider/profile facts, unsafe preset/permission mismatches, and Raygent
-recovery warnings are returned as bounded errors or warnings without raw
-transcript bodies, raw paths, provider payloads, or secrets. `session.delete`
-can remove non-live catalog rows while live rows still require `session.close`.
+mid-tool-call resume. Eligible recovered rows also hydrate bounded visible
+`user`, `assistant`, `system`, and safe `tool` summary rows from Raygent replay
+facts into the activation payload. Hydration reads no task-output bodies,
+artifact bodies, or provider payloads, skips hidden reasoning and tool-use
+payload blocks, redacts secret-like messages, and replaces raw local paths with
+`[path]`. Missing/corrupt/unreadable transcripts, unsupported provider/profile
+facts, unsafe preset/permission mismatches, and Raygent recovery warnings are
+returned as bounded errors or warnings without raw transcript bodies, raw
+paths, provider payloads, or secrets. `session.delete` can remove non-live
+catalog rows while live rows still require `session.close`.
 
 Only one prompt may run per gateway session at a time. A second prompt submitted
 for the same session while one is running is rejected instead of racing two
@@ -388,11 +398,14 @@ missing/present state, but not the secret value or raw file contents.
 
 The prompt-session model picker path can pass selected `model`,
 `provider_profile`, and Raygent preset facts into a new `session.create`. The
-empty-session `/model` picker path uses the same creation contract so operators
-can start an empty session, choose a provider/model/preset, and then chat
-against the selected Raygent runtime. After conversation starts, `/model`
-updates only shell-facing metadata and does not rebuild the attached Raygent
-session, swap provider clients, or change presets. The typed
+idle no-session `/model` picker path updates TUI-local draft create settings
+without creating a backend session; the first prompt or next explicit
+new-session flow consumes those settings. The empty-live-session `/model`
+picker path uses the same create-before-close contract so operators can start
+an empty session, choose a provider/model/preset, and then chat against the
+selected Raygent runtime. After conversation starts, `/model` updates only
+shell-facing metadata and does not rebuild the attached Raygent session, swap
+provider clients, or change presets. The typed
 `/sessions new <model> --provider <profile> --preset <preset>` path uses the
 same new-session creation contract for operators who want to avoid the overlay
 picker. Manual real-provider/tool smoke is operator-run only; automated

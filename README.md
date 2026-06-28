@@ -16,19 +16,25 @@ fork or a parallel runtime.
 
 ## Current State
 
-The active Hermes-adapted shell has completed the RTUIH-015 recoverable session
-resume implementation arc and is closing the RTUIH-016 workspace
-skills/agents arc:
+The active Hermes-adapted shell has completed the RTUIH-017 session-start and
+transcript-hydration arc:
 
 - `ui-tui/` contains the Ink/React terminal UI adapted from Hermes under the
   retained MIT attribution.
 - `tui_gateway/` is the Python stdio JSON-RPC gateway spawned by the UI.
+- Cold launch opens an idle workspace-ready shell. It does not create a
+  fake/default Raygent backend session or write an empty workspace catalog row
+  until the operator sends a first prompt, explicitly creates a new session, or
+  asks to recover/resume a session.
 - The gateway can create a fake-provider-safe Raygent SDK session with safe
   defaults, or a deliberate new-session Raygent preset selected by the
   operator. The curated preset choices are `chat`, `long_running_task`, and
   `full_developer`.
 - The UI can create a session, submit prompts with Enter, and render ordered
-  user/assistant turns in the main transcript.
+  user/assistant turns in the main transcript. If no backend session exists
+  yet, the first prompt creates exactly one session from the current workspace
+  profile plus draft provider/model/preset/runtime settings, then submits the
+  prompt.
 - The gateway exposes the minimal core-chat compatibility RPCs the current
   shell calls during startup and prompt flow: `config.get`, `config.set`,
   `commands.catalog`, `setup.status`, `session.create`,
@@ -80,12 +86,13 @@ skills/agents arc:
   Provider rows include readiness fields such as credential/dependency/import
   status and remain no-secret.
   Selecting a model/profile in the prompt-session flow sends the selected
-  `model` and `provider_profile` into the next `session.create`. Selecting a
-  provider-backed model with `/model` while the current session is still empty
-  recreates that empty session with the selected provider/model. Running
-  `/model` after real user/assistant conversation has started updates shell
-  metadata only; it does not rebuild the attached Raygent session or swap
-  provider clients.
+  `model` and `provider_profile` into the next `session.create`. Running
+  `/model` while the shell is idle with no backend session stages draft
+  provider/model settings for the first prompt or next explicit new session.
+  Running `/model` while the current session is still empty recreates that
+  empty session with the selected provider/model. Running `/model` after real
+  user/assistant conversation has started updates shell metadata only; it does
+  not rebuild the attached Raygent session or swap provider clients.
 - The sessions overlay `+new` row selects a Raygent-owned preset after
   provider/model selection. `chat` is no-tools/no-project-context,
   `long_running_task` carries project-context/task-output/recovery intent, and
@@ -110,7 +117,10 @@ skills/agents arc:
   workspace after restart. Catalog rows are visibly not current-process live
   sessions: Enter/click explicitly asks the gateway to recover eligible rows
   through `session.resume`, creating a new replay-backed Raygent runtime when
-  the workspace transcript and safe creation snapshot are available.
+  the workspace transcript and safe creation snapshot are available. Recovered
+  rows hydrate bounded visible chat history from Raygent transcript facts into
+  the main transcript while skipping hidden reasoning, raw tool/provider
+  payloads, raw paths, secrets, and task-output/artifact bodies.
   `session.most_recent` remains live-only, no provider/network turn runs during
   recovery, and `session.delete` only removes non-live catalog rows.
 - For tool-enabled runtime profiles, the gateway installs a Raygent
@@ -131,7 +141,7 @@ skills/agents arc:
   exposes reasoning availability only; hidden reasoning content and reasoning
   deltas are not forwarded.
 
-Still staged after the RTUIH-016 workspace skills/agents work:
+Still staged after the RTUIH-017 session-start and transcript-hydration work:
 
 - live reasoning content/deltas beyond Raygent's availability marker;
 - credential storage/mutation or provider SDK ownership decisions beyond the
@@ -251,9 +261,11 @@ The model picker reads safe provider readiness metadata. It may show env-var
 names, missing-key state, missing optional SDK state, and setup hints, but it
 never displays secret values or raw `.env` contents. Selecting a provider/model
 for a prompt-created session passes the selected `model` and
-`provider_profile` into `session.create`; running `/model` after real
-user/assistant conversation has started remains metadata-only and does not
-rebuild that Raygent session.
+`provider_profile` into `session.create`. On the idle startup shell, `/model`
+stages draft provider/model settings without creating a backend session; the
+first prompt or next explicit new session consumes those settings. Running
+`/model` after real user/assistant conversation has started remains
+metadata-only and does not rebuild that Raygent session.
 Use the sessions overlay `+new` row to choose a Raygent preset for the next new
 prompt session. Use `/preset_agent` to switch presets after a session exists:
 it creates a new Raygent runtime boundary instead of mutating the current

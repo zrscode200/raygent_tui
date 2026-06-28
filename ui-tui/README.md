@@ -51,6 +51,9 @@ Current Raygent SDK attach status:
 
 - the Python gateway creates a headless Raygent session through the SDK with
   fake-provider-safe defaults;
+- cold `gateway.ready` opens an idle workspace-ready shell instead of creating
+  a fake/default backend session. The first prompt or explicit new-session
+  flow creates the Raygent session from workspace/profile/draft settings;
 - `session.create` emits `session.info` with the minimal Ink `SessionInfo`
   payload (`model`, `skills`, `tools`) plus optional safe scalar facts and
   bounded `workspace_profile` metadata when a workspace profile or instruction
@@ -87,7 +90,8 @@ Current Raygent SDK attach status:
   `.raygent/tui/session-catalog.json`. `session.resume` activates live rows or
   explicitly recovers eligible catalog-only rows into new replay-backed
   Raygent runtimes. Catalog-only rows are shown as cataloged/recovery-candidate,
-  can be recovered through Enter/click, and can be deleted without touching
+  can be recovered through Enter/click, hydrate bounded visible transcript rows
+  when Raygent replay facts are available, and can be deleted without touching
   live sessions;
 - `setup.status` reports fake-provider dev mode plus bounded real-provider
   readiness rows derived from env/`.env` key presence, optional SDK package
@@ -105,6 +109,9 @@ Current Raygent SDK attach status:
 - prompt-session model/profile selections are passed into the next
   `session.create`, so a ready selected provider can back the new Raygent
   session;
+- `/model` on the idle no-session shell stages draft provider/model settings
+  without creating a backend session. The first prompt or next explicit
+  new-session flow consumes those settings;
 - the sessions overlay `+new` flow can select a new-session Raygent preset
   after provider/model selection. The selected preset is passed to
   `session.create` as Raygent-owned `preset`, safe `overlays`, and bounded
@@ -136,9 +143,10 @@ Not implemented yet: live reasoning content/deltas beyond Raygent's
 availability marker, credential save/delete from the TUI, provider/runtime
 rebuilds for already-live sessions, exact in-flight process resurrection,
 mid-token resume, mid-tool-call resume, durable task-output/tool-result
-browsing beyond bounded stream summaries, workspace skill/agent loading,
-personal preset authoring, and published install/release packaging beyond the
-local source-checkout launch path. Default rendering events must not expose
+browsing beyond bounded stream summaries, runtime execution for workspace
+agent definitions, personal preset authoring, and published install/release
+packaging beyond the local source-checkout launch path. Default rendering
+events must not expose
 hidden reasoning, raw tool input/result bodies, provider payloads,
 content-opt-in kernel data, or raw local paths.
 
