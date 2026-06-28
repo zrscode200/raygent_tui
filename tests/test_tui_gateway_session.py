@@ -3018,7 +3018,13 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(result["recovery"]["status"], "recovered")
         self.assertEqual(result["recovery"]["message_count"], 2)
         self.assertEqual(result["message_count"], 2)
-        self.assertEqual(result["messages"], [])
+        self.assertEqual(
+            result["messages"],
+            [
+                {"role": "user", "text": "hello"},
+                {"role": "assistant", "text": "old answer"},
+            ],
+        )
 
         [active] = active_list["result"]["sessions"]
         self.assertEqual(active["id"], "recoverable-session")
@@ -3039,6 +3045,90 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         [catalog_after] = catalog_after_prompt["result"]["sessions"]
         self.assertEqual(catalog_after["message_count"], 4)
         self.assertIn("Raygent gateway session is connected", catalog_after["preview"])
+
+    def test_session_resume_hydrates_only_safe_visible_transcript_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_transcript(
+                root,
+                "safe-history-session",
+                (
+                    _message_entry(
+                        "m1",
+                        "safe-history-session",
+                        "user",
+                        "inspect /Users/example/project/file.txt",
+                    ),
+                    _message_entry(
+                        "m2",
+                        "safe-history-session",
+                        "assistant",
+                        [
+                            {"signature": "hidden", "text": "private chain", "type": "thinking"},
+                            {"text": "visible answer", "type": "text"},
+                            {"input": {"api_key": "sk-nope"}, "type": "tool_use"},
+                        ],
+                        parent_entry_id="m1",
+                        runtime_session_id="runtime-1",
+                    ),
+                    _message_entry(
+                        "m3",
+                        "safe-history-session",
+                        "tool",
+                        "raw tool result API_KEY=secret",
+                        parent_entry_id="m2",
+                        runtime_session_id="runtime-1",
+                    ),
+                    _message_entry(
+                        "m4",
+                        "safe-history-session",
+                        "assistant",
+                        "after tool",
+                        parent_entry_id="m3",
+                        runtime_session_id="runtime-1",
+                    ),
+                ),
+            )
+            SessionCatalogStore(root).upsert(
+                new_catalog_record(
+                    session_id="safe-history-session",
+                    created_at=1.0,
+                    last_active_at=2.0,
+                    status="closed",
+                    title="Safe history",
+                    preview="after tool",
+                    message_count=4,
+                    model="raygent-gateway-fake",
+                    provider_profile="custom",
+                    runtime_profile={"preset": "chat"},
+                )
+            )
+            server = GatewayServer()
+
+            resume = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.resume",
+                    "params": {"cwd": str(root), "session_id": "safe-history-session"},
+                }
+            )
+
+        messages = resume["result"]["messages"]
+        self.assertEqual(
+            messages,
+            [
+                {"role": "user", "text": "inspect [path]"},
+                {"role": "assistant", "text": "visible answer"},
+                {"context": "tool result recorded", "name": "tool", "role": "tool"},
+                {"role": "assistant", "text": "after tool"},
+            ],
+        )
+        rendered = json.dumps(messages, sort_keys=True)
+        self.assertNotIn("private chain", rendered)
+        self.assertNotIn("raw tool result", rendered)
+        self.assertNotIn("api_key", rendered.lower())
+        self.assertNotIn(str(root), rendered)
 
     def test_session_resume_failure_does_not_register_or_mark_catalog_live(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -3486,7 +3576,7 @@ def _message_entry(
     entry_id: str,
     session_id: str,
     role: str,
-    content: str,
+    content: Any,
     *,
     parent_entry_id: str | None = None,
     runtime_session_id: str | None = None,

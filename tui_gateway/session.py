@@ -76,6 +76,8 @@ _FALLBACK_PROVIDER_PROFILES: dict[str, dict[str, object]] = {
     },
 }
 _MAX_LIVE_TRANSCRIPT_MESSAGES = 200
+_MAX_HYDRATED_TRANSCRIPT_MESSAGES = 80
+_MAX_HYDRATED_MESSAGE_CHARS = 3000
 _OPTIONAL_PROVIDER_DEPENDENCIES = {
     "anthropic": "anthropic",
     "deepseek": "anthropic",
@@ -791,7 +793,7 @@ class GatewaySessionManager:
         record.message_count_base = catalog_record.message_count
         record.message_count = catalog_record.message_count
         try:
-            recovered_session, recovery_payload = _run_blocking(
+            recovered_session, recovery_payload, hydrated_messages = _run_blocking(
                 _resume_raygent_session(
                     record.session,
                     session_id=catalog_record.session_id,
@@ -804,6 +806,9 @@ class GatewaySessionManager:
             finally:
                 raise RuntimeError(_recovery_failure_message(exc)) from exc
         record.session = recovered_session
+        record.messages = list(hydrated_messages)
+        record.message_count_base = max(catalog_record.message_count - len(record.messages), 0)
+        record.message_count = record.message_count_base + len(record.messages)
         return record, recovery_payload
 
     def _upsert_catalog_record(
@@ -962,7 +967,7 @@ async def _resume_raygent_session(
     *,
     session_id: str,
     plan: SessionRecoveryPlan,
-) -> tuple[object, dict[str, Any]]:
+) -> tuple[object, dict[str, Any], tuple[dict[str, str], ...]]:
     try:
         from raygent_harness.sdk import RaygentSession
         from raygent_harness.services.runtime_recovery import (
@@ -1011,7 +1016,11 @@ async def _resume_raygent_session(
         ctx=ctx,
         _handles=recovered_handles,
     )
-    return recovered_session, _runtime_recovery_payload(result, plan=plan)
+    return (
+        recovered_session,
+        _runtime_recovery_payload(result, plan=plan),
+        _hydrated_transcript_messages(result),
+    )
 
 
 def _runtime_recovery_payload(
@@ -1046,6 +1055,71 @@ def _runtime_recovery_payload(
         "warnings": warnings[:10],
         "worktree_status_count": len(worktree_statuses),
     }
+
+
+def _hydrated_transcript_messages(result: object) -> tuple[dict[str, str], ...]:
+    replay = getattr(result, "replay", None)
+    messages = tuple(getattr(replay, "messages", ()) or ())
+    rows = [
+        row
+        for row in (_visible_transcript_row(message) for message in messages)
+        if row is not None
+    ]
+    return tuple(rows[-_MAX_HYDRATED_TRANSCRIPT_MESSAGES:])
+
+
+def _visible_transcript_row(message: object) -> dict[str, str] | None:
+    if not isinstance(message, Mapping):
+        return None
+
+    role = _non_empty_str(message.get("role"))
+    if role not in {"assistant", "system", "tool", "user"}:
+        return None
+
+    if role == "tool":
+        return {
+            "context": "tool result recorded",
+            "name": _non_empty_str(message.get("name")) or "tool",
+            "role": "tool",
+        }
+
+    text = _visible_message_text(message.get("content"))
+    if not text:
+        return None
+    return {"role": role, "text": text}
+
+
+def _visible_message_text(content: object) -> str:
+    if isinstance(content, str):
+        return _safe_transcript_text(content)
+
+    if not isinstance(content, (list, tuple)):
+        return ""
+
+    chunks: list[str] = []
+    for block in content:
+        if not isinstance(block, Mapping):
+            continue
+        if block.get("type") != "text":
+            continue
+        text = block.get("text")
+        if isinstance(text, str) and text.strip():
+            chunks.append(text)
+
+    return _safe_transcript_text("\n".join(chunks))
+
+
+def _safe_transcript_text(value: str) -> str:
+    text = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return ""
+    text = _LOCAL_PATH_RE.sub("[path]", text)
+    lowered = text.casefold()
+    if any(marker in lowered for marker in _SECRET_MARKERS):
+        return "[redacted transcript message]"
+    if len(text) > _MAX_HYDRATED_MESSAGE_CHARS:
+        return text[: _MAX_HYDRATED_MESSAGE_CHARS - 1].rstrip() + "…"
+    return text
 
 
 def _recovery_unavailable_message(plan: SessionRecoveryPlan) -> str:
