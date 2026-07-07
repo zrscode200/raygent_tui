@@ -166,6 +166,7 @@ class GatewaySessionInfo:
     version: str | None = None
     profile_name: str | None = None
     runtime_profile: dict[str, Any] | None = None
+    usage: dict[str, Any] | None = None
     workspace_capabilities: dict[str, object] | None = None
     workspace_profile: dict[str, object] | None = None
 
@@ -183,6 +184,8 @@ class GatewaySessionInfo:
             payload["profile_name"] = self.profile_name
         if self.runtime_profile:
             payload["runtime_profile"] = dict(self.runtime_profile)
+        if self.usage:
+            payload["usage"] = dict(self.usage)
         if self.workspace_capabilities:
             payload["workspace_capabilities"] = dict(self.workspace_capabilities)
         if self.workspace_profile:
@@ -206,6 +209,9 @@ class GatewaySessionRecord:
     catalog_warnings: tuple[str, ...] = ()
     catalog_enabled: bool = False
     checkpoint_service: object | None = None
+    usage: dict[str, Any] | None = None
+    usage_call_count: int = 0
+    last_result_subtype: str | None = None
 
 
 @dataclass(frozen=True)
@@ -518,12 +524,16 @@ class GatewaySessionManager:
             with self._lock:
                 if not record.messages or record.messages[-1].get("role") == "user":
                     _append_transcript_message(record, "assistant", getattr(result, "result", None))
-            return {
+                usage = _update_record_usage(record, result)
+            response = {
                 "ok": True,
                 "session_id": record.session_id,
                 "subtype": getattr(result, "subtype", None),
                 "result": getattr(result, "result", None),
             }
+            if usage is not None:
+                response["usage"] = usage
+            return response
         finally:
             catalog_record: GatewaySessionRecord | None = None
             with self._lock:
@@ -787,6 +797,12 @@ class GatewaySessionManager:
             "message": "Raygent permission policy store does not expose revoke yet",
         }
 
+    def usage(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+            return _usage_response_payload(record)
+
     def rollback_list(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
         with self._lock:
@@ -968,6 +984,8 @@ class GatewaySessionManager:
         parsed = _parse_model_selection(params.get("value"))
         with self._lock:
             record = self._record_for(_non_empty_str(params.get("session_id")))
+            if record.usage is not None:
+                record.usage = {**record.usage, "model": parsed.model}
             record.info = GatewaySessionInfo(
                 session_id=record.info.session_id,
                 model=parsed.model,
@@ -975,6 +993,7 @@ class GatewaySessionManager:
                 version=record.info.version,
                 profile_name=parsed.provider or record.info.profile_name,
                 runtime_profile=record.info.runtime_profile,
+                usage=record.usage,
                 workspace_capabilities=record.info.workspace_capabilities,
                 workspace_profile=record.info.workspace_profile,
             )
@@ -1130,6 +1149,145 @@ def _permission_policy_record_payload(record: object) -> dict[str, Any]:
         "scope": _non_empty_str(getattr(record, "scope", None)) or "",
         "source": _non_empty_str(getattr(record, "source", None)) or "",
     }
+
+
+def _update_record_usage(
+    record: GatewaySessionRecord,
+    result: object,
+) -> dict[str, Any] | None:
+    subtype = _non_empty_str(_field_value(result, "subtype"))
+    if subtype is not None:
+        record.last_result_subtype = subtype
+
+    usage = _field_value(result, "usage")
+    if usage is None:
+        return None
+
+    input_tokens = max(0, _optional_int(_field_value(usage, "input_tokens")) or 0)
+    output_tokens = max(0, _optional_int(_field_value(usage, "output_tokens")) or 0)
+    cache_write_tokens = max(
+        0,
+        _optional_int(_field_value(usage, "cache_creation_input_tokens")) or 0,
+    )
+    cache_read_tokens = max(
+        0,
+        _optional_int(_field_value(usage, "cache_read_input_tokens")) or 0,
+    )
+    cost_usd = _optional_float(_field_value(usage, "cost_usd"))
+    cost_status = _non_empty_str(_field_value(usage, "cost_status"))
+    cost_source = _non_empty_str(_field_value(usage, "cost_source"))
+    usage_present = (
+        bool(input_tokens or output_tokens or cache_write_tokens or cache_read_tokens)
+        or cost_usd is not None
+        or cost_status is not None
+        or cost_source is not None
+    )
+    turns = _optional_int(_field_value(result, "num_turns"))
+    if turns is None:
+        turns = 1 if usage_present else 0
+    else:
+        turns = max(0, turns)
+    record.usage_call_count += turns
+
+    budget_exceeded = record.last_result_subtype == "error_max_budget_usd"
+    payload: dict[str, Any] = {
+        "budget_exceeded": budget_exceeded,
+        "cache_read": cache_read_tokens,
+        "cache_write": cache_write_tokens,
+        "calls": record.usage_call_count,
+        "input": input_tokens,
+        "model": record.info.model,
+        "output": output_tokens,
+        "total": input_tokens + output_tokens + cache_write_tokens + cache_read_tokens,
+    }
+    if cost_usd is not None:
+        payload["cost_usd"] = cost_usd
+    if cost_status is not None:
+        payload["cost_status"] = cost_status
+    if cost_source is not None:
+        payload["cost_source"] = cost_source
+    if record.last_result_subtype is not None:
+        payload["last_result_subtype"] = record.last_result_subtype
+    _add_budget_config_payload(payload, record)
+
+    record.usage = payload
+    record.info = replace(record.info, usage=payload)
+    return dict(payload)
+
+
+def _usage_response_payload(record: GatewaySessionRecord) -> dict[str, Any]:
+    payload = dict(
+        record.usage
+        or {
+            "budget_exceeded": False,
+            "cache_read": 0,
+            "cache_write": 0,
+            "calls": record.usage_call_count,
+            "input": 0,
+            "model": record.info.model,
+            "output": 0,
+            "total": 0,
+        }
+    )
+    payload["calls"] = record.usage_call_count
+    payload["model"] = record.info.model
+    if record.last_result_subtype is not None:
+        payload["last_result_subtype"] = record.last_result_subtype
+        payload["budget_exceeded"] = record.last_result_subtype == "error_max_budget_usd"
+    else:
+        payload.setdefault("budget_exceeded", False)
+    _add_budget_config_payload(payload, record)
+    return payload
+
+
+def _add_budget_config_payload(
+    payload: dict[str, Any],
+    record: GatewaySessionRecord,
+) -> None:
+    config = getattr(record.session, "config", None)
+    budget = _field_value(config, "budget")
+    if budget is None:
+        return
+    max_turns = _optional_int(_field_value(budget, "max_turns"))
+    if max_turns is not None:
+        payload["budget_max_turns"] = max_turns
+    max_budget_usd = _optional_float(_field_value(budget, "max_budget_usd"))
+    if max_budget_usd is not None:
+        payload["budget_max_usd"] = max_budget_usd
+
+
+def _field_value(value: object, key: str) -> object:
+    if isinstance(value, Mapping):
+        return value.get(key)
+    return getattr(value, key, None)
+
+
+def _optional_int(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _optional_float(value: object) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
 
 
 def _session_supports_checkpoints(

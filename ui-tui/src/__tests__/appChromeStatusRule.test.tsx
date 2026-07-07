@@ -161,6 +161,40 @@ describe('StatusRule session count click target', () => {
     expect(rendered).not.toContain('3 sessions')
     expect(rendered).not.toContain('$0.5000')
   })
+
+  it('marks estimated costs in the visible status tail', () => {
+    const element = StatusRule({
+      ...baseProps,
+      cols: 140,
+      showCost: true,
+      usage: { cost_status: 'estimated', cost_usd: 0.5, total: 50_000 }
+    })
+
+    expect(textContent(element)).toContain('~$0.5000')
+  })
+
+  it('shows unknown cost status when no amount is available', () => {
+    const element = StatusRule({
+      ...baseProps,
+      cols: 140,
+      showCost: true,
+      usage: { cost_status: 'unknown', total: 50_000 }
+    })
+
+    expect(textContent(element)).toContain('cost unknown')
+  })
+
+  it('shows budget-exceeded state ahead of the optional cost tail', () => {
+    const element = StatusRule({
+      ...baseProps,
+      cols: 140,
+      showCost: false,
+      usage: { budget_exceeded: true, total: 50_000 }
+    })
+
+    const budget = findElementWithText(element, 'budget exceeded')
+    expect(budget?.props.color).toBe(DEFAULT_THEME.color.error)
+  })
 })
 
 describe('StatusRule quota notice render priority', () => {

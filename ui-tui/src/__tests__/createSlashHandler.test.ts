@@ -160,6 +160,82 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('renders /usage with Raygent cost source and budget facts', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        budget_exceeded: true,
+        budget_max_turns: 12,
+        budget_max_usd: 2.5,
+        cache_read: 30,
+        cache_write: 10,
+        calls: 2,
+        cost_source: 'provider_usage',
+        cost_status: 'actual',
+        cost_usd: 0.1234,
+        input: 120,
+        last_result_subtype: 'error_max_budget_usd',
+        model: 'demo-model',
+        output: 80,
+        total: 240
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/usage')).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('session.usage', { session_id: 'sid-abc' })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.panel).toHaveBeenCalled()
+    })
+
+    const [title, sections] = ctx.transcript.panel.mock.calls[0]!
+    const rows = sections[0].rows
+    expect(title).toBe('Usage')
+    expect(rows).toContainEqual(['Cost', '$0.1234 actual'])
+    expect(rows).toContainEqual(['Cost source', 'provider_usage'])
+    expect(rows).toContainEqual(['Budget max turns', '12'])
+    expect(rows).toContainEqual(['Budget max spend', '$2.5000'])
+    expect(rows).toContainEqual(['Budget state', 'exceeded'])
+    expect(getUiState().usage).toMatchObject({
+      budget_exceeded: true,
+      calls: 2,
+      cost_source: 'provider_usage',
+      cost_status: 'actual',
+      cost_usd: 0.1234,
+      input: 120,
+      output: 80,
+      total: 240
+    })
+  })
+
+  it('renders /usage unknown cost facts even before calls are counted', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        budget_max_turns: 100,
+        calls: 0,
+        cost_status: 'unknown',
+        input: 0,
+        model: 'demo-model',
+        output: 0,
+        total: 0
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/usage')).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.panel).toHaveBeenCalled()
+    })
+
+    const rows = ctx.transcript.panel.mock.calls[0]![1][0].rows
+    expect(rows).toContainEqual(['Cost', 'unknown'])
+    expect(rows).toContainEqual(['Budget max turns', '100'])
+    expect(ctx.transcript.sys).not.toHaveBeenCalledWith('no API calls yet')
+  })
+
   it('keeps typed /model switches session-scoped by default', async () => {
     patchUiState({ sid: 'sid-abc' })
 

@@ -255,14 +255,21 @@ export interface WorkspaceAgentInfo {
 }
 
 export interface Usage {
+  budget_exceeded?: boolean
+  budget_max_turns?: number
+  budget_max_usd?: number
   calls: number
+  cache_read?: number
+  cache_write?: number
   compressions?: number
   context_max?: number
   context_percent?: number
   context_used?: number
+  cost_source?: string
   cost_status?: string
   cost_usd?: number
   input: number
+  last_result_subtype?: string
   output: number
   reasoning?: number
   total: number

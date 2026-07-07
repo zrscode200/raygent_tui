@@ -947,6 +947,11 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
         return
 
+      case 'usage.update':
+        patchUiState(state => ({ ...state, usage: { ...state.usage, ...ev.payload } }))
+
+        return
+
       case 'message.delta':
         turnController.recordMessageDelta(ev.payload ?? {})
 

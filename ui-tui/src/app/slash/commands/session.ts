@@ -172,6 +172,39 @@ const presetAgentParserArg = (arg: string) => {
 
 const presetDisplay = (preset?: string) => (preset || 'preset').replace(/[-_]+/g, ' ')
 
+const formatUsd = (value: number) => `$${value.toFixed(4)}`
+
+const formatUsageCost = (usage: SessionUsageResponse) => {
+  const status = String(usage.cost_status ?? '').toLowerCase()
+  const amount = typeof usage.cost_usd === 'number' ? formatUsd(usage.cost_usd) : ''
+
+  if (status === 'actual' || status === 'exact') {
+    return amount ? `${amount} actual` : 'actual'
+  }
+
+  if (status === 'estimated') {
+    return amount ? `~${amount} estimated` : 'estimated'
+  }
+
+  if (status === 'included') {
+    return amount ? `${amount} included` : 'included'
+  }
+
+  if (status === 'unknown') {
+    return amount ? `${amount} unknown` : 'unknown'
+  }
+
+  return amount
+}
+
+const usageHasCostOrBudgetFacts = (usage: SessionUsageResponse) =>
+  usage.cost_source != null ||
+  usage.cost_status != null ||
+  usage.cost_usd != null ||
+  usage.budget_max_turns != null ||
+  usage.budget_max_usd != null ||
+  usage.budget_exceeded === true
+
 const presetAgentCreateParams = (arg: string, ctx: SlashRunCtx): SessionCreateParams => {
   const params = promptSessionCreateParamsFromModelArg(presetAgentParserArg(arg))
 
@@ -770,17 +803,35 @@ export const sessionCommands: SlashCommand[] = [
 
         if (r) {
           patchUiState({
-            usage: { calls: r.calls ?? 0, input: r.input ?? 0, output: r.output ?? 0, total: r.total ?? 0 }
+            usage: {
+              budget_exceeded: r.budget_exceeded,
+              budget_max_turns: r.budget_max_turns,
+              budget_max_usd: r.budget_max_usd,
+              cache_read: r.cache_read,
+              cache_write: r.cache_write,
+              calls: r.calls ?? 0,
+              compressions: r.compressions,
+              context_max: r.context_max,
+              context_percent: r.context_percent,
+              context_used: r.context_used,
+              cost_source: r.cost_source,
+              cost_status: r.cost_status,
+              cost_usd: r.cost_usd,
+              input: r.input ?? 0,
+              last_result_subtype: r.last_result_subtype,
+              output: r.output ?? 0,
+              total: r.total ?? 0
+            }
           })
         }
 
-        if (!r?.calls) {
+        if (!r?.calls && (!r || !usageHasCostOrBudgetFacts(r))) {
           ctx.transcript.sys('no API calls yet')
           return
         }
 
         const f = (v: number | undefined) => (v ?? 0).toLocaleString()
-        const cost = r.cost_usd != null ? `${r.cost_status === 'estimated' ? '~' : ''}$${r.cost_usd.toFixed(4)}` : null
+        const cost = formatUsageCost(r)
 
         const rows: [string, string][] = [
           ['Model', r.model ?? ''],
@@ -794,6 +845,18 @@ export const sessionCommands: SlashCommand[] = [
 
         if (cost) {
           rows.push(['Cost', cost])
+        }
+        if (r.cost_source) {
+          rows.push(['Cost source', r.cost_source])
+        }
+        if (r.budget_max_turns != null) {
+          rows.push(['Budget max turns', f(r.budget_max_turns)])
+        }
+        if (r.budget_max_usd != null) {
+          rows.push(['Budget max spend', formatUsd(r.budget_max_usd)])
+        }
+        if (r.budget_exceeded || r.budget_max_turns != null || r.budget_max_usd != null) {
+          rows.push(['Budget state', r.budget_exceeded ? 'exceeded' : 'not exceeded'])
         }
 
         const sections: PanelSection[] = [{ rows }]

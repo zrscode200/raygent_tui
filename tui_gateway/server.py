@@ -42,6 +42,7 @@ CORE_CHAT_CAPABILITIES = [
     "permission.approval_bridge",
     "permission.saved_rules",
     "checkpoint.rollback",
+    "session.usage",
 ]
 _LONG_HANDLER_METHODS = frozenset({"session.prompt", "prompt.submit"})
 _MAX_PATH_COMPLETIONS = 30
@@ -348,6 +349,9 @@ class GatewayServer:
         if method == "session.title":
             return self._session_manager.title(params)
 
+        if method == "session.usage":
+            return self._session_manager.usage(params)
+
         if method == "model.options":
             return self._session_manager.model_options(params)
 
@@ -384,12 +388,20 @@ class GatewayServer:
         if method in {"session.prompt", "prompt.submit"}:
             self._emit("status.update", {"kind": "busy", "text": "running"})
             try:
-                return self._session_manager.prompt(
+                response = self._session_manager.prompt(
                     params,
                     on_message=self._handle_sdk_message,
                     on_kernel_event=self._handle_kernel_event,
                     on_stream_event=self._handle_stream_event,
                 )
+                usage = response.get("usage")
+                if isinstance(usage, Mapping):
+                    self._emit(
+                        "usage.update",
+                        usage,
+                        session_id=str(response.get("session_id") or ""),
+                    )
+                return response
             except Exception as exc:
                 self._emit("error", {"message": str(exc)})
                 raise

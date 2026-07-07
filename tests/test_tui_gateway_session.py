@@ -45,6 +45,24 @@ def _wait_for_event(frames: list[dict[str, Any]], event_type: str, timeout: floa
 class FakeConfig:
     model: str
     cwd: str
+    budget: object | None = None
+
+
+@dataclass(frozen=True)
+class FakeBudget:
+    max_turns: int = 100
+    max_budget_usd: float | None = None
+
+
+@dataclass(frozen=True)
+class FakeUsageTotals:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cost_usd: float | None = None
+    cost_status: str | None = None
+    cost_source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -68,17 +86,26 @@ class FakeRaygentSession:
         callback_messages: list[object] | None = None,
         kernel_events: list[object] | None = None,
         stream_events: list[object] | None = None,
+        budget: object | None = None,
         failure: BaseException | None = None,
         close_failure: BaseException | None = None,
+        result_num_turns: int | None = None,
+        result_sequence: list[object] | None = None,
+        result_subtype: str = "success",
+        result_usage: object | None = None,
     ) -> None:
         self.session_id = session_id
-        self.config = FakeConfig(model=model, cwd=cwd)
+        self.config = FakeConfig(model=model, cwd=cwd, budget=budget)
         self.assistant_text = assistant_text
         self.callback_messages = callback_messages or []
         self.kernel_events = kernel_events or []
         self.stream_events = stream_events or []
         self.failure = failure
         self.close_failure = close_failure
+        self.result_num_turns = result_num_turns
+        self.result_sequence = list(result_sequence or [])
+        self.result_subtype = result_subtype
+        self.result_usage = result_usage
         self.prompts: list[str] = []
         self.aborted = False
         self.closed = False
@@ -114,13 +141,16 @@ class FakeRaygentSession:
                     }
                 )
 
-        @dataclass(frozen=True)
-        class Result:
-            type: str = "result"
-            subtype: str = "success"
-            result: str = "fake result"
+        if self.result_sequence:
+            return self.result_sequence.pop(0)
 
-        return Result()
+        return SimpleNamespace(
+            num_turns=self.result_num_turns,
+            result="fake result",
+            subtype=self.result_subtype,
+            type="result",
+            usage=self.result_usage,
+        )
 
     def abort(self) -> None:
         self.aborted = True
@@ -1792,6 +1822,257 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(frames[1]["params"]["payload"]["kind"], "busy")
         self.assertEqual(frames[2]["params"]["payload"]["kind"], "idle")
+
+    def test_prompt_submit_records_usage_and_emits_usage_update(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = FakeRaygentSession(
+            session_id="usage-session",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            budget=FakeBudget(max_turns=12, max_budget_usd=2.5),
+            result_num_turns=2,
+            result_usage=FakeUsageTotals(
+                input_tokens=120,
+                output_tokens=80,
+                cache_creation_input_tokens=10,
+                cache_read_input_tokens=30,
+                cost_usd=0.1234,
+                cost_status="estimated",
+                cost_source="provider_usage",
+            ),
+        )
+
+        server = GatewayServer(
+            event_sink=frames.append,
+            session_manager=GatewaySessionManager(
+                create_raygent=lambda **_kwargs: session,
+            ),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "usage-session", "model": "demo-model"},
+            }
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": "usage-session", "text": "hello"},
+            }
+        )
+
+        usage = response["result"]["usage"]
+        self.assertEqual(
+            usage,
+            {
+                "budget_exceeded": False,
+                "budget_max_turns": 12,
+                "budget_max_usd": 2.5,
+                "cache_read": 30,
+                "cache_write": 10,
+                "calls": 2,
+                "cost_source": "provider_usage",
+                "cost_status": "estimated",
+                "cost_usd": 0.1234,
+                "input": 120,
+                "last_result_subtype": "success",
+                "model": "demo-model",
+                "output": 80,
+                "total": 240,
+            },
+        )
+        self.assertEqual(
+            [frame["params"]["type"] for frame in frames],
+            ["session.info", "status.update", "usage.update", "status.update"],
+        )
+        self.assertEqual(frames[2]["params"]["payload"], usage)
+        self.assertEqual(frames[2]["params"]["session_id"], "usage-session")
+
+        usage_rpc = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session.usage",
+                "params": {"session_id": "usage-session"},
+            }
+        )
+        self.assertEqual(usage_rpc["result"], usage)
+
+        activated = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "session.activate",
+                "params": {"session_id": "usage-session"},
+            }
+        )
+        self.assertEqual(activated["result"]["info"]["usage"], usage)
+
+        model_update = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "config.set",
+                "params": {
+                    "key": "model",
+                    "session_id": "usage-session",
+                    "value": "updated-model",
+                },
+            }
+        )
+        self.assertEqual(
+            model_update["result"]["info"]["usage"]["model"],
+            "updated-model",
+        )
+
+    def test_budget_exceeded_result_subtype_surfaces_in_usage(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = FakeRaygentSession(
+            session_id="budget-session",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            budget=FakeBudget(max_turns=5, max_budget_usd=0.01),
+            result_num_turns=1,
+            result_subtype="error_max_budget_usd",
+            result_usage={
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "cost_source": "turn_budget",
+                "cost_status": "actual",
+                "cost_usd": 0.02,
+                "input_tokens": 100,
+                "output_tokens": 40,
+            },
+        )
+        server = GatewayServer(
+            event_sink=frames.append,
+            session_manager=GatewaySessionManager(
+                create_raygent=lambda **_kwargs: session,
+            ),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "budget-session", "model": "demo-model"},
+            }
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": "budget-session", "text": "hello"},
+            }
+        )
+
+        usage = response["result"]["usage"]
+        self.assertTrue(usage["budget_exceeded"])
+        self.assertEqual(usage["last_result_subtype"], "error_max_budget_usd")
+        self.assertEqual(usage["budget_max_usd"], 0.01)
+        self.assertEqual(usage["cost_status"], "actual")
+        self.assertEqual(usage["cost_source"], "turn_budget")
+        usage_event = next(
+            frame for frame in frames if frame["params"]["type"] == "usage.update"
+        )
+        self.assertTrue(usage_event["params"]["payload"]["budget_exceeded"])
+
+    def test_usage_tracks_latest_budget_subtype_and_explicit_zero_turns(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = FakeRaygentSession(
+            session_id="budget-clear-session",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            budget=FakeBudget(max_turns=5, max_budget_usd=0.05),
+            result_sequence=[
+                SimpleNamespace(
+                    num_turns=1,
+                    result="budget hit",
+                    subtype="error_max_budget_usd",
+                    type="result",
+                    usage=FakeUsageTotals(
+                        input_tokens=100,
+                        output_tokens=40,
+                        cost_status="actual",
+                        cost_usd=0.06,
+                    ),
+                ),
+                SimpleNamespace(
+                    num_turns=0,
+                    result="no provider call",
+                    subtype="success",
+                    type="result",
+                    usage=FakeUsageTotals(
+                        input_tokens=100,
+                        output_tokens=40,
+                        cost_status="actual",
+                        cost_usd=0.06,
+                    ),
+                ),
+            ],
+        )
+        server = GatewayServer(
+            event_sink=frames.append,
+            session_manager=GatewaySessionManager(
+                create_raygent=lambda **_kwargs: session,
+            ),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "budget-clear-session", "model": "demo-model"},
+            }
+        )
+
+        first = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": "budget-clear-session", "text": "first"},
+            }
+        )
+        second = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "prompt.submit",
+                "params": {"session_id": "budget-clear-session", "text": "second"},
+            }
+        )
+
+        self.assertTrue(first["result"]["usage"]["budget_exceeded"])
+        self.assertEqual(first["result"]["usage"]["calls"], 1)
+        self.assertFalse(second["result"]["usage"]["budget_exceeded"])
+        self.assertEqual(second["result"]["usage"]["calls"], 1)
+        self.assertEqual(second["result"]["usage"]["last_result_subtype"], "success")
+
+        usage_rpc = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "session.usage",
+                "params": {"session_id": "budget-clear-session"},
+            }
+        )
+        self.assertFalse(usage_rpc["result"]["budget_exceeded"])
+        self.assertEqual(usage_rpc["result"]["calls"], 1)
+
+        usage_events = [
+            frame for frame in frames if frame["params"]["type"] == "usage.update"
+        ]
+        self.assertEqual(len(usage_events), 2)
+        self.assertTrue(usage_events[0]["params"]["payload"]["budget_exceeded"])
+        self.assertFalse(usage_events[1]["params"]["payload"]["budget_exceeded"])
 
     def test_prompt_forwards_stream_events_as_live_ui_frames(self) -> None:
         frames: list[dict[str, Any]] = []

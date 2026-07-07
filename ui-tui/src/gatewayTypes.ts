@@ -327,6 +327,9 @@ export interface SessionUndoResponse {
 }
 
 export interface SessionUsageResponse {
+  budget_exceeded?: boolean
+  budget_max_turns?: number
+  budget_max_usd?: number
   cache_read?: number
   cache_write?: number
   calls?: number
@@ -334,9 +337,11 @@ export interface SessionUsageResponse {
   context_max?: number
   context_percent?: number
   context_used?: number
-  cost_status?: 'estimated' | 'exact'
+  cost_source?: string
+  cost_status?: string
   cost_usd?: number
   input?: number
+  last_result_subtype?: string
   model?: string
   output?: number
   total?: number
@@ -810,6 +815,7 @@ export type GatewayEvent =
   | { payload: SubagentEventPayload; session_id?: string; type: 'subagent.tool' }
   | { payload: SubagentEventPayload; session_id?: string; type: 'subagent.progress' }
   | { payload: SubagentEventPayload; session_id?: string; type: 'subagent.complete' }
+  | { payload: Usage; session_id?: string; type: 'usage.update' }
   | { payload: { rendered?: string; text?: string }; session_id?: string; type: 'message.delta' }
   | {
       payload?: { reasoning?: string; rendered?: string; text?: string; usage?: Usage }

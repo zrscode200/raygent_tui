@@ -89,6 +89,51 @@ describe('createGatewayEventHandler', () => {
     })
   })
 
+  it('merges usage.update without appending an assistant message', () => {
+    const appended: Msg[] = []
+    const ctx = buildCtx(appended)
+    const onEvent = createGatewayEventHandler(ctx)
+
+    patchUiState({ usage: { calls: 1, input: 10, output: 5, total: 15 } })
+
+    onEvent({
+      payload: {
+        budget_exceeded: true,
+        budget_max_turns: 5,
+        budget_max_usd: 0.25,
+        cache_read: 4,
+        cache_write: 6,
+        calls: 2,
+        cost_source: 'provider_usage',
+        cost_status: 'estimated',
+        cost_usd: 0.12,
+        input: 20,
+        last_result_subtype: 'error_max_budget_usd',
+        output: 10,
+        total: 40
+      },
+      session_id: 'rtuih-usage',
+      type: 'usage.update'
+    } as any)
+
+    expect(appended).toEqual([])
+    expect(getUiState().usage).toMatchObject({
+      budget_exceeded: true,
+      budget_max_turns: 5,
+      budget_max_usd: 0.25,
+      cache_read: 4,
+      cache_write: 6,
+      calls: 2,
+      cost_source: 'provider_usage',
+      cost_status: 'estimated',
+      cost_usd: 0.12,
+      input: 20,
+      last_result_subtype: 'error_max_budget_usd',
+      output: 10,
+      total: 40
+    })
+  })
+
   it('keeps two Raygent gateway turns ordered in the main transcript without catalog noise', async () => {
     const appended: Msg[] = []
     const ctx = buildCtx(appended)

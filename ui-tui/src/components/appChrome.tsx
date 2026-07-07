@@ -376,6 +376,25 @@ const shortModelLabel = (model: string) =>
 const modelLabel = (model: string, effort?: string, fast?: boolean) =>
   [shortModelLabel(model), effortLabel(effort), fast ? 'fast' : ''].filter(Boolean).join(' ')
 
+const statusCostText = (usage: Usage) => {
+  const status = String(usage.cost_status ?? '').toLowerCase()
+  const amount = typeof usage.cost_usd === 'number' ? `$${usage.cost_usd.toFixed(4)}` : ''
+
+  if (status === 'estimated') {
+    return amount ? `~${amount}` : 'estimated'
+  }
+
+  if (status === 'included') {
+    return amount && usage.cost_usd !== 0 ? `${amount} incl` : 'included'
+  }
+
+  if (status === 'unknown') {
+    return amount ? `${amount} unknown` : 'cost unknown'
+  }
+
+  return amount
+}
+
 export function GoodVibesHeart({ tick, t }: { tick: number; t: Theme }) {
   const [active, setActive] = useState(false)
   const [color, setColor] = useState(t.color.accent)
@@ -491,7 +510,9 @@ export function StatusRule({
 
   const sessionCountText = liveSessionCount > 0 ? statusSessionCountLabel(liveSessionCount) : ''
   const compressions = typeof usage.compressions === 'number' ? usage.compressions : 0
-  const costText = typeof usage.cost_usd === 'number' ? `$${usage.cost_usd.toFixed(4)}` : ''
+  const budgetText = usage.budget_exceeded ? 'budget exceeded' : ''
+  const costText = statusCostText(usage)
+  const showBudget = !!budgetText && fits(SEP + stringWidth(budgetText))
   const showBar = !!bar && fits(SEP + stringWidth(`[${bar}] ${pct != null ? `${pct}%` : ''}`))
   const showDuration = segs.duration && !!sessionStartedAt && fits(SEP + MAX_DURATION_WIDTH)
   // Idle clock — time since the last final agent response. Hidden while busy
@@ -556,6 +577,12 @@ export function StatusRule({
             </Text>
           ) : null}
         </Box>
+        {showBudget ? (
+          <Text color={t.color.error} wrap="truncate-end">
+            {' │ '}
+            {budgetText}
+          </Text>
+        ) : null}
         {showBar ? (
           <Text color={t.color.muted} wrap="truncate-end">
             {' │ '}
