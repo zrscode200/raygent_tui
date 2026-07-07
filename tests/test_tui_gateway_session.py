@@ -98,6 +98,7 @@ class FakeRaygentSession:
         ctx: object | None = None,
         deps: object | None = None,
         engine: object | None = None,
+        handles: object | None = None,
         transcript_scope: object | None = None,
         transcript_store: object | None = None,
     ) -> None:
@@ -109,6 +110,8 @@ class FakeRaygentSession:
             self.deps = deps
         if engine is not None:
             self.engine = engine
+        if handles is not None:
+            self.handles = handles
         if transcript_scope is not None:
             self.transcript_scope = transcript_scope
         if transcript_store is not None:
@@ -229,6 +232,62 @@ class FakeTranscriptStore:
 
     async def read_result(self, _scope: object) -> object:
         return SimpleNamespace(entries=self.entries, warnings=self.warnings)
+
+
+@dataclass
+class FakeTaskState:
+    id: str
+    status: str = "completed"
+    type: str = "local_bash"
+    description: str = "run command"
+    tool_use_id: str | None = "tool-1"
+    output_artifact_id: str | None = None
+    output_file: str | None = None
+    output_offset: int | None = 0
+    output_store_kind: str | None = "filesystem"
+
+
+class FakeTaskOutputStore:
+    def __init__(self, outputs: dict[str, bytes]) -> None:
+        self.outputs = outputs
+        self.tail_calls: list[dict[str, Any]] = []
+        self.range_calls: list[dict[str, Any]] = []
+
+    def artifact_id_for_task(self, task_id: str) -> str:
+        return f"task-output:test-session:{task_id}"
+
+    async def size(self, task_id: str) -> int:
+        return len(self.outputs.get(task_id, b""))
+
+    async def read_tail(self, task_id: str, *, max_bytes: int) -> object:
+        content = self.outputs.get(task_id, b"")
+        start = max(0, len(content) - max_bytes)
+        self.tail_calls.append({"max_bytes": max_bytes, "task_id": task_id})
+        return SimpleNamespace(
+            bytes_read=len(content[start:]),
+            bytes_total=len(content),
+            content=content[start:],
+            next_offset=len(content),
+            start_offset=start,
+            task_id=task_id,
+            truncated_after=False,
+            truncated_before=start > 0,
+        )
+
+    async def read_range(self, task_id: str, *, offset: int, max_bytes: int) -> object:
+        content = self.outputs.get(task_id, b"")
+        end = min(len(content), offset + max_bytes)
+        self.range_calls.append({"max_bytes": max_bytes, "offset": offset, "task_id": task_id})
+        return SimpleNamespace(
+            bytes_read=len(content[offset:end]),
+            bytes_total=len(content),
+            content=content[offset:end],
+            next_offset=end,
+            start_offset=offset,
+            task_id=task_id,
+            truncated_after=end < len(content),
+            truncated_before=offset > 0,
+        )
 
 
 def _developer_acknowledgements() -> dict[str, dict[str, bool]]:
@@ -1126,6 +1185,315 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertTrue(undone["result"]["latest"])
         self.assertEqual(undone["result"]["restored_to"], "checkpoint-1")
         self.assertEqual(service.list_limits[-1], 1)
+
+    def test_artifact_list_combines_task_outputs_and_checkpoint_diffs(self) -> None:
+        task_store = SimpleNamespace(
+            tasks={
+                "task-1": FakeTaskState(
+                    id="task-1",
+                    description="run tests from /tmp/private-plan",
+                    output_artifact_id="task-output:test-session:task-1",
+                    output_file="/tmp/private-plan/output.txt",
+                    tool_use_id="tool-1",
+                )
+            }
+        )
+        output_store = FakeTaskOutputStore({"task-1": b"test output"})
+        handles = SimpleNamespace(
+            task_output_store=output_store,
+            task_store=task_store,
+        )
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+                handles=handles,
+            )
+
+        manager = GatewaySessionManager(create_raygent=fake_create_raygent)
+        server = GatewayServer(session_manager=manager)
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "artifact-session"},
+            }
+        )
+        manager._sessions["artifact-session"].checkpoint_service = FakeCheckpointService()
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "artifact.list",
+                "params": {"limit": 10, "session_id": "artifact-session"},
+            }
+        )
+
+        result = response["result"]
+        self.assertTrue(result["enabled"])
+        self.assertTrue(result["sources"]["task_output"])
+        self.assertTrue(result["sources"]["checkpoints"])
+        entries = result["entries"]
+        self.assertEqual(entries[0]["id"], "task-output:test-session:task-1")
+        self.assertEqual(entries[0]["kind"], "task_output")
+        self.assertEqual(entries[0]["bytes_total"], 11)
+        self.assertIn("[path]", entries[0]["label"])
+        self.assertEqual(entries[1]["id"], "checkpoint:checkpoint-1")
+        self.assertEqual(entries[1]["kind"], "checkpoint_diff")
+        rendered = repr(result)
+        self.assertNotIn("/tmp/private-plan", rendered)
+        self.assertNotIn("output.txt", rendered)
+
+    def test_artifact_list_ignores_tasks_without_output_references(self) -> None:
+        task_store = SimpleNamespace(
+            tasks={
+                "task-1": FakeTaskState(
+                    id="task-1",
+                    description="no output task",
+                    output_artifact_id=None,
+                    output_file=None,
+                    output_offset=0,
+                )
+            }
+        )
+        output_store = FakeTaskOutputStore({})
+        handles = SimpleNamespace(task_output_store=output_store, task_store=task_store)
+        manager = GatewaySessionManager(
+            create_raygent=lambda **kwargs: FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+                handles=handles,
+            )
+        )
+        server = GatewayServer(session_manager=manager)
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "artifact-empty-task"},
+            }
+        )
+
+        listed = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "artifact.list",
+                "params": {"session_id": "artifact-empty-task"},
+            }
+        )
+        opened = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "artifact.open",
+                "params": {
+                    "artifact_id": "task-1",
+                    "session_id": "artifact-empty-task",
+                },
+            }
+        )
+
+        self.assertTrue(listed["result"]["enabled"])
+        self.assertEqual(listed["result"]["entries"], [])
+        self.assertFalse(opened["result"]["found"])
+        self.assertIn("unknown artifact id", opened["result"]["message"])
+
+    def test_artifact_open_reads_task_output_tail_with_redaction(self) -> None:
+        task_store = SimpleNamespace(
+            tasks={
+                "task-1": FakeTaskState(
+                    id="task-1",
+                    description="run task",
+                    output_artifact_id="task-output:test-session:task-1",
+                )
+            }
+        )
+        output_store = FakeTaskOutputStore(
+            {"task-1": b"first line\npath /tmp/private.log\nlast line"}
+        )
+        handles = SimpleNamespace(task_output_store=output_store, task_store=task_store)
+
+        manager = GatewaySessionManager(
+            create_raygent=lambda **kwargs: FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+                handles=handles,
+            )
+        )
+        server = GatewayServer(session_manager=manager)
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "artifact-tail"},
+            }
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "artifact.open",
+                "params": {
+                    "artifact_id": "task-output:test-session:task-1",
+                    "bytes": 64,
+                    "session_id": "artifact-tail",
+                },
+            }
+        )
+
+        result = response["result"]
+        self.assertTrue(result["found"])
+        self.assertEqual(result["kind"], "task_output")
+        self.assertEqual(result["mode"], "tail")
+        self.assertIn("path [path]", result["text"])
+        self.assertNotIn("/tmp/private.log", result["text"])
+        self.assertEqual(output_store.tail_calls[0], {"max_bytes": 64, "task_id": "task-1"})
+
+    def test_artifact_open_reads_task_output_range_for_paging(self) -> None:
+        task_store = SimpleNamespace(tasks={"task-1": FakeTaskState(id="task-1")})
+        output_store = FakeTaskOutputStore({"task-1": b"abcdefghi"})
+        handles = SimpleNamespace(task_output_store=output_store, task_store=task_store)
+        manager = GatewaySessionManager(
+            create_raygent=lambda **kwargs: FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+                handles=handles,
+            )
+        )
+        server = GatewayServer(session_manager=manager)
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "artifact-range"},
+            }
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "artifact.open",
+                "params": {
+                    "artifact_id": "task-1",
+                    "bytes": 3,
+                    "offset": 2,
+                    "session_id": "artifact-range",
+                },
+            }
+        )
+
+        result = response["result"]
+        self.assertEqual(result["mode"], "range")
+        self.assertEqual(result["text"], "cde")
+        self.assertEqual(result["start_offset"], 2)
+        self.assertEqual(result["next_offset"], 5)
+        self.assertTrue(result["truncated_after"])
+        self.assertEqual(
+            output_store.range_calls[0],
+            {"max_bytes": 3, "offset": 2, "task_id": "task-1"},
+        )
+
+    def test_artifact_open_delegates_checkpoint_diff_preview(self) -> None:
+        manager = GatewaySessionManager(
+            create_raygent=lambda **kwargs: FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+        )
+        server = GatewayServer(session_manager=manager)
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "artifact-checkpoint"},
+            }
+        )
+        service = FakeCheckpointService()
+        manager._sessions["artifact-checkpoint"].checkpoint_service = service
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "artifact.open",
+                "params": {
+                    "artifact_id": "checkpoint:checkpoint-1",
+                    "context": 5,
+                    "file_path": "README.md",
+                    "session_id": "artifact-checkpoint",
+                },
+            }
+        )
+
+        result = response["result"]
+        self.assertTrue(result["found"])
+        self.assertEqual(result["kind"], "checkpoint_diff")
+        self.assertEqual(result["id"], "checkpoint:checkpoint-1")
+        self.assertIn("diff --git", result["rendered"])
+        self.assertEqual(
+            service.preview_calls[0],
+            {
+                "checkpoint_id": "checkpoint-1",
+                "context": 5,
+                "delete_created": False,
+                "paths": ("README.md",),
+            },
+        )
+
+    def test_artifact_open_reports_unknown_task_output_id(self) -> None:
+        output_store = FakeTaskOutputStore({})
+        handles = SimpleNamespace(
+            task_output_store=output_store,
+            task_store=SimpleNamespace(tasks={}),
+        )
+        manager = GatewaySessionManager(
+            create_raygent=lambda **kwargs: FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+                handles=handles,
+            )
+        )
+        server = GatewayServer(session_manager=manager)
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "artifact-missing"},
+            }
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "artifact.open",
+                "params": {
+                    "artifact_id": "missing-artifact",
+                    "session_id": "artifact-missing",
+                },
+            }
+        )
+
+        self.assertTrue(response["result"]["enabled"])
+        self.assertFalse(response["result"]["found"])
+        self.assertIn("unknown artifact id", response["result"]["message"])
 
     def test_rollback_restore_and_undo_are_blocked_while_session_runs(self) -> None:
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:

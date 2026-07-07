@@ -96,6 +96,10 @@ _FALLBACK_PROVIDER_PROFILES: dict[str, dict[str, object]] = {
 _MAX_LIVE_TRANSCRIPT_MESSAGES = 200
 _MAX_HYDRATED_TRANSCRIPT_MESSAGES = 80
 _MAX_HYDRATED_MESSAGE_CHARS = 3000
+_MAX_ARTIFACT_ENTRIES = 100
+_MAX_ARTIFACT_OUTPUT_BYTES = 64 * 1024
+_DEFAULT_ARTIFACT_OUTPUT_BYTES = 8 * 1024
+_MAX_ARTIFACT_OUTPUT_CHARS = 20_000
 _OPTIONAL_PROVIDER_DEPENDENCIES = {
     "anthropic": "anthropic",
     "deepseek": "anthropic",
@@ -915,6 +919,58 @@ class GatewaySessionManager:
         with self._lock:
             record = self._record_for(_non_empty_str(params.get("session_id")))
         return _export_record_markdown(record)
+
+    def artifact_list(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        limit = _artifact_limit(params.get("limit"))
+        task_entries, task_enabled, task_warnings = _task_output_artifact_entries(
+            record,
+            limit=limit,
+        )
+        remaining = max(0, limit - len(task_entries))
+        checkpoint_entries, checkpoint_enabled, checkpoint_warnings = (
+            _checkpoint_artifact_entries(record, limit=remaining)
+            if remaining
+            else ([], _checkpoint_service(record) is not None, [])
+        )
+        entries = [*task_entries, *checkpoint_entries]
+        warnings = [*task_warnings, *checkpoint_warnings]
+        enabled = task_enabled or checkpoint_enabled
+        response: dict[str, Any] = {
+            "enabled": enabled,
+            "entries": entries,
+            "session_id": record.session_id,
+            "sources": {
+                "checkpoints": checkpoint_enabled,
+                "task_output": task_enabled,
+            },
+            "truncated": len(entries) >= limit,
+        }
+        if warnings:
+            response["warnings"] = warnings[:8]
+            response["warning"] = warnings[0]
+        elif enabled and not entries:
+            response["warning"] = "no artifacts found for this session yet"
+        elif not enabled:
+            response["warning"] = "artifact browsing is not available for this session"
+        return response
+
+    def artifact_open(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        artifact_id = _artifact_id_from_params(params)
+        if artifact_id is None:
+            raise ValueError("artifact id is required")
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        if artifact_id.startswith("checkpoint:"):
+            checkpoint_id = artifact_id.split(":", 1)[1]
+            return _open_checkpoint_artifact(record, checkpoint_id, params=params)
+        checkpoint_id = _non_empty_str(params.get("checkpoint_id"))
+        if checkpoint_id:
+            return _open_checkpoint_artifact(record, checkpoint_id, params=params)
+        return _open_task_output_artifact(record, artifact_id, params=params)
 
     def record_context_usage_event(
         self, event: object
@@ -2082,6 +2138,377 @@ def _rollback_stat(changes: list[dict[str, str]]) -> str:
     parts = [f"{count} {status}" for status, count in sorted(counts.items())]
     file_word = "file" if len(changes) == 1 else "files"
     return f"{len(changes)} {file_word}: {', '.join(parts)}"
+
+
+def _artifact_id_from_params(params: Mapping[str, Any]) -> str | None:
+    return (
+        _non_empty_str(params.get("artifact_id"))
+        or _non_empty_str(params.get("id"))
+        or _non_empty_str(params.get("task_id"))
+        or _non_empty_str(params.get("checkpoint_id"))
+        or _non_empty_str(params.get("hash"))
+    )
+
+
+def _artifact_limit(value: object) -> int:
+    if isinstance(value, bool):
+        return 50
+    try:
+        parsed = int(value) if value is not None else 50
+    except (TypeError, ValueError):
+        return 50
+    return max(0, min(parsed, _MAX_ARTIFACT_ENTRIES))
+
+
+def _artifact_max_bytes(value: object) -> int:
+    if isinstance(value, bool):
+        return _DEFAULT_ARTIFACT_OUTPUT_BYTES
+    try:
+        parsed = int(value) if value is not None else _DEFAULT_ARTIFACT_OUTPUT_BYTES
+    except (TypeError, ValueError):
+        return _DEFAULT_ARTIFACT_OUTPUT_BYTES
+    return max(0, min(parsed, _MAX_ARTIFACT_OUTPUT_BYTES))
+
+
+def _artifact_offset(value: object) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0, parsed)
+
+
+def _runtime_handles(record: GatewaySessionRecord) -> object | None:
+    return getattr(record.session, "handles", None) or getattr(record.session, "_handles", None)
+
+
+def _task_output_store(record: GatewaySessionRecord) -> object | None:
+    handles = _runtime_handles(record)
+    store = getattr(handles, "task_output_store", None)
+    if store is None:
+        store = getattr(record.session, "task_output_store", None)
+    if callable(getattr(store, "read_tail", None)) or callable(getattr(store, "read_range", None)):
+        return store
+    return None
+
+
+def _task_store_tasks(record: GatewaySessionRecord) -> Mapping[object, object] | None:
+    handles = _runtime_handles(record)
+    task_store = getattr(handles, "task_store", None)
+    if task_store is None:
+        task_store = getattr(record.session, "task_store", None)
+    tasks = getattr(task_store, "tasks", None)
+    return tasks if isinstance(tasks, Mapping) else None
+
+
+def _task_output_artifact_entries(
+    record: GatewaySessionRecord,
+    *,
+    limit: int,
+) -> tuple[list[dict[str, Any]], bool, list[str]]:
+    store = _task_output_store(record)
+    tasks = _task_store_tasks(record)
+    if store is None and tasks is None:
+        return [], False, []
+    if store is None:
+        return [], False, ["task-output store is not available for this session"]
+    if tasks is None:
+        return [], False, ["task store is not available for this session"]
+
+    entries: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for task in list(tasks.values())[:limit]:
+        entry = _task_output_artifact_entry(task, store=store)
+        if entry is None:
+            continue
+        entries.append(entry)
+        if len(entries) >= limit:
+            break
+    return entries, True, warnings
+
+
+def _task_output_artifact_entry(task: object, *, store: object) -> dict[str, Any] | None:
+    task_id = _non_empty_str(getattr(task, "id", None))
+    if task_id is None:
+        return None
+    artifact_id = _non_empty_str(getattr(task, "output_artifact_id", None))
+    has_output = _task_has_output_reference(task, store=store)
+    if artifact_id is None and not has_output:
+        return None
+    if artifact_id is None:
+        artifact_id_for_task = getattr(store, "artifact_id_for_task", None)
+        if callable(artifact_id_for_task):
+            try:
+                artifact_id = _non_empty_str(artifact_id_for_task(task_id))
+            except Exception:
+                artifact_id = None
+    entry_id = artifact_id or f"task-output:{task_id}"
+    description = _safe_artifact_label(getattr(task, "description", ""))
+    status = _non_empty_str(getattr(task, "status", None)) or "unknown"
+    entry: dict[str, Any] = {
+        "id": entry_id,
+        "kind": "task_output",
+        "label": description or f"task output {task_id}",
+        "status": status,
+        "task_id": task_id,
+        "tool_use_id": _non_empty_str(getattr(task, "tool_use_id", None)),
+    }
+    if artifact_id is not None:
+        entry["artifact_id"] = artifact_id
+    task_type = _non_empty_str(getattr(task, "type", None))
+    if task_type:
+        entry["task_type"] = task_type
+    store_kind = _non_empty_str(getattr(task, "output_store_kind", None))
+    if store_kind:
+        entry["store_kind"] = store_kind
+    size = _task_output_size(store, task_id)
+    if size is not None:
+        entry["bytes_total"] = size
+    return {key: value for key, value in entry.items() if value is not None}
+
+
+def _task_has_output_reference(task: object, *, store: object) -> bool:
+    if _non_empty_str(getattr(task, "output_file", None)) is not None:
+        return True
+    if _non_empty_str(getattr(task, "output_artifact_id", None)) is not None:
+        return True
+    size = _task_output_size(store, _non_empty_str(getattr(task, "id", None)) or "")
+    return size is not None and size > 0
+
+
+def _task_output_size(store: object, task_id: str) -> int | None:
+    size = getattr(store, "size", None)
+    if not callable(size) or not task_id:
+        return None
+    try:
+        value = _run_blocking(size(task_id))
+    except Exception:
+        return None
+    return _optional_int(value)
+
+
+def _checkpoint_artifact_entries(
+    record: GatewaySessionRecord,
+    *,
+    limit: int,
+) -> tuple[list[dict[str, Any]], bool, list[str]]:
+    service = _checkpoint_service(record)
+    if service is None:
+        return [], False, []
+    try:
+        checkpoints = tuple(_run_blocking(service.list_checkpoints(limit=limit)))
+    except Exception as exc:
+        return [], True, [_catalog_warning_text(f"checkpoint artifacts unavailable: {exc}")]
+    entries = [_checkpoint_artifact_entry(checkpoint) for checkpoint in checkpoints]
+    return entries, True, []
+
+
+def _checkpoint_artifact_entry(checkpoint: object) -> dict[str, Any]:
+    payload = _checkpoint_record_payload(checkpoint)
+    checkpoint_id = payload.get("hash") or payload.get("checkpoint_id") or ""
+    label = payload.get("message") or f"checkpoint {str(checkpoint_id)[:10]}"
+    return {
+        "checkpoint_id": checkpoint_id,
+        "id": f"checkpoint:{checkpoint_id}",
+        "kind": "checkpoint_diff",
+        "label": label,
+        "message": payload.get("message"),
+        "sequence": payload.get("sequence"),
+        "status": payload.get("status"),
+        "timestamp": payload.get("timestamp"),
+    }
+
+
+def _open_checkpoint_artifact(
+    record: GatewaySessionRecord,
+    checkpoint_id: str,
+    *,
+    params: Mapping[str, Any],
+) -> dict[str, Any]:
+    service = _checkpoint_service(record)
+    artifact_id = f"checkpoint:{checkpoint_id}"
+    if service is None:
+        return {
+            "enabled": False,
+            "found": False,
+            "id": artifact_id,
+            "kind": "checkpoint_diff",
+            "session_id": record.session_id,
+            "warning": "checkpoints are not enabled for this session",
+        }
+    preview = _run_blocking(
+        service.preview_restore(
+            checkpoint_id,
+            paths=_rollback_paths(params),
+            context=_rollback_context(params.get("context")),
+            delete_created=_bool_param(params.get("delete_created")),
+        )
+    )
+    if preview is None:
+        return {
+            "enabled": True,
+            "found": False,
+            "id": artifact_id,
+            "kind": "checkpoint_diff",
+            "message": "checkpoint artifact not found or preview unavailable",
+            "session_id": record.session_id,
+        }
+    payload = _rollback_preview_payload(preview, session_id=record.session_id)
+    payload.update(
+        {
+            "entry": _checkpoint_artifact_entry(
+                SimpleNamespace(
+                    checkpoint_id=payload.get("hash") or checkpoint_id,
+                    label=f"checkpoint diff {str(payload.get('hash') or checkpoint_id)[:10]}",
+                    status="active",
+                )
+            ),
+            "id": artifact_id,
+            "kind": "checkpoint_diff",
+        }
+    )
+    return payload
+
+
+def _open_task_output_artifact(
+    record: GatewaySessionRecord,
+    artifact_id: str,
+    *,
+    params: Mapping[str, Any],
+) -> dict[str, Any]:
+    store = _task_output_store(record)
+    if store is None:
+        return {
+            "enabled": False,
+            "found": False,
+            "id": artifact_id,
+            "kind": "task_output",
+            "session_id": record.session_id,
+            "warning": "task-output store is not available for this session",
+        }
+    match = _find_task_output_artifact(record, artifact_id)
+    if match is None:
+        return {
+            "enabled": True,
+            "found": False,
+            "id": artifact_id,
+            "kind": "task_output",
+            "message": f"unknown artifact id: {artifact_id}",
+            "session_id": record.session_id,
+        }
+    task, entry = match
+    task_id = str(entry["task_id"])
+    offset = _artifact_offset(params.get("offset"))
+    max_bytes = _artifact_max_bytes(params.get("max_bytes", params.get("bytes")))
+    try:
+        if offset is None:
+            result = _run_blocking(store.read_tail(task_id, max_bytes=max_bytes))
+            mode = "tail"
+        else:
+            result = _run_blocking(
+                store.read_range(task_id, offset=offset, max_bytes=max_bytes)
+            )
+            mode = "range"
+    except Exception as exc:
+        return {
+            "enabled": True,
+            "found": False,
+            "id": artifact_id,
+            "kind": "task_output",
+            "message": _safe_artifact_label(f"could not read task output: {exc}"),
+            "session_id": record.session_id,
+        }
+    return _task_output_read_payload(
+        result,
+        entry=entry,
+        mode=mode,
+        record=record,
+        task=task,
+    )
+
+
+def _find_task_output_artifact(
+    record: GatewaySessionRecord,
+    artifact_id: str,
+) -> tuple[object, dict[str, Any]] | None:
+    store = _task_output_store(record)
+    tasks = _task_store_tasks(record)
+    if store is None or tasks is None:
+        return None
+    for task in tasks.values():
+        entry = _task_output_artifact_entry(task, store=store)
+        if entry is None:
+            continue
+        ids = {
+            _non_empty_str(entry.get("id")),
+            _non_empty_str(entry.get("artifact_id")),
+            _non_empty_str(entry.get("task_id")),
+            f"task-output:{entry.get('task_id')}",
+        }
+        if artifact_id in {value for value in ids if value}:
+            return task, entry
+    return None
+
+
+def _task_output_read_payload(
+    result: object,
+    *,
+    entry: dict[str, Any],
+    mode: str,
+    record: GatewaySessionRecord,
+    task: object,
+) -> dict[str, Any]:
+    content = getattr(result, "content", b"")
+    if isinstance(content, bytes):
+        decoded = content.decode("utf-8", errors="replace")
+    else:
+        decoded = str(content or "")
+    text = _safe_artifact_output_text(decoded)
+    payload = {
+        "bytes_read": _optional_int(getattr(result, "bytes_read", None)),
+        "bytes_total": _optional_int(getattr(result, "bytes_total", None)),
+        "enabled": True,
+        "entry": dict(entry),
+        "found": True,
+        "id": entry["id"],
+        "kind": "task_output",
+        "mode": mode,
+        "next_offset": _optional_int(getattr(result, "next_offset", None)),
+        "session_id": record.session_id,
+        "start_offset": _optional_int(getattr(result, "start_offset", None)),
+        "status": _non_empty_str(getattr(task, "status", None)) or entry.get("status"),
+        "task_id": entry.get("task_id"),
+        "text": text,
+        "truncated_after": bool(getattr(result, "truncated_after", False)),
+        "truncated_before": bool(getattr(result, "truncated_before", False)),
+    }
+    return {key: value for key, value in payload.items() if value is not None}
+
+
+def _safe_artifact_label(value: object, *, max_chars: int = 240) -> str:
+    text = " ".join(str(value or "").split())
+    if not text:
+        return ""
+    text = _LOCAL_PATH_RE.sub("[path]", text)
+    if _contains_secret_like_text(text):
+        return "[redacted artifact metadata]"
+    if len(text) > max_chars:
+        return text[: max(0, max_chars - 1)].rstrip() + "…"
+    return text
+
+
+def _safe_artifact_output_text(value: str) -> str:
+    text = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return ""
+    text = _LOCAL_PATH_RE.sub("[path]", text)
+    if _contains_secret_like_text(text):
+        return "[redacted artifact output]"
+    if len(text) > _MAX_ARTIFACT_OUTPUT_CHARS:
+        return text[: _MAX_ARTIFACT_OUTPUT_CHARS - 1].rstrip() + "…"
+    return text
 
 
 def _timestamp_utc(value: object) -> str:

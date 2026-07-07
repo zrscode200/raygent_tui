@@ -148,7 +148,8 @@ Still staged after the RTUIH-017 session-start and transcript-hydration work:
 - live reasoning content/deltas beyond Raygent's availability marker;
 - credential storage/mutation or provider SDK ownership decisions beyond the
   existing optional factories;
-- durable task-output/tool-result browsing beyond bounded stream summaries;
+- raw tool-result body browsing beyond bounded task-output artifacts and
+  checkpoint diff previews;
 - exact in-flight process resurrection, mid-token resume, and mid-tool-call
   resume after the old process exited;
 - runtime execution for workspace agent definitions;

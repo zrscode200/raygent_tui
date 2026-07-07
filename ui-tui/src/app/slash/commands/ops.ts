@@ -1,4 +1,6 @@
 import type {
+  ArtifactListResponse,
+  ArtifactOpenResponse,
   BrowserManageResponse,
   CommandsCatalogResponse,
   DelegationPauseResponse,
@@ -86,6 +88,64 @@ const parseRollbackArgs = (parts: string[]): { deleteCreated: boolean; parts: st
   return { deleteCreated, parts: kept }
 }
 
+const parseArtifactArgs = (raw: string): { artifactId: string; bytes?: number; offset?: number } => {
+  const parts = raw.trim().split(/\s+/).filter(Boolean)
+  const kept: string[] = []
+  let bytes: number | undefined
+  let offset: number | undefined
+
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i] ?? ''
+    const lowered = part.toLowerCase()
+
+    if (lowered === '--bytes' || lowered === '--max-bytes') {
+      const parsed = parsePositiveInt(parts[i + 1])
+
+      if (parsed !== undefined) {
+        bytes = parsed
+        i += 1
+      }
+      continue
+    }
+
+    if (lowered.startsWith('--bytes=') || lowered.startsWith('--max-bytes=')) {
+      bytes = parsePositiveInt(part.split('=', 2)[1]) ?? bytes
+      continue
+    }
+
+    if (lowered === '--offset') {
+      const parsed = parseNonNegativeInt(parts[i + 1])
+
+      if (parsed !== undefined) {
+        offset = parsed
+        i += 1
+      }
+      continue
+    }
+
+    if (lowered.startsWith('--offset=')) {
+      offset = parseNonNegativeInt(part.split('=', 2)[1]) ?? offset
+      continue
+    }
+
+    kept.push(part)
+  }
+
+  return { artifactId: kept.join(' ').trim(), bytes, offset }
+}
+
+const parsePositiveInt = (value?: string): number | undefined => {
+  const parsed = Number(value)
+
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
+const parseNonNegativeInt = (value?: string): number | undefined => {
+  const parsed = Number(value)
+
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined
+}
+
 const rollbackChangeLines = (changes: RollbackDiffResponse['changes']): string[] => {
   const total = changes?.length ?? 0
   const rows = (changes ?? [])
@@ -97,6 +157,46 @@ const rollbackChangeLines = (changes: RollbackDiffResponse['changes']): string[]
   }
 
   return rows
+}
+
+const artifactRows = (entries: ArtifactListResponse['entries']): [string, string][] =>
+  (entries ?? []).slice(0, 50).map(entry => {
+    const detail = [
+      entry.kind,
+      entry.status,
+      entry.task_id ? `task ${entry.task_id}` : '',
+      entry.tool_use_id ? `tool ${entry.tool_use_id}` : '',
+      typeof entry.bytes_total === 'number' ? `${entry.bytes_total} bytes` : '',
+      entry.timestamp
+    ]
+      .filter(Boolean)
+      .join(' · ')
+
+    return [entry.id, [entry.label || entry.message || '(no label)', detail].filter(Boolean).join('\n  ')]
+  })
+
+const checkpointArtifactText = (r: ArtifactOpenResponse): string => {
+  const changes = rollbackChangeLines(r.changes)
+  const body = (r.rendered || r.diff || '').trim()
+
+  return [r.stat || '', changes.join('\n'), body].filter(Boolean).join('\n\n') || 'checkpoint diff is empty'
+}
+
+const taskOutputArtifactText = (r: ArtifactOpenResponse): string => {
+  const meta = [
+    r.task_id ? `Task: ${r.task_id}` : '',
+    r.mode ? `Read: ${r.mode}` : '',
+    typeof r.start_offset === 'number' ? `Offset: ${r.start_offset}` : '',
+    typeof r.next_offset === 'number' ? `Next: ${r.next_offset}` : '',
+    typeof r.bytes_total === 'number' ? `Bytes: ${r.bytes_read ?? 0}/${r.bytes_total}` : '',
+    r.truncated_before ? 'Earlier output omitted' : '',
+    r.truncated_after ? 'Later output available' : ''
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const body = r.text?.trim() || '(empty output)'
+
+  return meta ? `${body}\n\n${meta}` : body
 }
 
 export const opsCommands: SlashCommand[] = [
@@ -153,6 +253,87 @@ export const opsCommands: SlashCommand[] = [
             if (r.revoke_supported === false) {
               ctx.transcript.sys(r.revoke_unavailable_reason || 'permission rule revoke is not supported yet')
             }
+          })
+        )
+        .catch(ctx.guardedErr)
+    }
+  },
+
+  {
+    aliases: ['artifact-list'],
+    help: 'list bounded Raygent artifacts for the active session',
+    name: 'artifacts',
+    run: (_arg, ctx) => {
+      if (!ctx.sid) {
+        return ctx.transcript.sys('no active session — no artifacts to browse')
+      }
+
+      return ctx.gateway
+        .rpc<ArtifactListResponse>('artifact.list', { limit: 50, session_id: ctx.sid })
+        .then(
+          ctx.guarded<ArtifactListResponse>(r => {
+            if (!r.enabled) {
+              return ctx.transcript.sys(r.warning || 'artifact browsing is not available for this session')
+            }
+
+            const rows = artifactRows(r.entries)
+
+            if (!rows.length) {
+              return ctx.transcript.sys(r.warning || 'no artifacts found for this session yet')
+            }
+
+            ctx.transcript.panel('Artifacts', [{ rows }])
+
+            if (r.truncated) {
+              ctx.transcript.sys('artifact list truncated')
+            }
+          })
+        )
+        .catch(ctx.guardedErr)
+    }
+  },
+
+  {
+    aliases: ['output'],
+    help: 'open a bounded Raygent artifact · `/artifact <id> [--offset n] [--bytes n]`',
+    name: 'artifact',
+    run: (arg, ctx) => {
+      if (!ctx.sid) {
+        return ctx.transcript.sys('no active session — no artifact to open')
+      }
+
+      const parsed = parseArtifactArgs(arg)
+
+      if (!parsed.artifactId) {
+        return ctx.transcript.sys('usage: /artifact <id> [--offset n] [--bytes n]')
+      }
+
+      return ctx.gateway
+        .rpc<ArtifactOpenResponse>('artifact.open', {
+          artifact_id: parsed.artifactId,
+          ...(parsed.bytes !== undefined ? { bytes: parsed.bytes } : {}),
+          ...(parsed.offset !== undefined ? { offset: parsed.offset } : {}),
+          session_id: ctx.sid
+        })
+        .then(
+          ctx.guarded<ArtifactOpenResponse>(r => {
+            if (!r.enabled) {
+              return ctx.transcript.sys(r.warning || 'artifact browsing is not available for this session')
+            }
+
+            if (r.found === false) {
+              return ctx.transcript.sys(r.message || r.warning || 'artifact not found')
+            }
+
+            const artifactId = r.id || parsed.artifactId
+            const body =
+              r.kind === 'checkpoint_diff'
+                ? checkpointArtifactText(r)
+                : r.kind === 'task_output'
+                  ? taskOutputArtifactText(r)
+                  : r.text || r.rendered || r.diff || '(empty artifact)'
+
+            ctx.transcript.page(body, `Artifact ${artifactId}`)
           })
         )
         .catch(ctx.guardedErr)

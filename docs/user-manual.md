@@ -398,6 +398,8 @@ Useful slash commands:
 /compress
 /save
 /usage
+/artifacts
+/artifact <id> [--offset n] [--bytes n]
 /queue list
 /queue drop <n>
 /queue clear
@@ -409,6 +411,10 @@ Useful slash commands:
 transcript to Markdown through the gateway. `/compress` asks Raygent to compact
 the session when compaction is available; if the current Raygent session cannot
 compact, it returns an explicit no-op instead of inventing a summary.
+`/artifacts` lists bounded Raygent-owned task-output and checkpoint-diff
+artifacts for the active session. `/artifact <id>` opens one listed artifact;
+task output reads are bounded and pageable, and checkpoint artifacts reuse the
+same read-only diff preview path as `/rollback diff`.
 
 Workspace skills, when enabled by the current workspace profile, appear in
 `/help` as additional slash commands named after the skill, such as
@@ -519,7 +525,8 @@ Still staged after RTUIH-017:
   checks beyond the local wheel workflow;
 - exact in-flight process resurrection, mid-token resume, and mid-tool-call
   resume after the old process exited;
-- durable task-output/tool-result browsing beyond bounded stream summaries;
+- raw tool-result body browsing beyond bounded task-output artifacts and
+  checkpoint diff previews;
 - live hidden reasoning content or reasoning deltas beyond Raygent's safe
   availability marker;
 - provider credential save/delete UI;

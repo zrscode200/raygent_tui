@@ -193,6 +193,11 @@ Session lifecycle:
   gateway reads Raygent transcript-store rows when available, falls back to
   bounded live rows, redacts local paths and secret-like content, and does not
   include raw tool/provider payloads;
+- `artifact.list` and `artifact.open`, listing and opening bounded
+  Raygent-owned task-output artifacts and checkpoint-diff artifacts for the
+  active session. Task output opens read through Raygent task-output stores with
+  byte bounds and offsets; checkpoint diff opens reuse the same preview path as
+  `rollback.diff`;
 - `session.interrupt`;
 - `session.abort`.
 
@@ -259,7 +264,8 @@ live support is:
 Current staged support is:
 
 - live reasoning content/deltas from Raygent;
-- durable task-output/tool-result browsing beyond bounded stream summaries.
+- raw tool-result body browsing beyond bounded task-output artifacts and
+  checkpoint diff previews.
 
 `status.update` is used for status bar updates and bounded Activity rows.
 Compact-boundary events use `kind: "compressing"` and metadata-only kernel
@@ -271,7 +277,7 @@ reasoning text, approvals, clarify prompts, and background tasks.
 `tool.progress` accepts an optional `tool_id` and routes Raygent progress by id
 before legacy name fallback. Those UI capabilities are not claims that the
 current Raygent gateway emits hidden reasoning, raw tool inputs/results, or
-durable task-output records.
+unbounded task-output records.
 
 Assistant content rendering is conservative: string content and explicit
 `type: "text"` content blocks may display; typeless mapping blocks, thinking

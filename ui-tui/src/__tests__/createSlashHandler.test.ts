@@ -880,6 +880,124 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('lists artifacts through the active session gateway RPC', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        enabled: true,
+        entries: [
+          {
+            bytes_total: 120,
+            id: 'task-output:sid:task-1',
+            kind: 'task_output',
+            label: 'run tests',
+            status: 'completed',
+            task_id: 'task-1',
+            tool_use_id: 'tool-1'
+          },
+          {
+            id: 'checkpoint:abc123',
+            kind: 'checkpoint_diff',
+            label: 'before Edit',
+            status: 'active',
+            timestamp: '2026-07-07T12:00:00Z'
+          }
+        ]
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/artifacts')).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('artifact.list', { limit: 50, session_id: 'sid-abc' })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.panel).toHaveBeenCalledWith('Artifacts', [
+        {
+          rows: [
+            ['task-output:sid:task-1', 'run tests\n  task_output · completed · task task-1 · tool tool-1 · 120 bytes'],
+            ['checkpoint:abc123', 'before Edit\n  checkpoint_diff · active · 2026-07-07T12:00:00Z']
+          ]
+        }
+      ])
+    })
+  })
+
+  it('opens a task-output artifact with paging arguments', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        bytes_read: 4,
+        bytes_total: 10,
+        enabled: true,
+        found: true,
+        id: 'task-output:sid:task-1',
+        kind: 'task_output',
+        mode: 'range',
+        next_offset: 6,
+        start_offset: 2,
+        task_id: 'task-1',
+        text: 'cdef',
+        truncated_after: true
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/artifact task-output:sid:task-1 --offset 2 --bytes 4')).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('artifact.open', {
+      artifact_id: 'task-output:sid:task-1',
+      bytes: 4,
+      offset: 2,
+      session_id: 'sid-abc'
+    })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.page).toHaveBeenCalledWith(
+        'cdef\n\nTask: task-1 · Read: range · Offset: 2 · Next: 6 · Bytes: 4/10 · Later output available',
+        'Artifact task-output:sid:task-1'
+      )
+    })
+  })
+
+  it('opens checkpoint diff artifacts through the artifact command', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        changes: [{ path: 'README.md', status: 'modified' }],
+        enabled: true,
+        found: true,
+        id: 'checkpoint:checkpoint-1',
+        kind: 'checkpoint_diff',
+        rendered: 'diff --git a/README.md b/README.md',
+        stat: '1 file: 1 modified'
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/artifact checkpoint:checkpoint-1')).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('artifact.open', {
+      artifact_id: 'checkpoint:checkpoint-1',
+      session_id: 'sid-abc'
+    })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.page).toHaveBeenCalledWith(
+        '1 file: 1 modified\n\nmodified README.md\n\ndiff --git a/README.md b/README.md',
+        'Artifact checkpoint:checkpoint-1'
+      )
+    })
+  })
+
+  it('/artifacts and /artifact require an active session', () => {
+    const ctx = buildCtx()
+    const handler = createSlashHandler(ctx)
+
+    expect(handler('/artifacts')).toBe(true)
+    expect(handler('/artifact task-output:sid:task-1')).toBe(true)
+    expect(ctx.gateway.rpc).not.toHaveBeenCalled()
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('no active session — no artifacts to browse')
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('no active session — no artifact to open')
+  })
+
   it('routes /rollback through native RPC when a session is active', () => {
     patchUiState({ sid: 'sid-abc' })
     const rpc = vi.fn(() => Promise.resolve({}))

@@ -724,6 +724,61 @@ export interface RollbackRestoreResponse {
   warning?: string
 }
 
+// ── Artifact browser ────────────────────────────────────────────────
+
+export interface ArtifactEntry {
+  artifact_id?: string
+  bytes_total?: number
+  checkpoint_id?: string
+  id: string
+  kind: 'checkpoint_diff' | 'task_output' | string
+  label?: string
+  message?: string
+  sequence?: number
+  status?: string
+  store_kind?: string
+  task_id?: string
+  task_type?: string
+  timestamp?: string
+  tool_use_id?: string
+}
+
+export interface ArtifactListResponse {
+  enabled?: boolean
+  entries?: ArtifactEntry[]
+  session_id?: string
+  sources?: { checkpoints?: boolean; task_output?: boolean }
+  truncated?: boolean
+  warning?: string
+  warnings?: string[]
+}
+
+export interface ArtifactOpenResponse {
+  bytes_read?: number
+  bytes_total?: number
+  changes?: RollbackChange[]
+  checkpoint_id?: string
+  diff?: string
+  enabled?: boolean
+  entry?: ArtifactEntry
+  found?: boolean
+  id?: string
+  kind?: 'checkpoint_diff' | 'task_output' | string
+  message?: string
+  mode?: 'range' | 'tail' | string
+  next_offset?: number
+  rendered?: string
+  session_id?: string
+  start_offset?: number
+  stat?: string
+  status?: string
+  task_id?: string
+  text?: string
+  truncated_after?: boolean
+  truncated_before?: boolean
+  warning?: string
+}
+
 // ── Subagent events ──────────────────────────────────────────────────
 
 export interface SubagentEventPayload {
