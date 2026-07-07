@@ -18,6 +18,7 @@ const MAX_WIDTH = 90
 type Stage = 'preset' | 'provider' | 'model'
 
 export interface RaygentPresetChoice {
+  acknowledgementText?: string
   disabledReason?: string
   detail: string
   flags: string
@@ -34,17 +35,18 @@ export const RAYGENT_PRESET_CHOICES: RaygentPresetChoice[] = [
     label: 'Chat'
   },
   {
-    detail: 'project context · task output intent · recovery intent',
-    flags: '--preset long_running_task --overlay task_output --overlay recovery',
-    id: 'long-running-task',
-    label: 'Long-running task'
+    detail: 'durable transcripts · task artifacts · session index',
+    flags: '--preset durable_session',
+    id: 'durable-session',
+    label: 'Durable session'
   },
   {
-    detail: 'project tools · permission prompts · explicit safety acks',
+    detail: 'developer floor · mutation/shell acknowledgements',
     flags:
-      '--preset full_developer --allow-full-developer --allow-filesystem-mutation --allow-shell --allow-agents --allow-mcp --allow-worktree',
-    id: 'full-developer',
-    label: 'Full developer'
+      '--preset developer --ack filesystem_mutation --ack shell --ack agents --ack mcp --ack worktree',
+    id: 'developer',
+    label: 'Developer',
+    requiresAcknowledgement: true
   }
 ]
 
@@ -53,12 +55,12 @@ const fallbackPresetFlags = (preset: string) => {
     return '--preset chat'
   }
 
-  if (preset === 'long_running_task') {
-    return '--preset long_running_task --overlay task_output --overlay recovery'
+  if (preset === 'durable_session') {
+    return '--preset durable_session'
   }
 
-  if (preset === 'full_developer') {
-    return '--preset full_developer --allow-full-developer --allow-filesystem-mutation --allow-shell --allow-agents --allow-mcp --allow-worktree'
+  if (preset === 'developer') {
+    return '--preset developer --ack filesystem_mutation --ack shell --ack agents --ack mcp --ack worktree'
   }
 
   return ''
@@ -85,6 +87,15 @@ const presetDetailFromDescriptor = (descriptor: RaygentPresetDescriptor) => {
   return bits.join(' · ') || descriptor.summary || descriptor.id
 }
 
+const presetAcknowledgementTextFromDescriptor = (descriptor: RaygentPresetDescriptor) => {
+  const descriptions = descriptor.acknowledgement_descriptions ?? {}
+  const lines = (descriptor.acknowledgements ?? [])
+    .map(name => descriptions[name])
+    .filter((line): line is string => Boolean(line?.trim()))
+
+  return lines.join(' ')
+}
+
 export const presetChoiceFromDescriptor = (descriptor: RaygentPresetDescriptor): RaygentPresetChoice => {
   const flags = descriptor.create_flags || fallbackPresetFlags(descriptor.id)
   const requirementBlock =
@@ -98,12 +109,13 @@ export const presetChoiceFromDescriptor = (descriptor: RaygentPresetDescriptor):
         : descriptor.disabled_reason || descriptor.requirement_reason || 'not available')
 
   return {
+    acknowledgementText: presetAcknowledgementTextFromDescriptor(descriptor) || undefined,
     detail: presetDetailFromDescriptor(descriptor),
     disabledReason,
     flags,
     id: descriptor.id,
     label: descriptor.label || descriptor.id.replace(/[-_]+/g, ' '),
-    requiresAcknowledgement: descriptor.requires_acknowledgement === true || descriptor.id === 'full_developer'
+    requiresAcknowledgement: descriptor.requires_acknowledgement === true || descriptor.id === 'developer'
   }
 }
 
@@ -114,10 +126,10 @@ export const presetChoicesFromDescriptors = (descriptors?: readonly RaygentPrese
 }
 
 export const presetRequiresAcknowledgement = (choice?: null | RaygentPresetChoice) =>
-  choice?.requiresAcknowledgement === true || choice?.id === 'full-developer' || choice?.id === 'full_developer'
+  choice?.requiresAcknowledgement === true || choice?.id === 'developer'
 
 export const presetAcknowledgementText =
-  'Full developer enables project tools, shell, agents, MCP, and worktree acknowledgement flags.'
+  'Review and acknowledge the Raygent authority descriptions for this preset.'
 
 const valueAfterFlag = (parts: readonly string[], flag: string) => {
   for (let i = 0; i < parts.length; i++) {
@@ -143,12 +155,12 @@ export const runtimeProfileLabelFromArg = (value: string) => {
     return 'preset chat'
   }
 
-  if (preset === 'long_running_task') {
-    return 'preset long-running task'
+  if (preset === 'durable_session') {
+    return 'preset durable session'
   }
 
-  if (preset === 'full_developer') {
-    return 'preset full developer'
+  if (preset === 'developer') {
+    return 'preset developer'
   }
 
   const tools = valueAfterFlag(parts, '--tools') ?? 'none'
@@ -600,7 +612,7 @@ export function ModelPicker({
         </Text>
         <Text color={t.color.label} wrap="truncate-end">
           {acknowledging
-            ? presetAcknowledgementText
+            ? selectedPreset?.acknowledgementText || presetAcknowledgementText
             : selectedPreset?.disabledReason
               ? `disabled: ${selectedPreset.disabledReason}`
               : presetOnly

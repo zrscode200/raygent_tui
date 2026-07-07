@@ -5,7 +5,14 @@ let draftCreateParams: SessionCreateParams = {}
 const cloneCreateParams = (params: SessionCreateParams): SessionCreateParams => ({
   ...params,
   overlays: params.overlays ? [...params.overlays] : undefined,
-  preset_options: params.preset_options ? { ...params.preset_options } : undefined,
+  preset_options: params.preset_options
+    ? {
+        ...params.preset_options,
+        acknowledgements: params.preset_options.acknowledgements
+          ? { ...params.preset_options.acknowledgements }
+          : undefined
+      }
+    : undefined,
   runtime_profile: params.runtime_profile ? { ...params.runtime_profile } : undefined
 })
 

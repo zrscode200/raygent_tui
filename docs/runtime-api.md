@@ -117,10 +117,10 @@ Workspace profile metadata:
   inputs/results, transcript bodies, task-output bodies, or absolute workspace
   path facts;
 - supported profile defaults are bounded to provider profile, model,
-  `chat`/`long_running_task` preset plus safe overlays, or the same manual
+  `chat`/`durable_session`/`developer` preset plus safe overlays, or the same manual
   runtime profile fields accepted by `session.create`;
-- `full_developer` is intentionally rejected as a workspace auto-default and
-  must go through explicit picker acknowledgement;
+- legacy `long_running_task` and `full_developer` profile values are mapped at
+  read time to `durable_session` and acknowledged `developer`, respectively;
 - preset defaults and manual runtime defaults cannot be combined in one profile.
 
 Workspace capability metadata:
@@ -141,9 +141,9 @@ Workspace capability metadata:
   remain visible as bounded metadata where possible but are not invocable or
   runtime attached;
 - workspace skill commands are prompt helpers by default. Only tool-capable
-  sessions (`tools=file`, `tools=project`, or acknowledged `full_developer`)
+  sessions (`tools=file`, `tools=project`, or acknowledged `developer`)
   attach compatible workspace skills through Raygent's public Skill catalog
-  provider. No-tool sessions, `chat`, `long_running_task`,
+  provider. No-tool sessions, `chat`, `durable_session`,
   non-model-invocable skills, and `context: fork` skills stay runtime-skill-
   tool-free;
 - workspace agents are display-only in this gateway revision. The TUI does not
@@ -347,10 +347,10 @@ context="none"
 The renewed Ink `session.create` path now accepts Raygent-owned preset fields
 for new sessions: `preset`, optional safe `overlays`, and bounded
 `preset_options`. The curated TUI preset subset is `chat`,
-`long_running_task`, and `full_developer`. Preset mode does not pass manual
+`durable_session`, and `developer`. Preset mode does not pass manual
 `tools` or `context`; Raygent's preset resolver owns those runtime defaults.
-`full_developer` requires explicit acknowledgement booleans plus the permission
-bridge before Raygent construction.
+`developer` supports an explicit `RaygentAcknowledgements` ladder; mutation or
+shell authority requires the permission bridge before Raygent construction.
 
 For compatibility, `session.create` still accepts a bounded `runtime_profile`
 object for manual typed sessions. Supported fields are `tools` (`none`, `file`,

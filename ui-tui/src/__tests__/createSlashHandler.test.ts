@@ -355,12 +355,12 @@ describe('createSlashHandler', () => {
       }
     })
 
-    expect(createSlashHandler(ctx)('/preset_agent long_running_task --overlay task_output')).toBe(true)
-    expect(ctx.session.newLiveSession).toHaveBeenCalledWith('preset runtime boundary started: long running task', undefined, {
+    expect(createSlashHandler(ctx)('/preset_agent durable_session --overlay task_output')).toBe(true)
+    expect(ctx.session.newLiveSession).toHaveBeenCalledWith('preset runtime boundary started: durable session', undefined, {
       cwd: '/tmp/project',
       model: 'deepseek-v4-flash',
       overlays: ['task_output'],
-      preset: 'long_running_task',
+      preset: 'durable_session',
       provider_profile: 'deepseek'
     })
     expect(ctx.session.newSession).not.toHaveBeenCalled()
@@ -372,7 +372,7 @@ describe('createSlashHandler', () => {
 
     expect(createSlashHandler(ctx)('/preset_agent full_developer')).toBe(true)
     expect(ctx.transcript.sys).toHaveBeenCalledWith(
-      'error: full_developer requires picker acknowledgement; run /preset_agent and confirm the preset'
+      'error: full_developer was replaced by developer; run /preset_agent and select Developer'
     )
     expect(ctx.session.newSession).not.toHaveBeenCalled()
     expect(ctx.session.newLiveSession).not.toHaveBeenCalled()
@@ -397,7 +397,7 @@ describe('createSlashHandler', () => {
     })
   })
 
-  it('allows picker-acknowledged full_developer /preset_agent flags through to session creation', () => {
+  it('allows picker-acknowledged developer /preset_agent flags through to session creation', () => {
     patchUiState({
       info: {
         model: 'deepseek-v4-flash',
@@ -411,19 +411,20 @@ describe('createSlashHandler', () => {
 
     expect(
       createSlashHandler(ctx)(
-        '/preset_agent --preset full_developer --allow-full-developer --allow-filesystem-mutation --allow-shell --allow-agents --allow-mcp --allow-worktree'
+        '/preset_agent --preset developer --ack filesystem_mutation --ack shell --ack agents --ack mcp --ack worktree'
       )
     ).toBe(true)
-    expect(ctx.session.newSession).toHaveBeenCalledWith('preset session started: full developer', undefined, {
+    expect(ctx.session.newSession).toHaveBeenCalledWith('preset session started: developer', undefined, {
       model: 'deepseek-v4-flash',
-      preset: 'full_developer',
+      preset: 'developer',
       preset_options: {
-        allow_agents: true,
-        allow_filesystem_mutation: true,
-        allow_full_developer: true,
-        allow_mcp: true,
-        allow_shell: true,
-        allow_worktree: true
+        acknowledgements: {
+          agents: true,
+          filesystem_mutation: true,
+          mcp: true,
+          shell: true,
+          worktree: true
+        }
       },
       provider_profile: 'deepseek'
     })

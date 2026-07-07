@@ -22,21 +22,21 @@ describe('model picker helpers', () => {
   })
 
   it('emits Raygent preset selections for new prompt sessions', () => {
-    const longRunning = RAYGENT_PRESET_CHOICES.find(choice => choice.id === 'long-running-task')
-    const fullDeveloper = RAYGENT_PRESET_CHOICES.find(choice => choice.id === 'full-developer')
+    const durable = RAYGENT_PRESET_CHOICES.find(choice => choice.id === 'durable-session')
+    const developer = RAYGENT_PRESET_CHOICES.find(choice => choice.id === 'developer')
 
-    expect(longRunning).toBeDefined()
-    expect(fullDeveloper).toBeDefined()
-    expect(modelPickerSelectionValue('deepseek-v4-flash', 'deepseek', longRunning!.flags)).toBe(
-      `deepseek-v4-flash --provider deepseek ${longRunning!.flags} ${TUI_SESSION_MODEL_FLAG}`
+    expect(durable).toBeDefined()
+    expect(developer).toBeDefined()
+    expect(modelPickerSelectionValue('deepseek-v4-flash', 'deepseek', durable!.flags)).toBe(
+      `deepseek-v4-flash --provider deepseek ${durable!.flags} ${TUI_SESSION_MODEL_FLAG}`
     )
-    expect(runtimeProfileLabelFromArg(longRunning!.flags)).toBe('preset long-running task')
-    expect(modelPickerSelectionValue('deepseek-v4-flash', 'deepseek', fullDeveloper!.flags)).toContain(
-      '--allow-full-developer'
+    expect(runtimeProfileLabelFromArg(durable!.flags)).toBe('preset durable session')
+    expect(modelPickerSelectionValue('deepseek-v4-flash', 'deepseek', developer!.flags)).toContain(
+      '--ack shell'
     )
-    expect(presetRequiresAcknowledgement(longRunning)).toBe(false)
-    expect(presetRequiresAcknowledgement(fullDeveloper)).toBe(true)
-    expect(presetAcknowledgementText).toContain('shell')
+    expect(presetRequiresAcknowledgement(durable)).toBe(false)
+    expect(presetRequiresAcknowledgement(developer)).toBe(true)
+    expect(presetAcknowledgementText).toContain('acknowledge')
   })
 
   it('builds picker rows from safe Raygent preset descriptors', () => {
@@ -62,9 +62,14 @@ describe('model picker helpers', () => {
       },
       {
         create_flags:
-          '--preset full_developer --allow-full-developer --allow-filesystem-mutation --allow-shell --allow-agents --allow-mcp --allow-worktree',
-        id: 'full_developer',
-        label: 'Full Developer',
+          '--preset developer --ack filesystem_mutation --ack shell --ack agents --ack mcp --ack worktree',
+        acknowledgement_descriptions: {
+          filesystem_mutation: 'Allows SDK-owned file tools to create, update, or delete files subject to Raygent permission policy.',
+          shell: 'Allows the preset to include Bash in the configured project tool catalog.'
+        },
+        acknowledgements: ['filesystem_mutation', 'shell'],
+        id: 'developer',
+        label: 'Developer',
         requires_acknowledgement: true,
         source: 'raygent',
         supported: true
@@ -74,7 +79,8 @@ describe('model picker helpers', () => {
     expect(choices).toHaveLength(3)
     expect(choices[0]?.flags).toBe('--preset chat')
     expect(choices[1]?.disabledReason).toContain('not enabled')
-    expect(choices[2]?.flags).toContain('--allow-full-developer')
+    expect(choices[2]?.flags).toContain('--ack shell')
+    expect(choices[2]?.acknowledgementText).toContain('Bash')
     expect(presetRequiresAcknowledgement(choices[2])).toBe(true)
   })
 

@@ -1,20 +1,28 @@
 import type { SessionCreateParams } from '../gatewayTypes.js'
 
 type PresetOverlay = NonNullable<SessionCreateParams['overlays']>[number]
+type AcknowledgementName = keyof NonNullable<NonNullable<SessionCreateParams['preset_options']>['acknowledgements']>
 
-const PRESET_OPTION_FLAGS: Record<string, keyof NonNullable<SessionCreateParams['preset_options']>> = {
-  '--allow-agents': 'allow_agents',
-  '--allow-filesystem-mutation': 'allow_filesystem_mutation',
-  '--allow-full-developer': 'allow_full_developer',
-  '--allow-mcp': 'allow_mcp',
-  '--allow-shell': 'allow_shell',
-  '--allow-worktree': 'allow_worktree'
+const PRESET_OPTION_FLAGS: Record<string, AcknowledgementName> = {
+  '--allow-agents': 'agents',
+  '--allow-filesystem-mutation': 'filesystem_mutation',
+  '--allow-mcp': 'mcp',
+  '--allow-shell': 'shell',
+  '--allow-worktree': 'worktree'
 }
+const ALL_DEVELOPER_ACKNOWLEDGEMENTS: AcknowledgementName[] = [
+  'filesystem_mutation',
+  'shell',
+  'agents',
+  'mcp',
+  'worktree'
+]
 
 const isPresetOverlay = (value: string): value is PresetOverlay =>
+  value === 'artifacts' ||
   value === 'compaction' ||
-  value === 'observability' ||
-  value === 'recovery' ||
+  value === 'events' ||
+  value === 'session_index' ||
   value === 'task_output' ||
   value === 'transcripts'
 
@@ -28,7 +36,16 @@ export const promptSessionCreateParamsFromModelArg = (value?: string): SessionCr
   const parts = value?.trim().split(/\s+/).filter(Boolean) ?? []
   const params: SessionCreateParams = {}
   const runtimeProfile: NonNullable<SessionCreateParams['runtime_profile']> = {}
-  const presetOptions: NonNullable<SessionCreateParams['preset_options']> = {}
+  const acknowledgements: Record<string, boolean> = {}
+  const addAcknowledgement = (value?: string) => {
+    for (const raw of value?.split(',') ?? []) {
+      const normalized = raw.trim()
+
+      if (ALL_DEVELOPER_ACKNOWLEDGEMENTS.includes(normalized as AcknowledgementName)) {
+        acknowledgements[normalized] = true
+      }
+    }
+  }
 
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]!
@@ -174,10 +191,28 @@ export const promptSessionCreateParamsFromModelArg = (value?: string): SessionCr
       continue
     }
 
+    if (part === '--ack' || part === '--acknowledge' || part === '--acknowledgement') {
+      addAcknowledgement(parts[i + 1]?.trim())
+      i++
+      continue
+    }
+
+    if (part.startsWith('--ack=') || part.startsWith('--acknowledge=') || part.startsWith('--acknowledgement=')) {
+      addAcknowledgement(part.split('=', 2)[1]?.trim())
+      continue
+    }
+
     const presetOption = PRESET_OPTION_FLAGS[part]
 
     if (presetOption) {
-      presetOptions[presetOption] = true
+      acknowledgements[presetOption] = true
+      continue
+    }
+
+    if (part === '--allow-full-developer') {
+      for (const acknowledgement of ALL_DEVELOPER_ACKNOWLEDGEMENTS) {
+        acknowledgements[acknowledgement] = true
+      }
       continue
     }
 
@@ -194,8 +229,8 @@ export const promptSessionCreateParamsFromModelArg = (value?: string): SessionCr
     params.runtime_profile = runtimeProfile
   }
 
-  if (Object.keys(presetOptions).length > 0) {
-    params.preset_options = presetOptions
+  if (Object.keys(acknowledgements).length > 0) {
+    params.preset_options = { acknowledgements }
   }
 
   return params

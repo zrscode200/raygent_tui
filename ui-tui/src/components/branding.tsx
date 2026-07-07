@@ -15,12 +15,12 @@ export const presetDisplayName = (preset?: string) => {
     return 'Chat'
   }
 
-  if (preset === 'long_running_task') {
-    return 'Long-running task'
+  if (preset === 'durable_session') {
+    return 'Durable session'
   }
 
-  if (preset === 'full_developer') {
-    return 'Full developer'
+  if (preset === 'developer') {
+    return 'Developer'
   }
 
   if (!preset) {
@@ -41,6 +41,10 @@ const toolProfileLabel = (profile?: string) => {
 
   if (profile === 'file') {
     return 'file tools'
+  }
+
+  if (profile === 'readonly') {
+    return 'read-only tools'
   }
 
   return 'no tools'
@@ -79,7 +83,13 @@ export const presetCapabilityLines = (info: SessionInfo): string[] => {
     lines.push(`capabilities: ${capabilities.join(' · ')}`)
   }
 
-  if (profile.preset_options && Object.values(profile.preset_options).some(Boolean)) {
+  const acknowledgementValues = profile.preset_options?.acknowledgements
+    ? Object.values(profile.preset_options.acknowledgements)
+    : profile.preset_options
+      ? Object.values(profile.preset_options)
+      : []
+
+  if (acknowledgementValues.some(Boolean)) {
     lines.push('safety: explicit acknowledgements supplied')
   }
 
@@ -234,7 +244,7 @@ const sessionSupportsWorkspaceSkillTool = (info: SessionInfo) => {
     return false
   }
 
-  if (profile.preset === 'full_developer') {
+  if (profile.preset === 'developer') {
     return true
   }
 

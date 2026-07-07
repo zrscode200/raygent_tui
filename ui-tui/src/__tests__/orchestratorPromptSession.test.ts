@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   boundedProviderSetupText,
   promptSessionCreateParamsFromModelArg,
+  presetActivityLine,
   providerSessionCreateErrorMessage,
   runtimeProfileActivityLine,
   startPromptLiveSession
@@ -140,37 +141,61 @@ describe('startPromptLiveSession', () => {
   })
 
   it('parses Raygent preset flags for prompt-session create', () => {
+    const params = promptSessionCreateParamsFromModelArg(
+      [
+        'deepseek-v4-flash',
+        '--provider',
+        'deepseek',
+        '--preset',
+        'developer',
+        '--ack',
+        'filesystem_mutation,shell,agents,mcp,worktree',
+        '--overlay',
+        'task_output,session_index'
+      ].join(' ')
+    )
+
+    expect(params).toEqual({
+      model: 'deepseek-v4-flash',
+      overlays: ['task_output', 'session_index'],
+      preset: 'developer',
+      preset_options: {
+        acknowledgements: {
+          agents: true,
+          filesystem_mutation: true,
+          mcp: true,
+          shell: true,
+          worktree: true
+        }
+      },
+      provider_profile: 'deepseek'
+    })
+    expect(presetActivityLine({ preset: 'developer' })).toBe('developer · read-only floor')
+    expect(presetActivityLine(params)).toBe('developer · explicit authority acknowledgements')
+  })
+
+  it('maps legacy allow flags into nested Raygent acknowledgements', () => {
     expect(
       promptSessionCreateParamsFromModelArg(
         [
           'deepseek-v4-flash',
-          '--provider',
-          'deepseek',
           '--preset',
-          'full_developer',
-          '--allow-full-developer',
+          'developer',
           '--allow-filesystem-mutation',
           '--allow-shell',
           '--allow-agents',
           '--allow-mcp',
-          '--allow-worktree',
-          '--overlay',
-          'task_output,recovery'
+          '--allow-worktree'
         ].join(' ')
-      )
+      ).preset_options
     ).toEqual({
-      model: 'deepseek-v4-flash',
-      overlays: ['task_output', 'recovery'],
-      preset: 'full_developer',
-      preset_options: {
-        allow_agents: true,
-        allow_filesystem_mutation: true,
-        allow_full_developer: true,
-        allow_mcp: true,
-        allow_shell: true,
-        allow_worktree: true
-      },
-      provider_profile: 'deepseek'
+      acknowledgements: {
+        agents: true,
+        filesystem_mutation: true,
+        mcp: true,
+        shell: true,
+        worktree: true
+      }
     })
   })
 
@@ -193,7 +218,7 @@ describe('startPromptLiveSession', () => {
         '--provider',
         'deepseek',
         '--preset',
-        'long_running_task',
+        'durable_session',
         '--overlay',
         'task_output'
       ].join(' '),
@@ -213,7 +238,7 @@ describe('startPromptLiveSession', () => {
       {
         model: 'deepseek-v4-flash',
         overlays: ['task_output'],
-        preset: 'long_running_task',
+        preset: 'durable_session',
         provider_profile: 'deepseek',
       }
     ])
@@ -222,7 +247,7 @@ describe('startPromptLiveSession', () => {
     )
     expect(getTurnState().activity).toMatchObject([
       { text: 'provider profile: deepseek', tone: 'info' },
-      { text: 'Raygent preset: long-running task · project context · task output intent', tone: 'info' }
+      { text: 'Raygent preset: durable session · transcripts · task artifacts', tone: 'info' }
     ])
   })
 

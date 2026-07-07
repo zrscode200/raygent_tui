@@ -47,10 +47,18 @@ class WorkspaceProfileTests(unittest.TestCase):
             profile.session_defaults,
             {
                 "model": "deepseek-v4-pro",
-                "overlays": ["task_output", "recovery"],
-                "preset": "long_running_task",
+                "overlays": ["task_output", "session_index"],
+                "preset": "durable_session",
                 "provider_profile": "deepseek",
             },
+        )
+        self.assertIn(
+            "legacy preset long_running_task mapped to durable_session",
+            profile.warnings,
+        )
+        self.assertIn(
+            "legacy overlay recovery mapped to session_index",
+            profile.warnings,
         )
         self.assertEqual(profile.instruction_files, ("AGENTS.md",))
         self.assertEqual(profile.payload()["config_relpath"], ".raygent/project.toml")
@@ -236,7 +244,7 @@ class WorkspaceProfileTests(unittest.TestCase):
             ("AGENTS.md", "CLAUDE.local.md", ".claude/rules"),
         )
 
-    def test_full_developer_is_not_a_workspace_auto_default(self) -> None:
+    def test_legacy_full_developer_workspace_default_maps_to_developer_with_acks(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             _write_profile(
@@ -248,10 +256,23 @@ class WorkspaceProfileTests(unittest.TestCase):
             )
             profile = resolve_workspace_profile(root)
 
-        self.assertFalse(profile.valid)
+        self.assertTrue(profile.valid, profile.errors)
+        self.assertEqual(profile.session_defaults["preset"], "developer")
+        self.assertEqual(
+            profile.session_defaults["preset_options"],
+            {
+                "acknowledgements": {
+                    "agents": True,
+                    "filesystem_mutation": True,
+                    "mcp": True,
+                    "shell": True,
+                    "worktree": True,
+                }
+            },
+        )
         self.assertIn(
-            "session.preset must be one of: chat, long_running_task",
-            profile.errors,
+            "legacy preset full_developer mapped to developer",
+            profile.warnings,
         )
 
 

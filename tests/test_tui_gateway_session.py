@@ -131,14 +131,15 @@ class FakeRaygentSession:
         self.closed = True
 
 
-def _full_developer_acknowledgements() -> dict[str, bool]:
+def _developer_acknowledgements() -> dict[str, dict[str, bool]]:
     return {
-        "allow_agents": True,
-        "allow_filesystem_mutation": True,
-        "allow_full_developer": True,
-        "allow_mcp": True,
-        "allow_shell": True,
-        "allow_worktree": True,
+        "acknowledgements": {
+            "agents": True,
+            "filesystem_mutation": True,
+            "mcp": True,
+            "shell": True,
+            "worktree": True,
+        }
     }
 
 
@@ -1019,12 +1020,12 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             {
                 "context": "none",
                 "preset": "chat",
-                "preset_capabilities": ["transcripts"],
+                "preset_capabilities": ["transcripts", "session_index", "compaction"],
                 "tools": "none",
             },
         )
 
-    def test_session_create_accepts_long_running_task_preset_with_safe_options(self) -> None:
+    def test_session_create_accepts_durable_session_preset_with_safe_options(self) -> None:
         captured: dict[str, Any] = {}
 
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
@@ -1047,33 +1048,31 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "params": {
                     "cwd": "/tmp/raygent-long",
                     "model": "demo-model",
-                    "overlays": ["task_output", "recovery", "task_output"],
-                    "preset": "long_running_task",
+                    "overlays": ["task_output", "session_index", "task_output"],
+                    "preset": "durable_session",
                     "session_id": "preset-long",
                 },
             }
         )
 
-        self.assertEqual(captured["preset"], "long_running_task")
-        self.assertEqual(captured["overlays"], ("task_output", "recovery"))
+        self.assertEqual(captured["preset"], "durable_session")
+        self.assertEqual(captured["overlays"], ("task_output", "session_index"))
         preset_options = captured["preset_options"]
         self.assertEqual(str(getattr(preset_options, "project_root")), "/tmp/raygent-long")
-        self.assertEqual(
-            str(getattr(preset_options, "task_output_dir")),
-            "/tmp/raygent-long/.raygent/task-output",
-        )
+        self.assertIsNone(getattr(preset_options, "task_output_dir"))
         self.assertEqual(
             response["result"]["info"]["runtime_profile"],
             {
-                "context": "project",
-                "preset": "long_running_task",
+                "context": "none",
+                "preset": "durable_session",
                 "preset_capabilities": [
                     "transcripts",
-                    "task_output",
+                    "events",
                     "compaction",
-                    "recovery",
+                    "artifacts",
+                    "session_index",
                 ],
-                "preset_overlays": ["task_output", "recovery"],
+                "preset_overlays": ["task_output", "session_index"],
                 "tools": "none",
             },
         )
@@ -1136,7 +1135,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(mixed["error"]["code"], -32602)
         self.assertIn("cannot be combined with runtime_profile", mixed["error"]["message"])
 
-    def test_session_create_requires_full_developer_acknowledgements_and_permission_handler(self) -> None:
+    def test_session_create_requires_permission_handler_for_developer_authority(self) -> None:
         calls = 0
         provider_calls = 0
 
@@ -1160,25 +1159,14 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 provider_resolver=fake_provider_resolver,
             ),
         )
-        missing_ack = server.dispatch(
+        missing_handler = server.dispatch(
             {
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "session.create",
                 "params": {
-                    "preset": "full_developer",
-                    "session_id": "missing-ack",
-                },
-            }
-        )
-        missing_handler = server.dispatch(
-            {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "session.create",
-                "params": {
-                    "preset": "full_developer",
-                    "preset_options": _full_developer_acknowledgements(),
+                    "preset": "developer",
+                    "preset_options": _developer_acknowledgements(),
                     "session_id": "missing-handler",
                 },
             }
@@ -1186,12 +1174,10 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
 
         self.assertEqual(calls, 0)
         self.assertEqual(provider_calls, 0)
-        self.assertEqual(missing_ack["error"]["code"], -32602)
-        self.assertIn("allow_full_developer", missing_ack["error"]["message"])
         self.assertEqual(missing_handler["error"]["code"], -32602)
         self.assertIn("requires a permission handler", missing_handler["error"]["message"])
 
-    def test_session_create_accepts_guarded_full_developer_preset(self) -> None:
+    def test_session_create_accepts_guarded_developer_preset(self) -> None:
         captured: dict[str, Any] = {}
         bridge = object()
 
@@ -1218,36 +1204,39 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "params": {
                     "cwd": "/tmp/raygent-dev",
                     "model": "demo-model",
-                    "preset": "full_developer",
-                    "preset_options": _full_developer_acknowledgements(),
+                    "preset": "developer",
+                    "preset_options": _developer_acknowledgements(),
                     "session_id": "preset-dev",
                 },
             }
         )
 
-        self.assertEqual(captured["preset"], "full_developer")
+        self.assertEqual(captured["preset"], "developer")
         self.assertIs(captured["permission_handler"], bridge)
         preset_options = captured["preset_options"]
-        for key in _full_developer_acknowledgements():
-            self.assertTrue(getattr(preset_options, key))
-        self.assertEqual(
-            str(getattr(preset_options, "task_output_dir")),
-            "/tmp/raygent-dev/.raygent/task-output",
-        )
+        acknowledgements = getattr(preset_options, "acknowledgements")
+        for key in _developer_acknowledgements()["acknowledgements"]:
+            self.assertTrue(getattr(acknowledgements, key))
+        self.assertIsNone(getattr(preset_options, "task_output_dir"))
         self.assertEqual(
             response["result"]["info"]["runtime_profile"],
             {
                 "context": "project",
-                "preset": "full_developer",
+                "preset": "developer",
                 "preset_capabilities": [
-                    "project_tools",
+                    "project_context",
                     "transcripts",
-                    "task_output",
+                    "events",
+                    "artifacts",
+                    "session_index",
+                    "project_tools",
+                    "file_mutation_policy",
+                    "bash",
                     "agents_ready",
                     "mcp_ready",
                     "worktree_ready",
                 ],
-                "preset_options": _full_developer_acknowledgements(),
+                "preset_options": _developer_acknowledgements(),
                 "tools": "project",
             },
         )
@@ -2172,17 +2161,22 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
 
         presets = {preset["id"]: preset for preset in result["result"]["presets"]}
         self.assertIn("chat", presets)
-        self.assertIn("full_developer", presets)
-        self.assertIn("repo_maintainer", presets)
+        self.assertIn("developer", presets)
+        self.assertIn("durable_session", presets)
+        self.assertNotIn("full_agent", presets)
         self.assertTrue(presets["chat"]["supported"])
         self.assertEqual(presets["chat"]["source"], "raygent")
         self.assertEqual(presets["chat"]["create_flags"], "--preset chat")
-        self.assertFalse(presets["repo_maintainer"]["supported"])
-        self.assertIn("not enabled", presets["repo_maintainer"]["disabled_reason"])
-        self.assertTrue(presets["full_developer"]["supported"])
-        self.assertTrue(presets["full_developer"]["requires_acknowledgement"])
-        self.assertTrue(presets["full_developer"]["requires_explicit_permission_options"])
-        self.assertIn("project_tools", presets["full_developer"]["capabilities"])
+        self.assertTrue(presets["developer"]["supported"])
+        self.assertEqual(
+            presets["developer"]["create_flags"],
+            "--preset developer --ack filesystem_mutation --ack shell "
+            "--ack agents --ack mcp --ack worktree",
+        )
+        self.assertTrue(presets["developer"]["requires_acknowledgement"])
+        self.assertTrue(presets["developer"]["requires_explicit_permission_options"])
+        self.assertIn("project_tools", presets["developer"]["resolved_capabilities"])
+        self.assertIn("shell", presets["developer"]["acknowledgement_descriptions"])
         rendered = json.dumps(result["result"])
         self.assertNotIn("factory_kwargs", rendered)
         self.assertNotIn("dotenv-secret", rendered)

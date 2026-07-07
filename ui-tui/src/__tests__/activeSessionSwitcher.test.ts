@@ -98,9 +98,9 @@ describe('session orchestrator helpers', () => {
     )
     expect(
       draftModelArgFromPickerValue(
-        'deepseek-v4-flash --provider deepseek --preset long_running_task --overlay task_output --tui-session'
+        'deepseek-v4-flash --provider deepseek --preset durable_session --overlay task_output --tui-session'
       )
-    ).toBe('deepseek-v4-flash --provider deepseek --preset long_running_task --overlay task_output')
+    ).toBe('deepseek-v4-flash --provider deepseek --preset durable_session --overlay task_output')
   })
 
   it('highlights the current live session when the picker opens', () => {
@@ -146,12 +146,12 @@ describe('session orchestrator helpers', () => {
   it('shows clean draft model labels without picker flags or provider params', () => {
     expect(draftModelDisplayLabel('kimi-k2.6 --provider ollama-cloud --tui-session')).toBe('kimi-k2.6')
     expect(draftModelDisplayLabel('openai/gpt-5.5 --provider openai-codex --global')).toBe('gpt-5.5')
-    expect(draftModelDisplayLabel('deepseek-v4-flash --provider deepseek --preset long_running_task')).toBe(
+    expect(draftModelDisplayLabel('deepseek-v4-flash --provider deepseek --preset durable_session')).toBe(
       'deepseek-v4-flash'
     )
     expect(draftModelDisplayLabel('')).toBe('current/default')
-    expect(draftRuntimeProfileDisplayLabel('--preset long_running_task --overlay task_output')).toBe(
-      'preset long-running task'
+    expect(draftRuntimeProfileDisplayLabel('--preset durable_session --overlay task_output')).toBe(
+      'preset durable session'
     )
     expect(
       draftRuntimeProfileDisplayLabel('--tools project --context project --permission-mode plan --enable-bash')
@@ -230,7 +230,7 @@ describe('unified Sessions overlay helpers', () => {
       model: 'deepseek/deepseek-v4-flash',
       preview: 'latest assistant preview',
       provider_profile: 'deepseek',
-      runtime_profile: { preset: 'long_running_task' },
+      runtime_profile: { preset: 'durable_session' },
       source: 'catalog',
       started_at: nowSec - 3600,
       status: 'recovery_staged',
@@ -249,11 +249,11 @@ describe('unified Sessions overlay helpers', () => {
         id: 'preset',
         message_count: 0,
         preview: '',
-        runtime_profile: { preset: 'full_developer' },
+        runtime_profile: { preset: 'developer' },
         started_at: 1,
         title: 'Preset'
       })
-    ).toBe('preset full-developer')
+    ).toBe('preset developer')
     expect(
       catalogRuntimeLabel({
         id: 'provider',

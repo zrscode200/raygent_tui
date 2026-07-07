@@ -114,8 +114,8 @@ Supported profile keys:
 - `[workspace].name`: display label only.
 - `[session].provider_profile`: `deepseek`, `openai`, `anthropic`, or `custom`.
 - `[session].model`: model id string, such as `deepseek-v4-pro`.
-- `[session].preset`: `chat` or `long_running_task`.
-- `[session].overlays`: safe overlays such as `task_output` or `recovery`,
+- `[session].preset`: `chat`, `durable_session`, or `developer`.
+- `[session].overlays`: safe overlays such as `task_output` or `session_index`,
   only when `preset` is set.
 - `[runtime].tools`: `none`, `file`, or `project`.
 - `[runtime].context`: `none`, `environment`, or `project`.
@@ -129,8 +129,9 @@ Supported profile keys:
 - `[agents].directories`: relative directories such as `.raygent/agents`.
 
 Use either `[session].preset` or `[runtime]` defaults, not both.
-`full_developer` is intentionally not allowed as a workspace auto-default; use
-the picker and acknowledgement flow when you want that preset.
+Legacy stored preset values `long_running_task` and `full_developer` are mapped
+at read time to `durable_session` and acknowledged `developer`, respectively,
+with visible workspace-profile warnings.
 
 Do not put API keys, tokens, passwords, provider payloads, tool inputs/results,
 or other secrets in `.raygent/project.toml`. Invalid profiles block session
@@ -157,8 +158,8 @@ create a new Raygent session by itself.
 For tool-capable Raygent sessions, compatible workspace skills can also be
 attached through Raygent's public `Skill` catalog provider. Tool-capable means
 a manual runtime profile with `tools = "file"` or `tools = "project"`, or an
-explicitly acknowledged `full_developer` preset. Sessions whose runtime tool
-profile is `none`, plus the `chat` and `long_running_task` presets, keep
+explicitly acknowledged `developer` preset. Sessions whose runtime tool
+profile is `none`, plus the `chat` and `durable_session` presets, keep
 workspace skills as slash-command prompt helpers only.
 
 Skills are excluded from runtime attachment when they are disabled, hidden,
@@ -288,11 +289,11 @@ TUI exposes them as session choices.
 Useful presets today:
 
 - `chat`: normal chat, no project tools by default.
-- `long_running_task`: project-oriented long task intent with recovery
-  support
-  and task-output browsing still called out honestly.
-- `full_developer`: developer preset with higher authority; requires explicit
-  acknowledgement and the permission bridge before construction.
+- `durable_session`: durable transcript, task-artifact, and session-index
+  substrate for longer work.
+- `developer`: developer preset with a read-only floor plus explicit
+  acknowledgements for mutation, shell, agents, MCP, and worktree readiness
+  before higher authority is constructed.
 
 Use `/preset_agent` to change the Raygent preset after a session exists:
 
@@ -439,8 +440,9 @@ use typed `/sessions new <model> --provider <profile> --preset <preset>`.
 
 `full_developer` is blocked
 
-Use the picker path and confirm the full-developer acknowledgement. Typed
-commands cannot bypass that safety flow.
+That legacy name was replaced by `developer`. Use the picker path and confirm
+the developer acknowledgement descriptions when you want mutation or shell
+authority.
 
 ## Verification Commands
 

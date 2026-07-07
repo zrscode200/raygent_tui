@@ -146,12 +146,15 @@ export const presetActivityLine = (params: SessionCreateParams) => {
     return 'chat · no tools · no project context'
   }
 
-  if (params.preset === 'long_running_task') {
-    return 'long-running task · project context · task output intent'
+  if (params.preset === 'durable_session') {
+    return 'durable session · transcripts · task artifacts'
   }
 
-  if (params.preset === 'full_developer') {
-    return 'full developer · project tools · explicit safety acknowledgements'
+  if (params.preset === 'developer') {
+    const hasAcknowledgements = Object.values(params.preset_options?.acknowledgements ?? {}).some(Boolean)
+    return hasAcknowledgements
+      ? 'developer · explicit authority acknowledgements'
+      : 'developer · read-only floor'
   }
 
   return ''

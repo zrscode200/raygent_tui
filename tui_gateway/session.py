@@ -28,6 +28,17 @@ from tui_gateway.session_catalog import (
     new_catalog_record,
 )
 from tui_gateway.session_recovery import SessionRecoveryPlan, plan_session_recovery
+from tui_gateway.preset_migration import (
+    ACKNOWLEDGEMENT_NAMES,
+    CURATED_PRESETS,
+    LEGACY_ACKNOWLEDGEMENT_FLAGS,
+    LEGACY_FULL_DEVELOPER_FLAG,
+    acknowledgement_payload,
+    coerce_acknowledgements,
+    full_developer_acknowledgements,
+    migrate_overlays,
+    migrate_preset_name,
+)
 from tui_gateway.workspace_capabilities import (
     build_workspace_skill_runtime,
     resolve_workspace_capabilities,
@@ -96,50 +107,48 @@ _RUNTIME_PROFILE_KEYS = frozenset(
 _TOOL_PROFILES = frozenset({"file", "none", "project"})
 _CONTEXT_PROFILES = frozenset({"environment", "none", "project"})
 _PERMISSION_MODES = frozenset({"acceptEdits", "default", "dontAsk", "plan"})
-_CURATED_PRESETS = frozenset({"chat", "full_developer", "long_running_task"})
+_CURATED_PRESETS = CURATED_PRESETS
 _PRESET_CREATE_FLAGS: dict[str, str] = {
     "chat": "--preset chat",
-    "long_running_task": "--preset long_running_task --overlay task_output --overlay recovery",
-    "full_developer": (
-        "--preset full_developer --allow-full-developer "
-        "--allow-filesystem-mutation --allow-shell --allow-agents --allow-mcp "
-        "--allow-worktree"
+    "durable_session": "--preset durable_session",
+    "developer": (
+        "--preset developer --ack filesystem_mutation --ack shell "
+        "--ack agents --ack mcp --ack worktree"
     ),
 }
 _SAFE_PRESET_OVERLAYS = frozenset(
-    {"compaction", "observability", "recovery", "task_output", "transcripts"}
+    {"artifacts", "compaction", "events", "session_index", "task_output", "transcripts"}
 )
-_FULL_DEVELOPER_ACK_KEYS = (
-    "allow_full_developer",
-    "allow_filesystem_mutation",
-    "allow_shell",
-    "allow_agents",
-    "allow_mcp",
-    "allow_worktree",
-)
+_ACKNOWLEDGEMENT_KEYS = frozenset(ACKNOWLEDGEMENT_NAMES)
+_LEGACY_ACK_KEYS = frozenset((*LEGACY_ACKNOWLEDGEMENT_FLAGS, LEGACY_FULL_DEVELOPER_FLAG))
 _PRESET_CAPABILITIES: dict[str, tuple[str, ...]] = {
-    "chat": ("transcripts",),
-    "long_running_task": ("transcripts", "task_output", "compaction", "recovery"),
-    "full_developer": (
-        "project_tools",
+    "chat": ("transcripts", "session_index", "compaction"),
+    "durable_session": (
         "transcripts",
-        "task_output",
-        "agents_ready",
-        "mcp_ready",
-        "worktree_ready",
+        "events",
+        "compaction",
+        "artifacts",
+        "session_index",
+    ),
+    "developer": (
+        "readonly_tools",
+        "project_context",
+        "transcripts",
+        "events",
+        "artifacts",
+        "session_index",
     ),
 }
 _PRESET_CONTEXT_PROFILE = {
     "chat": "none",
-    "long_running_task": "project",
-    "full_developer": "project",
+    "durable_session": "none",
+    "developer": "project",
 }
 _PRESET_TOOL_PROFILE = {
     "chat": "none",
-    "long_running_task": "none",
-    "full_developer": "project",
+    "durable_session": "none",
+    "developer": "readonly",
 }
-_PRESETS_WITH_TASK_OUTPUT_DIR = frozenset({"full_developer", "long_running_task"})
 _LOCAL_PATH_RE = re.compile(r"(?:~|/Users/|/private/|/tmp/|/var/|[A-Za-z]:\\)[^\s;:,]+")
 _SECRET_MARKERS = frozenset(
     {"api_key", "apikey", "credential", "password", "secret", "token"}
@@ -233,6 +242,8 @@ class GatewayPresetProfile:
     preset: str | None = None
     overlays: tuple[str, ...] = ()
     safety_acknowledgements: Mapping[str, bool] = field(default_factory=dict)
+    legacy_preset: str | None = None
+    mapping_notes: tuple[str, ...] = ()
 
     @property
     def enabled(self) -> bool:
@@ -240,21 +251,52 @@ class GatewayPresetProfile:
 
     @property
     def requires_permission_handler(self) -> bool:
-        return self.preset == "full_developer"
+        return self.preset == "developer" and (
+            self.safety_acknowledgements.get("filesystem_mutation") is True
+            or self.safety_acknowledgements.get("shell") is True
+        )
 
     def payload(self) -> dict[str, Any]:
         if self.preset is None:
             return {}
+        tools = _PRESET_TOOL_PROFILE[self.preset]
+        capabilities = list(_PRESET_CAPABILITIES[self.preset])
+        if self.preset == "developer" and (
+            self.safety_acknowledgements.get("filesystem_mutation") is True
+            or self.safety_acknowledgements.get("shell") is True
+        ):
+            tools = "project"
+            capabilities = [
+                capability
+                for capability in capabilities
+                if capability != "readonly_tools"
+            ]
+            capabilities.extend(("project_tools", "file_mutation_policy"))
+        if self.safety_acknowledgements.get("shell") is True:
+            capabilities.append("bash")
+        if self.safety_acknowledgements.get("agents") is True:
+            capabilities.append("agents_ready")
+        if self.safety_acknowledgements.get("mcp") is True:
+            capabilities.append("mcp_ready")
+        if self.safety_acknowledgements.get("worktree") is True:
+            capabilities.append("worktree_ready")
+
         payload: dict[str, Any] = {
             "context": _PRESET_CONTEXT_PROFILE[self.preset],
             "preset": self.preset,
-            "preset_capabilities": list(_PRESET_CAPABILITIES[self.preset]),
-            "tools": _PRESET_TOOL_PROFILE[self.preset],
+            "preset_capabilities": list(dict.fromkeys(capabilities)),
+            "tools": tools,
         }
         if self.overlays:
             payload["preset_overlays"] = list(self.overlays)
         if self.safety_acknowledgements:
-            payload["preset_options"] = dict(self.safety_acknowledgements)
+            payload["preset_options"] = acknowledgement_payload(
+                self.safety_acknowledgements
+            )
+        if self.legacy_preset:
+            payload["preset_legacy_name"] = self.legacy_preset
+        if self.mapping_notes:
+            payload["preset_mapping_notes"] = list(self.mapping_notes)
         return payload
 
 
@@ -374,7 +416,8 @@ class GatewaySessionManager:
         )
         if preset_profile.requires_permission_handler and self._permission_handler is None:
             raise ValueError(
-                "Raygent preset 'full_developer' requires a permission handler"
+                "Raygent preset 'developer' with mutation or shell acknowledgements "
+                "requires a permission handler"
             )
         provider = self._provider_resolver(_session_create_provider_spec(params, profile_name))
         factory_kwargs: dict[str, object] = {
@@ -888,7 +931,7 @@ def _session_list_item(
         "model": record.model or "",
         "preview": record.preview,
         "provider_profile": record.provider_profile or "",
-        "runtime_profile": dict(record.runtime_profile),
+        "runtime_profile": _catalog_runtime_profile_payload(record.runtime_profile),
         "session_key": record.session_id,
         "source": "catalog",
         "started_at": record.created_at,
@@ -896,6 +939,23 @@ def _session_list_item(
         "title": record.title,
         "workspace_profile_hash": record.workspace_profile_hash or "",
     }
+
+
+def _catalog_runtime_profile_payload(runtime_profile: Mapping[str, Any]) -> dict[str, Any]:
+    payload = dict(runtime_profile)
+    preset = _non_empty_str(payload.get("preset"))
+    if preset is None:
+        return payload
+    migrated = migrate_preset_name(preset)
+    if migrated.legacy_preset is not None:
+        payload["preset"] = migrated.preset
+        payload["preset_legacy_name"] = migrated.legacy_preset
+        payload["preset_mapping_notes"] = [migrated.note] if migrated.note else []
+    if migrated.preset not in _CURATED_PRESETS:
+        payload["preset_disabled_reason"] = (
+            f"stored preset {preset} is not supported by this TUI/kernel contract"
+        )
+    return payload
 
 
 def _runtime_identity_summary(session: object) -> dict[str, Any]:
@@ -1171,17 +1231,21 @@ def _raygent_preset_descriptors() -> list[dict[str, Any]]:
         describe_preset = getattr(sdk_module, "describe_raygent_preset")
         resolve_preset = getattr(sdk_module, "resolve_raygent_preset")
         preset_options_type = getattr(sdk_module, "RaygentPresetOptions", None)
+        acknowledgements_type = getattr(sdk_module, "RaygentAcknowledgements", None)
     except (AttributeError, ModuleNotFoundError):
         return [_fallback_preset_descriptor(preset) for preset in sorted(_CURATED_PRESETS)]
 
     descriptors: list[dict[str, Any]] = []
     for preset in list_presets():
         preset_id = str(preset)
+        if preset_id not in _CURATED_PRESETS:
+            continue
         description = describe_preset(preset)
         descriptor = _descriptor_from_preset_description(preset_id, description)
         inspection_options = _descriptor_inspection_options(
             preset_id,
             preset_options_type=preset_options_type,
+            acknowledgements_type=acknowledgements_type,
         )
         try:
             resolution = resolve_preset(preset, options=inspection_options)
@@ -1192,14 +1256,14 @@ def _raygent_preset_descriptors() -> list[dict[str, Any]]:
             descriptor["compatible"] = True
             descriptor.update(_descriptor_resolution_facts(resolution))
 
-        if preset_id in _CURATED_PRESETS:
-            descriptor["supported"] = True
-            descriptor["create_flags"] = _PRESET_CREATE_FLAGS[preset_id]
-            if preset_id == "full_developer":
-                descriptor["requires_acknowledgement"] = True
-        else:
-            descriptor["supported"] = False
-            descriptor["disabled_reason"] = "not enabled in Raygent TUI yet"
+        descriptor["supported"] = True
+        descriptor["create_flags"] = _PRESET_CREATE_FLAGS[preset_id]
+        if preset_id == "developer":
+            descriptor["requires_acknowledgement"] = True
+            descriptor["acknowledgements"] = list(ACKNOWLEDGEMENT_NAMES)
+            descriptor["acknowledgement_descriptions"] = _acknowledgement_descriptions(
+                acknowledgements_type
+            )
 
         descriptors.append(_bounded_descriptor(descriptor))
 
@@ -1240,20 +1304,20 @@ def _descriptor_inspection_options(
     preset: str,
     *,
     preset_options_type: object,
+    acknowledgements_type: object | None = None,
 ) -> object | None:
     if not callable(preset_options_type):
         return None
-    if preset == "full_developer":
-        return preset_options_type(
-            allow_agents=True,
-            allow_filesystem_mutation=True,
-            allow_full_developer=True,
-            allow_mcp=True,
-            allow_shell=True,
-            allow_worktree=True,
+    if preset in {"developer", "full_agent"} and callable(acknowledgements_type):
+        acknowledgements = acknowledgements_type(
+            agents=True,
+            filesystem_mutation=True,
+            full_agent=preset == "full_agent",
+            mcp=True,
+            shell=True,
+            worktree=True,
         )
-    if preset == "repo_maintainer":
-        return preset_options_type(allow_filesystem_mutation=True)
+        return preset_options_type(acknowledgements=acknowledgements)
     return preset_options_type()
 
 
@@ -1266,14 +1330,36 @@ def _descriptor_resolution_facts(resolution: object) -> dict[str, Any]:
             getattr(resolution, "requires_explicit_permission_options", False)
         ),
         "resolved_capabilities": list(
-            getattr(resolution, "enabled_capabilities", ()) or ()
+            getattr(resolution, "wired", None)
+            or getattr(resolution, "enabled_capabilities", ())
+            or ()
         ),
         "resolved_required_options": list(
-            getattr(resolution, "required_options", ()) or ()
+            getattr(resolution, "requires_wiring", None)
+            or getattr(resolution, "required_options", ())
+            or ()
         ),
+        "recommended": list(getattr(resolution, "recommended", ()) or ()),
         "resolved_safety_notes": list(getattr(resolution, "safety_notes", ()) or ()),
         "tool_names": list(getattr(resolution, "tool_names", ()) or ()),
     }
+
+
+def _acknowledgement_descriptions(acknowledgements_type: object | None) -> dict[str, str]:
+    if not callable(acknowledgements_type):
+        return {}
+    try:
+        descriptions = getattr(acknowledgements_type(), "descriptions", {})
+    except Exception:
+        return {}
+    if not isinstance(descriptions, Mapping):
+        return {}
+    result: dict[str, str] = {}
+    for name in ACKNOWLEDGEMENT_NAMES:
+        value = descriptions.get(name)
+        if isinstance(value, str) and value.strip():
+            result[name] = value.strip()
+    return result
 
 
 def _preset_error_reason(exc: BaseException) -> str:
@@ -1296,6 +1382,14 @@ def _bounded_descriptor(descriptor: Mapping[str, Any]) -> dict[str, Any]:
             safe[key] = value
         elif isinstance(value, (list, tuple)):
             safe[key] = [_safe_descriptor_text(str(item))[:200] for item in value[:30]]
+        elif isinstance(value, Mapping):
+            safe[key] = {
+                _safe_descriptor_text(str(item_key))[:100]: _safe_descriptor_text(
+                    str(item_value)
+                )[:500]
+                for item_key, item_value in value.items()
+                if isinstance(item_key, str)
+            }
     return safe
 
 
@@ -1521,7 +1615,9 @@ def _provider_ref_from_mapping(spec: Mapping[str, Any]) -> str | None:
 
 
 def _preset_profile_from_params(params: Mapping[str, Any]) -> GatewayPresetProfile:
-    preset = _non_empty_str(params.get("preset"))
+    raw_preset = _non_empty_str(params.get("preset"))
+    preset_migration = migrate_preset_name(raw_preset) if raw_preset is not None else None
+    preset = preset_migration.preset if preset_migration is not None else None
     overlays = _preset_overlays_from_params(params.get("overlays"))
     safety_acknowledgements = _preset_options_from_params(params.get("preset_options"))
     if preset is None:
@@ -1535,22 +1631,34 @@ def _preset_profile_from_params(params: Mapping[str, Any]) -> GatewayPresetProfi
         choices = ", ".join(sorted(_CURATED_PRESETS))
         raise ValueError(f"Raygent preset must be one of: {choices}")
 
-    if preset == "full_developer":
-        missing = [
-            key
-            for key in _FULL_DEVELOPER_ACK_KEYS
-            if safety_acknowledgements.get(key) is not True
-        ]
-        if missing:
-            raise ValueError(
-                "Raygent preset 'full_developer' requires explicit preset_options: "
-                + ", ".join(missing)
-            )
+    mapping_notes: list[str] = []
+    if preset_migration and preset_migration.note:
+        mapping_notes.append(preset_migration.note)
+    if raw_preset == "full_developer":
+        merged = full_developer_acknowledgements()
+        merged.update(safety_acknowledgements)
+        safety_acknowledgements = merged
+    if safety_acknowledgements and preset != "developer":
+        raise ValueError("Raygent preset acknowledgements are only supported for developer")
+    if (
+        preset == "developer"
+        and safety_acknowledgements.get("shell") is True
+        and safety_acknowledgements.get("filesystem_mutation") is not True
+    ):
+        raise ValueError(
+            "Raygent developer shell acknowledgement requires filesystem_mutation"
+        )
 
     return GatewayPresetProfile(
         preset=preset,
         overlays=overlays,
         safety_acknowledgements=safety_acknowledgements,
+        legacy_preset=(
+            preset_migration.legacy_preset
+            if preset_migration is not None
+            else None
+        ),
+        mapping_notes=tuple(mapping_notes),
     )
 
 
@@ -1564,11 +1672,12 @@ def _preset_overlays_from_params(value: object) -> tuple[str, ...]:
     else:
         raise ValueError("Raygent preset overlays must be an array or comma string")
 
+    migrated = migrate_overlays(raw_values)
     overlays: list[str] = []
     for raw in raw_values:
         if not isinstance(raw, str):
             raise ValueError("Raygent preset overlays must be strings")
-        overlay = raw.strip()
+    for overlay in migrated.overlays:
         if not overlay:
             continue
         if overlay not in _SAFE_PRESET_OVERLAYS:
@@ -1584,22 +1693,33 @@ def _preset_options_from_params(value: object) -> dict[str, bool]:
         return {}
     if not isinstance(value, Mapping):
         raise ValueError("Raygent preset_options must be an object")
-    unknown = sorted(str(key) for key in value if key not in _FULL_DEVELOPER_ACK_KEYS)
+    raw_acknowledgements = value.get("acknowledgements")
+    nested_keys: set[str] = set()
+    if raw_acknowledgements is not None:
+        if not isinstance(raw_acknowledgements, Mapping):
+            raise ValueError("Raygent preset_options.acknowledgements must be an object")
+        nested_keys = {str(key) for key in raw_acknowledgements}
+    allowed = _ACKNOWLEDGEMENT_KEYS | _LEGACY_ACK_KEYS | {"acknowledgements"}
+    unknown = sorted(str(key) for key in value if key not in allowed)
+    unknown.extend(sorted(key for key in nested_keys if key not in _ACKNOWLEDGEMENT_KEYS))
     if unknown:
         raise ValueError(
             "Raygent preset_options contains unsupported field(s): "
             + ", ".join(unknown)
         )
 
-    options: dict[str, bool] = {}
-    for key in _FULL_DEVELOPER_ACK_KEYS:
-        if key not in value:
+    for key, raw in value.items():
+        if key == "acknowledgements":
             continue
-        raw = value[key]
-        if not isinstance(raw, bool):
+        if key in allowed and not isinstance(raw, bool):
             raise ValueError(f"Raygent preset_options.{key} must be a boolean")
-        options[key] = raw
-    return options
+    if isinstance(raw_acknowledgements, Mapping):
+        for key, raw in raw_acknowledgements.items():
+            if not isinstance(raw, bool):
+                raise ValueError(
+                    f"Raygent preset_options.acknowledgements.{key} must be a boolean"
+                )
+    return coerce_acknowledgements(value)
 
 
 def _validate_runtime_profile_preset_boundary(
@@ -1692,15 +1812,23 @@ def _raygent_preset_options(
             "raygent_harness.sdk is required for Raygent preset options"
         ) from exc
     options_type = getattr(sdk_module, "RaygentPresetOptions", None)
+    acknowledgements_type = getattr(sdk_module, "RaygentAcknowledgements", None)
     if not callable(options_type):
         raise ValueError("raygent_harness.sdk does not expose RaygentPresetOptions")
+    if not callable(acknowledgements_type):
+        raise ValueError("raygent_harness.sdk does not expose RaygentAcknowledgements")
 
+    acknowledgement_values = {
+        name: bool(preset_profile.safety_acknowledgements.get(name))
+        for name in ACKNOWLEDGEMENT_NAMES
+    }
     kwargs: dict[str, object] = {
         "project_root": cwd,
-        **dict(preset_profile.safety_acknowledgements),
+        "acknowledgements": acknowledgements_type(**acknowledgement_values),
+        "enable_compaction": True,
+        "enable_runtime_events": True,
+        "enable_session_index": True,
     }
-    if preset_profile.preset in _PRESETS_WITH_TASK_OUTPUT_DIR:
-        kwargs["task_output_dir"] = Path(cwd).expanduser() / ".raygent" / "task-output"
     return options_type(**kwargs)
 
 
@@ -1746,6 +1874,12 @@ def _session_params_with_workspace_defaults(
         applied_profile_preset = True
     if applied_profile_preset and "overlays" not in merged and "overlays" in defaults:
         merged["overlays"] = defaults["overlays"]
+    if (
+        applied_profile_preset
+        and "preset_options" not in merged
+        and "preset_options" in defaults
+    ):
+        merged["preset_options"] = defaults["preset_options"]
 
     if (
         "runtime_profile" in defaults

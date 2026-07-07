@@ -167,7 +167,9 @@ export interface SessionInfo {
     permission_mode?: string
     preset?: string
     preset_capabilities?: string[]
-    preset_options?: Record<string, boolean>
+    preset_options?: {
+      acknowledgements?: Record<string, boolean>
+    }
     preset_overlays?: string[]
     tools?: string
   }

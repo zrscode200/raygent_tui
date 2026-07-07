@@ -48,20 +48,71 @@ class SessionRecoveryPlannerTests(unittest.TestCase):
             payload = plan.payload()
 
             self.assertTrue(plan.recoverable)
-            self.assertEqual(plan.status, "recoverable")
+            self.assertEqual(plan.status, "recoverable_with_warnings")
             self.assertEqual(payload["session_id"], "session-1")
             self.assertEqual(payload["create_params"]["model"], "deepseek-v4-flash")
             self.assertEqual(payload["create_params"]["provider_profile"], "deepseek")
-            self.assertEqual(payload["create_params"]["preset"], "long_running_task")
+            self.assertEqual(payload["create_params"]["preset"], "durable_session")
             self.assertEqual(
                 payload["create_params"]["overlays"],
-                ["task_output", "recovery"],
+                ["task_output", "session_index"],
+            )
+            self.assertIn(
+                "legacy preset long_running_task mapped to durable_session",
+                plan.warnings,
             )
             self.assertTrue(payload["transcript"]["available"])
             self.assertEqual(payload["transcript"]["message_count"], 2)
             self.assertTrue(payload["transcript"]["runtime_session_id_present"])
             self.assertTrue(payload["transcript"]["path_present"])
             self.assertNotIn(str(root), str(payload))
+
+    def test_legacy_full_developer_catalog_session_recovers_with_acks(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_transcript(
+                root,
+                "full-dev-session",
+                (_message_entry("m1", "full-dev-session", "user", "hello"),),
+            )
+            record = new_catalog_record(
+                session_id="full-dev-session",
+                model="raygent-gateway-fake",
+                provider_profile="custom",
+                runtime_profile={
+                    "preset": "full_developer",
+                    "preset_capabilities": ["project_tools", "shell"],
+                    "preset_options": {"allow_shell": True},
+                    "tools": "project",
+                },
+            )
+
+            plan = asyncio.run(plan_session_recovery(record, workspace_root=root))
+            payload = plan.payload()
+
+            self.assertTrue(plan.recoverable)
+            self.assertEqual(plan.status, "recoverable_with_warnings")
+            self.assertEqual(payload["create_params"]["preset"], "developer")
+            self.assertEqual(
+                payload["create_params"]["preset_options"],
+                {
+                    "acknowledgements": {
+                        "agents": True,
+                        "filesystem_mutation": True,
+                        "mcp": True,
+                        "shell": True,
+                        "worktree": True,
+                    }
+                },
+            )
+            self.assertIn(
+                "legacy preset full_developer mapped to developer",
+                plan.warnings,
+            )
+            self.assertIn(
+                "developer recovery requires the permission bridge and explicit safety acknowledgement",
+                plan.warnings,
+            )
 
     def test_missing_transcript_is_not_recoverable(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

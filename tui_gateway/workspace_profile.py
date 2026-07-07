@@ -13,6 +13,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from tui_gateway.preset_migration import (
+    CURATED_PRESETS,
+    acknowledgement_payload,
+    full_developer_acknowledgements,
+    migrate_overlays,
+    migrate_preset_name,
+)
+
 PROFILE_RELATIVE_PATH = Path(".raygent") / "project.toml"
 
 _TOP_LEVEL_SECTIONS = frozenset({"agents", "runtime", "session", "skills", "workspace"})
@@ -30,9 +38,9 @@ _RUNTIME_KEYS = frozenset(
     }
 )
 _PROVIDER_PROFILES = frozenset({"anthropic", "custom", "deepseek", "openai"})
-_PROFILE_PRESETS = frozenset({"chat", "long_running_task"})
+_PROFILE_PRESETS = CURATED_PRESETS
 _OVERLAYS = frozenset(
-    {"compaction", "observability", "recovery", "task_output", "transcripts"}
+    {"artifacts", "compaction", "events", "session_index", "task_output", "transcripts"}
 )
 _TOOLS = frozenset({"file", "none", "project"})
 _CONTEXTS = frozenset({"environment", "none", "project"})
@@ -175,8 +183,20 @@ def _parse_profile(raw: Mapping[str, object]) -> _ParsedProfile:
         errors,
     )
     model = _optional_str(session.get("model"), "session.model", errors)
-    preset = _choice(session.get("preset"), "session.preset", _PROFILE_PRESETS, errors)
-    overlays = _string_list(session.get("overlays"), "session.overlays", _OVERLAYS, errors)
+    preset, preset_legacy = _preset_choice(
+        session.get("preset"),
+        "session.preset",
+        _PROFILE_PRESETS,
+        errors,
+        warnings,
+    )
+    overlays = _string_list(
+        session.get("overlays"),
+        "session.overlays",
+        _OVERLAYS,
+        errors,
+        warnings,
+    )
     runtime_profile = _runtime_profile(runtime, errors, warnings)
 
     if provider_profile is not None:
@@ -185,6 +205,10 @@ def _parse_profile(raw: Mapping[str, object]) -> _ParsedProfile:
         session_defaults["model"] = model
     if preset is not None:
         session_defaults["preset"] = preset
+        if preset_legacy == "full_developer":
+            session_defaults["preset_options"] = acknowledgement_payload(
+                full_developer_acknowledgements()
+            )
     if overlays:
         session_defaults["overlays"] = list(overlays)
         if preset is None:
@@ -286,11 +310,32 @@ def _choice(
     return normalized
 
 
+def _preset_choice(
+    value: object,
+    field: str,
+    allowed: frozenset[str],
+    errors: list[str],
+    warnings: list[str],
+) -> tuple[str | None, str | None]:
+    normalized = _optional_str(value, field, errors)
+    if normalized is None:
+        return None, None
+    migration = migrate_preset_name(normalized)
+    if migration.note:
+        warnings.append(migration.note)
+    if migration.preset not in allowed:
+        choices = ", ".join(sorted(allowed))
+        errors.append(f"{field} must be one of: {choices}")
+        return None, None
+    return migration.preset, migration.legacy_preset
+
+
 def _string_list(
     value: object,
     field: str,
     allowed: frozenset[str],
     errors: list[str],
+    warnings: list[str],
 ) -> tuple[str, ...]:
     if value is None:
         return ()
@@ -299,7 +344,12 @@ def _string_list(
         return ()
     items: list[str] = []
     for index, item in enumerate(value):
-        normalized = _choice(item, f"{field}[{index}]", allowed, errors)
+        if not isinstance(item, str):
+            errors.append(f"{field}[{index}] must be a string")
+            continue
+        migrated = migrate_overlays((item,))
+        warnings.extend(migrated.notes)
+        normalized = _choice(migrated.overlays[0] if migrated.overlays else item, f"{field}[{index}]", allowed, errors)
         if normalized is not None:
             items.append(normalized)
     return tuple(items)

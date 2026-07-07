@@ -13,6 +13,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from tui_gateway.preset_migration import (
+    CURATED_PRESETS,
+    acknowledgement_payload,
+    coerce_acknowledgements,
+    full_developer_acknowledgements,
+    migrate_overlays,
+    migrate_preset_name,
+)
 from tui_gateway.session_catalog import SessionCatalogRecord
 
 _TRANSCRIPT_RELATIVE_DIR = Path(".raygent") / "transcripts"
@@ -109,16 +117,34 @@ def _create_params_from_catalog(
     runtime_profile = dict(record.runtime_profile)
     preset = _str_or_none(runtime_profile.get("preset"))
     if preset:
-        params["preset"] = preset
-        overlays = _string_list(runtime_profile.get("preset_overlays"))
-        if overlays:
-            params["overlays"] = overlays
-        preset_options = _mapping_or_none(runtime_profile.get("preset_options"))
-        if preset_options:
-            params["preset_options"] = dict(preset_options)
-        if preset == "full_developer":
+        migration = migrate_preset_name(preset)
+        if migration.preset not in CURATED_PRESETS:
             warnings.append(
-                "full_developer recovery requires the permission bridge and explicit safety acknowledgement"
+                f"stored preset {preset} cannot be recovered by this TUI/kernel contract"
+            )
+            return _json_mapping(params)
+        if migration.note:
+            warnings.append(migration.note)
+        params["preset"] = migration.preset
+        overlays = _string_list(runtime_profile.get("preset_overlays"))
+        overlay_migration = migrate_overlays(overlays)
+        warnings.extend(overlay_migration.notes)
+        if overlays:
+            params["overlays"] = list(overlay_migration.overlays)
+        preset_options = _mapping_or_none(runtime_profile.get("preset_options"))
+        acknowledgements = coerce_acknowledgements(preset_options)
+        if preset == "full_developer":
+            merged = full_developer_acknowledgements()
+            merged.update(acknowledgements)
+            acknowledgements = merged
+        if acknowledgements:
+            params["preset_options"] = acknowledgement_payload(acknowledgements)
+        if migration.preset == "developer" and (
+            acknowledgements.get("filesystem_mutation") is True
+            or acknowledgements.get("shell") is True
+        ):
+            warnings.append(
+                "developer recovery requires the permission bridge and explicit safety acknowledgement"
             )
     else:
         manual_profile = {

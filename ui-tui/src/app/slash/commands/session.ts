@@ -24,7 +24,17 @@ import type { SlashCommand, SlashRunCtx } from '../types.js'
 
 const TUI_SESSION_MODEL_RE = new RegExp(`(?:^|\\s)${TUI_SESSION_MODEL_FLAG}(?:\\s|$)`)
 const TUI_SESSION_STRIP_RE = new RegExp(`\\s*${TUI_SESSION_MODEL_FLAG}\\b\\s*`, 'g')
-const TUI_CREATE_VALUE_FLAGS = new Set(['--context', '--overlay', '--overlays', '--permission-mode', '--preset', '--tools'])
+const TUI_CREATE_VALUE_FLAGS = new Set([
+  '--ack',
+  '--acknowledge',
+  '--acknowledgement',
+  '--context',
+  '--overlay',
+  '--overlays',
+  '--permission-mode',
+  '--preset',
+  '--tools'
+])
 const TUI_CREATE_BOOL_FLAGS = new Set([
   '--allow-agents',
   '--allow-filesystem-mutation',
@@ -173,8 +183,8 @@ const presetAgentCreateParams = (arg: string, ctx: SlashRunCtx): SessionCreatePa
     throw new Error('/preset_agent only changes the Raygent preset; use /model or /sessions +new for provider/runtime changes')
   }
 
-  if (params.preset === 'full_developer' && params.preset_options?.allow_full_developer !== true) {
-    throw new Error('full_developer requires picker acknowledgement; run /preset_agent and confirm the preset')
+  if (params.preset === 'full_developer') {
+    throw new Error('full_developer was replaced by developer; run /preset_agent and select Developer')
   }
 
   const info = ctx.ui.info

@@ -118,13 +118,13 @@ describe('branding MCP headline count', () => {
 })
 
 describe('branding Raygent preset summary', () => {
-  it('summarizes long-running task capability truth in the intro panel', async () => {
+  it('summarizes durable session capability truth in the intro panel', async () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
-        context: 'project',
-        preset: 'long_running_task',
-        preset_capabilities: ['transcripts', 'task_output', 'compaction', 'recovery'],
+        context: 'none',
+        preset: 'durable_session',
+        preset_capabilities: ['transcripts', 'artifacts', 'compaction', 'session_index'],
         preset_overlays: ['task_output'],
         tools: 'none'
       }
@@ -132,28 +132,47 @@ describe('branding Raygent preset summary', () => {
 
     const frame = await renderFooter(info)
 
-    expect(presetDisplayName(info.runtime_profile.preset)).toBe('Long-running task')
-    expect(presetCapabilityLines(info)).toContain('active: no tools · project context')
-    expect(presetCapabilityLines(info)).toContain('capabilities: transcripts · task output · compaction · recovery')
+    expect(presetDisplayName(info.runtime_profile.preset)).toBe('Durable session')
+    expect(presetCapabilityLines(info)).toContain('active: no tools · no project context')
+    expect(presetCapabilityLines(info)).toContain('capabilities: transcripts · artifacts · compaction · session index')
     expect(frame).toContain('Raygent Preset')
-    expect(frame).toContain('Long-running task')
+    expect(frame).toContain('Durable session')
     expect(frame).toContain('capabilities: transcripts')
     expect(frame).toContain('file: read_file')
     expect(frame).not.toContain('concrete tool inventory is not exposed yet')
   })
 
-  it('does not expose raw full-developer acknowledgement field names', async () => {
+  it('summarizes developer read-only floor distinctly from no tools', async () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
-        preset: 'full_developer',
+        context: 'project',
+        preset: 'developer',
+        preset_capabilities: ['readonly_tools', 'project_context', 'transcripts'],
+        tools: 'readonly'
+      }
+    } satisfies SessionInfo
+
+    const frame = await renderFooter(info)
+
+    expect(presetCapabilityLines(info)).toContain('active: read-only tools · project context')
+    expect(frame).toContain('Developer')
+    expect(frame).toContain('active: read-only tools')
+  })
+
+  it('does not expose raw developer acknowledgement field names', async () => {
+    const info = {
+      ...baseInfo([]),
+      runtime_profile: {
+        preset: 'developer',
         preset_options: {
-          allow_agents: true,
-          allow_filesystem_mutation: true,
-          allow_full_developer: true,
-          allow_mcp: true,
-          allow_shell: true,
-          allow_worktree: true
+          acknowledgements: {
+            agents: true,
+            filesystem_mutation: true,
+            mcp: true,
+            shell: true,
+            worktree: true
+          }
         }
       }
     } satisfies SessionInfo
@@ -163,9 +182,9 @@ describe('branding Raygent preset summary', () => {
     expect(presetCapabilityLines(info)).toContain(
       'safety: explicit acknowledgements supplied'
     )
-    expect(frame).toContain('Full developer')
+    expect(frame).toContain('Developer')
     expect(frame).toContain('safety: explicit acknowledgements supplied')
-    expect(frame).not.toContain('allow_shell')
+    expect(frame).not.toContain('filesystem_mutation')
     expect(frame).not.toContain('allow_full_developer')
   })
 
@@ -196,15 +215,16 @@ describe('branding Raygent preset summary', () => {
       ...baseInfo([]),
       runtime_profile: {
         context: 'project',
-        preset: 'full_developer',
-        preset_capabilities: ['project_tools', 'transcripts', 'task_output'],
+        preset: 'developer',
+        preset_capabilities: ['project_tools', 'transcripts', 'artifacts'],
         preset_options: {
-          allow_agents: true,
-          allow_filesystem_mutation: true,
-          allow_full_developer: true,
-          allow_mcp: true,
-          allow_shell: true,
-          allow_worktree: true
+          acknowledgements: {
+            agents: true,
+            filesystem_mutation: true,
+            mcp: true,
+            shell: true,
+            worktree: true
+          }
         },
         tools: 'project'
       },
@@ -214,7 +234,7 @@ describe('branding Raygent preset summary', () => {
     const frame = await renderFooter(info)
 
     expect(presetToolFallbackLines(info)).toContain('preset tool profile: project tools')
-    expect(frame).toContain('Full developer')
+    expect(frame).toContain('Developer')
     expect(frame).toContain('preset tool profile: project tools')
     expect(frame).toContain('concrete tool inventory is not exposed yet')
     expect(frame).toContain('capabilities: project tools')

@@ -169,20 +169,23 @@ export interface SessionCreateParams {
 export type RaygentPreset = string
 
 export type RaygentPresetOverlay =
+  | 'artifacts'
   | 'compaction'
-  | 'observability'
-  | 'recovery'
+  | 'events'
+  | 'session_index'
   | 'task_output'
   | 'transcripts'
 
 export interface RaygentPresetOptions {
-  allow_agents?: boolean
-  allow_filesystem_mutation?: boolean
-  allow_full_developer?: boolean
-  allow_mcp?: boolean
-  allow_shell?: boolean
-  allow_worktree?: boolean
+  acknowledgements?: Partial<Record<RaygentAcknowledgementName, boolean>>
 }
+
+export type RaygentAcknowledgementName =
+  | 'agents'
+  | 'filesystem_mutation'
+  | 'mcp'
+  | 'shell'
+  | 'worktree'
 
 export interface RaygentPresetDescriptor {
   capabilities?: string[]
@@ -202,6 +205,9 @@ export interface RaygentPresetDescriptor {
   resolved_capabilities?: string[]
   resolved_required_options?: string[]
   resolved_safety_notes?: string[]
+  acknowledgement_descriptions?: Partial<Record<RaygentAcknowledgementName, string>>
+  acknowledgements?: RaygentAcknowledgementName[]
+  recommended?: string[]
   safety_notes?: string[]
   source?: string
   summary?: string
@@ -216,7 +222,7 @@ export interface SessionRuntimeProfile {
   enable_goal_runtime?: boolean
   goal_runtime_install_on_create?: boolean
   permission_mode?: 'acceptEdits' | 'default' | 'dontAsk' | 'plan'
-  tools?: 'file' | 'none' | 'project'
+  tools?: 'file' | 'none' | 'project' | 'readonly'
 }
 
 export interface SessionCreateResponse {
