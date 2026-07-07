@@ -200,10 +200,27 @@ class FakePermissionContext:
 
 
 @dataclass(frozen=True)
+class FakePermissionRuleSuggestion:
+    tool_name: str = "Write"
+    rule_content: str | None = "README.md"
+
+
+@dataclass(frozen=True)
+class FakeAddPermissionRulesSuggestion:
+    rules: tuple[FakePermissionRuleSuggestion, ...]
+    type: str = "addRules"
+
+
+def _write_rule_suggestions() -> tuple[FakeAddPermissionRulesSuggestion, ...]:
+    return (FakeAddPermissionRulesSuggestion(rules=(FakePermissionRuleSuggestion(),)),)
+
+
+@dataclass(frozen=True)
 class FakePermissionAskDecision:
     message: str = "Permission required to use Write."
     blocked_path: str | None = "README.md"
     behavior: str = "ask"
+    suggestions: tuple[object, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -240,7 +257,7 @@ class PermissionAskingSession(FakeRaygentSession):
                 input=FakePermissionInput(),
                 tool_use_context=FakeToolUseContext(session_id=self.session_id),
                 permission_context=FakePermissionContext(),
-                decision=FakePermissionAskDecision(),
+                decision=FakePermissionAskDecision(suggestions=_write_rule_suggestions()),
                 description="Write README.md",
                 tool_use_id="tool-use-1",
             )
@@ -1743,12 +1760,14 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
 
         def fake_create_raygent(**kwargs: Any) -> PermissionAskingSession:
             captured.update(kwargs)
-            return PermissionAskingSession(
+            session = PermissionAskingSession(
                 permission_handler=kwargs["permission_handler"],
                 session_id=str(kwargs["session_id"]),
                 model=str(kwargs["model"]),
                 cwd=str(kwargs["cwd"]),
             )
+            captured["session"] = session
+            return session
 
         server = GatewayServer(
             event_sink=frames.append,
@@ -1790,8 +1809,19 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(payload["request_id"], "tool-use-1")
         self.assertEqual(payload["command"], "Write README.md")
         self.assertEqual(payload["description"], "Write README.md")
-        self.assertFalse(payload["allow_permanent"])
-        self.assertFalse(payload["allow_session"])
+        self.assertTrue(payload["allow_permanent"])
+        self.assertTrue(payload["allow_session"])
+        self.assertEqual(
+            [choice["id"] for choice in payload["choices"]],
+            [
+                "once",
+                "session",
+                "always",
+                "deny",
+                "deny_always",
+                "deny_with_feedback",
+            ],
+        )
 
         decision = server.dispatch(
             {
@@ -1808,9 +1838,71 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         completed = _wait_for_response(frames, 2)
 
         self.assertEqual(decision["result"]["decision"], "allow")
-        self.assertEqual(decision["result"]["scope"], "current_request")
-        self.assertIn("current-request only", decision["result"]["warning"])
+        self.assertEqual(decision["result"]["reply_kind"], "allow_session")
+        self.assertEqual(decision["result"]["scope"], "session")
         self.assertEqual(completed["result"]["result"], "permission resolved")
+        received = captured["session"].decisions[0]
+        reply = getattr(received, "permission_reply", None)
+        self.assertEqual(getattr(reply, "kind", None), "allow_session")
+        self.assertEqual(getattr(reply, "rules", ())[0].tool_name, "Write")
+        self.assertEqual(getattr(reply, "rules", ())[0].rule_content, "README.md")
+
+    def test_permission_bridge_requires_suggested_rules_for_durable_choices(self) -> None:
+        frames: list[dict[str, Any]] = []
+
+        async def run() -> None:
+            bridge = GatewayPermissionBridge(
+                lambda event_type, payload, session_id: frames.append(
+                    event_frame(event_type, payload, session_id=session_id)
+                )
+            )
+            request = FakePermissionRequest(
+                tool=FakePermissionTool(),
+                input=FakePermissionInput(),
+                tool_use_context=FakeToolUseContext(session_id="session-permission"),
+                permission_context=FakePermissionContext(),
+                decision=FakePermissionAskDecision(),
+                description="Write README.md",
+                tool_use_id="tool-use-1",
+            )
+            task = asyncio.create_task(bridge.ask(request))
+            try:
+                while not frames:
+                    await asyncio.sleep(0.01)
+                payload = frames[0]["params"]["payload"]
+
+                self.assertFalse(payload["allow_permanent"])
+                self.assertFalse(payload["allow_session"])
+                self.assertEqual(
+                    [choice["id"] for choice in payload["choices"]],
+                    ["once", "deny", "deny_with_feedback"],
+                )
+                with self.assertRaisesRegex(ValueError, "not available"):
+                    bridge.respond(
+                        {
+                            "choice": "session",
+                            "request_id": "tool-use-1",
+                            "session_id": "session-permission",
+                        }
+                    )
+                self.assertEqual(bridge.pending_count, 1)
+
+                bridge.respond(
+                    {
+                        "choice": "once",
+                        "request_id": "tool-use-1",
+                        "session_id": "session-permission",
+                    }
+                )
+                decision = await task
+            finally:
+                bridge.close()
+
+            reply = getattr(decision, "permission_reply", None)
+            self.assertEqual(getattr(reply, "kind", None), "allow_once")
+            self.assertEqual(getattr(reply, "rules", ()), ())
+
+        asyncio.run(run())
 
     def test_approval_respond_reports_missing_pending_request(self) -> None:
         server = GatewayServer()
@@ -1826,6 +1918,148 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
 
         self.assertEqual(result["error"]["code"], -32004)
         self.assertIn("no pending approval request", result["error"]["message"])
+
+    def test_approval_invalid_response_keeps_pending_request(self) -> None:
+        frames: list[dict[str, Any]] = []
+
+        async def run() -> None:
+            bridge = GatewayPermissionBridge(
+                lambda event_type, payload, session_id: frames.append(
+                    event_frame(event_type, payload, session_id=session_id)
+                )
+            )
+            request = FakePermissionRequest(
+                tool=FakePermissionTool(),
+                input=FakePermissionInput(),
+                tool_use_context=FakeToolUseContext(session_id="session-permission"),
+                permission_context=FakePermissionContext(),
+                decision=FakePermissionAskDecision(),
+                description="Write README.md",
+                tool_use_id="tool-use-1",
+            )
+            task = asyncio.create_task(bridge.ask(request))
+            try:
+                while not frames:
+                    await asyncio.sleep(0.01)
+
+                with self.assertRaisesRegex(ValueError, "requires feedback"):
+                    bridge.respond(
+                        {
+                            "choice": "deny_with_feedback",
+                            "request_id": "tool-use-1",
+                            "session_id": "session-permission",
+                        }
+                    )
+
+                self.assertEqual(bridge.pending_count, 1)
+                bridge.respond(
+                    {
+                        "choice": "deny_with_feedback",
+                        "feedback": "Please narrow the target file.",
+                        "request_id": "tool-use-1",
+                        "session_id": "session-permission",
+                    }
+                )
+                decision = await task
+            finally:
+                bridge.close()
+
+            reply = getattr(decision, "permission_reply", None)
+            self.assertEqual(getattr(reply, "kind", None), "deny_with_feedback")
+            self.assertEqual(getattr(reply, "feedback", None), "Please narrow the target file.")
+
+        asyncio.run(run())
+
+    def test_permission_rule_rpc_reads_kernel_policy_store(self) -> None:
+        from raygent_harness.services.permission_records import PermissionPolicyRecord
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            bridge = GatewayPermissionBridge()
+            captured: dict[str, Any] = {}
+
+            def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+                session = FakeRaygentSession(
+                    session_id=str(kwargs["session_id"]),
+                    model=str(kwargs["model"]),
+                    cwd=str(kwargs["cwd"]),
+                )
+                session.deps = SimpleNamespace(
+                    permission_policy_store=None,
+                    permission_request_store=None,
+                )
+                captured["session"] = session
+                return session
+
+            server = GatewayServer(
+                permission_bridge=bridge,
+                session_manager=GatewaySessionManager(
+                    create_raygent=fake_create_raygent,
+                    permission_handler=bridge,
+                ),
+            )
+            self.addCleanup(server.close)
+            create = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "model": "demo-model",
+                        "runtime_profile": {"tools": "project"},
+                        "session_id": "session-permission-rules",
+                    },
+                }
+            )
+
+            self.assertEqual(create["result"]["session_id"], "session-permission-rules")
+            session = captured["session"]
+            policy_store = session.deps.permission_policy_store
+            self.assertIsNotNone(policy_store)
+            self.assertIsNotNone(session.deps.permission_request_store)
+            self.assertIn(".raygent/permission-records", str(policy_store.base_dir))
+            asyncio.run(
+                policy_store.save_rule(
+                    PermissionPolicyRecord(
+                        session_id="session-permission-rules",
+                        scope="session",
+                        behavior="allow",
+                        rule="Write(README.md)",
+                    )
+                )
+            )
+
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "permission.rules",
+                    "params": {"session_id": "session-permission-rules"},
+                }
+            )
+
+        result = response["result"]
+        self.assertTrue(result["enabled"])
+        self.assertFalse(result["revoke_supported"])
+        self.assertEqual(result["rules"][0]["behavior"], "allow")
+        self.assertEqual(result["rules"][0]["rule"], "Write(README.md)")
+
+    def test_permission_rule_revoke_reports_kernel_limitation(self) -> None:
+        server = GatewayServer()
+        self.addCleanup(server.close)
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "permission.rule.revoke",
+                "params": {"policy_id": "permpol_1"},
+            }
+        )
+
+        self.assertFalse(response["result"]["ok"])
+        self.assertFalse(response["result"]["supported"])
+        self.assertIn("does not expose revoke", response["result"]["message"])
 
     def test_permission_bridge_keeps_duplicate_request_ids_unique(self) -> None:
         frames: list[dict[str, Any]] = []

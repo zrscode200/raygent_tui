@@ -771,14 +771,42 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         // Only an explicit false (tirith warning) drops the permanent-allow option.
         const allowPermanent = ev.payload.allow_permanent !== false
         const allowSession = ev.payload.allow_session !== false
+        const choices = Array.isArray(ev.payload.choices)
+          ? ev.payload.choices
+              .map(choice =>
+                choice && typeof choice === 'object'
+                  ? {
+                      id: String(choice.id ?? ''),
+                      kind: choice.kind ? String(choice.kind) : undefined,
+                      label: String(choice.label ?? choice.id ?? ''),
+                      requiresFeedback: choice.requires_feedback === true || choice.requiresFeedback === true,
+                      ruleCount: typeof choice.rule_count === 'number' ? choice.rule_count : undefined,
+                      rules: Array.isArray(choice.rules) ? choice.rules.map(String) : undefined,
+                      scope: choice.scope ? String(choice.scope) : undefined
+                    }
+                  : null
+              )
+              .filter((choice): choice is NonNullable<typeof choice> => Boolean(choice?.id && choice.label))
+          : undefined
+        const approval = {
+          allowPermanent,
+          allowSession,
+          choices,
+          command: String(ev.payload.command ?? ''),
+          description,
+          requestId: ev.payload.request_id ? String(ev.payload.request_id) : undefined
+        }
 
-        patchOverlayState({
-          approval: {
-            allowPermanent,
-            allowSession,
-            command: String(ev.payload.command ?? ''),
-            description,
-            requestId: ev.payload.request_id ? String(ev.payload.request_id) : undefined
+        patchOverlayState(state => {
+          if (!state.approval) {
+            return { ...state, approval }
+          }
+          const approvalQueue = [...state.approvalQueue, approval]
+
+          return {
+            ...state,
+            approval: { ...state.approval, queueDepth: approvalQueue.length },
+            approvalQueue
           }
         })
         setStatus('approval needed')

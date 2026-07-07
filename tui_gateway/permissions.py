@@ -9,21 +9,34 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Any
 
 PermissionEventSink = Callable[[str, Mapping[str, Any], str | None], None]
 
-_ALLOW_CHOICES = frozenset({"allow", "always", "once", "session"})
-_DENY_CHOICES = frozenset({"deny", "no"})
+_CHOICE_ALIASES = {
+    "allow": "once",
+    "always": "always",
+    "deny": "deny",
+    "deny-always": "deny_always",
+    "deny-with-feedback": "deny_with_feedback",
+    "deny_always": "deny_always",
+    "deny_with_feedback": "deny_with_feedback",
+    "feedback": "deny_with_feedback",
+    "no": "deny",
+    "once": "once",
+    "session": "session",
+}
 _TEXT_LIMIT = 500
+_FEEDBACK_LIMIT = 1000
 
 
 @dataclass(frozen=True)
 class _FallbackAllowDecision:
     decision_reason: object | None = None
     updated_input: Mapping[str, Any] | None = None
+    permission_reply: object | None = None
     behavior: str = "allow"
 
 
@@ -31,6 +44,7 @@ class _FallbackAllowDecision:
 class _FallbackDenyDecision:
     message: str
     decision_reason: object
+    permission_reply: object | None = None
     behavior: str = "deny"
 
 
@@ -40,12 +54,57 @@ class _FallbackDecisionReason:
     type: str = "other"
 
 
+@dataclass(frozen=True)
+class _FallbackPermissionReply:
+    kind: str
+    rules: tuple[object, ...] = ()
+    feedback: str | None = None
+
+
+@dataclass(frozen=True)
+class _FallbackPermissionRuleValue:
+    tool_name: str
+    rule_content: str | None = None
+
+
+@dataclass(frozen=True)
+class _PermissionChoice:
+    id: str
+    label: str
+    reply_kind: str
+    decision: str
+    scope: str
+    rules: tuple[object, ...] = ()
+    requires_feedback: bool = False
+
+    def payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "id": self.id,
+            "kind": self.reply_kind,
+            "label": self.label,
+            "scope": self.scope,
+        }
+        if self.requires_feedback:
+            payload["requires_feedback"] = True
+        if self.rules:
+            payload["rule_count"] = len(self.rules)
+            payload["rules"] = [_rule_value_to_string(rule) for rule in self.rules[:8]]
+        return payload
+
+
+@dataclass(frozen=True)
+class _PermissionResponse:
+    choice: str
+    feedback: str | None = None
+
+
 @dataclass
 class _PendingPermission:
     request_id: str
     session_id: str | None
+    choices: Mapping[str, _PermissionChoice]
     loop: asyncio.AbstractEventLoop
-    future: asyncio.Future[str]
+    future: asyncio.Future[_PermissionResponse]
 
 
 class GatewayPermissionBridge:
@@ -66,59 +125,75 @@ class GatewayPermissionBridge:
         loop = asyncio.get_running_loop()
         request_id = _request_id(request, self._next_sequence())
         session_id = _request_session_id(request)
-        future: asyncio.Future[str] = loop.create_future()
+        choices = _permission_choices(request)
+        future: asyncio.Future[_PermissionResponse] = loop.create_future()
         with self._lock:
             request_id = self._unique_request_id_locked(request_id)
             pending = _PendingPermission(
                 request_id=request_id,
                 session_id=session_id,
+                choices=choices,
                 loop=loop,
                 future=future,
             )
             self._pending[request_id] = pending
 
-        self._emit_request(request, request_id=request_id, session_id=session_id)
+        self._emit_request(
+            request,
+            request_id=request_id,
+            session_id=session_id,
+            choices=choices,
+        )
         try:
-            choice = await future
+            response = await future
         finally:
             with self._lock:
                 self._pending.pop(request_id, None)
-        return _decision_for_choice(choice)
+        return _decision_for_response(response, pending.choices)
 
     def respond(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
         choice = _choice(params.get("choice"))
+        feedback = _feedback(params.get("feedback"))
         request_id = _str(params.get("request_id"))
         session_id = _str(params.get("session_id"))
 
         with self._lock:
-            pending = self._pending.pop(request_id, None) if request_id else None
+            pending = self._pending.get(request_id) if request_id else None
             if pending is None and request_id is None:
                 pending = self._single_pending_for_session(session_id)
-                if pending is not None:
-                    self._pending.pop(pending.request_id, None)
 
-        if pending is None:
-            target = request_id or session_id or "request"
-            raise LookupError(f"no pending approval request for {target}")
+            if pending is None:
+                target = request_id or session_id or "request"
+                raise LookupError(f"no pending approval request for {target}")
+            if choice not in pending.choices:
+                raise ValueError(
+                    "approval choice is not available for this request: "
+                    f"{choice}"
+                )
+            selected = pending.choices[choice]
+            if selected.requires_feedback and not feedback:
+                raise ValueError("approval choice requires feedback")
+
+            self._pending.pop(pending.request_id, None)
 
         def resolve() -> None:
             if not pending.future.done():
-                pending.future.set_result(choice)
+                pending.future.set_result(
+                    _PermissionResponse(choice=choice, feedback=feedback)
+                )
 
         pending.loop.call_soon_threadsafe(resolve)
-        decision = "deny" if choice in _DENY_CHOICES else "allow"
         response: dict[str, Any] = {
             "choice": choice,
-            "decision": decision,
+            "decision": selected.decision,
             "ok": True,
+            "reply_kind": selected.reply_kind,
             "request_id": pending.request_id,
-            "scope": "current_request",
+            "scope": selected.scope,
         }
-        if decision == "allow" and choice != "once":
-            response["warning"] = (
-                "approval is current-request only; durable rule persistence is staged"
-            )
+        if selected.rules:
+            response["rule_count"] = len(selected.rules)
         return response
 
     def close(self) -> None:
@@ -157,17 +232,23 @@ class GatewayPermissionBridge:
         *,
         request_id: str,
         session_id: str | None,
+        choices: Mapping[str, _PermissionChoice],
     ) -> None:
         if self._event_sink is None:
             return
         self._event_sink(
             "approval.request",
-            _approval_payload(request, request_id=request_id),
+            _approval_payload(request, request_id=request_id, choices=choices),
             session_id,
         )
 
 
-def _approval_payload(request: object, *, request_id: str) -> dict[str, Any]:
+def _approval_payload(
+    request: object,
+    *,
+    request_id: str,
+    choices: Mapping[str, _PermissionChoice],
+) -> dict[str, Any]:
     tool_name = _tool_name(request)
     scope = _affected_scope(request)
     command = _bounded(f"{tool_name} {scope}".strip() or tool_name)
@@ -177,44 +258,68 @@ def _approval_payload(request: object, *, request_id: str) -> dict[str, Any]:
         or f"Permission required for {tool_name}"
     )
     return {
-        "allow_permanent": False,
-        "allow_session": False,
+        "allow_permanent": "always" in choices,
+        "allow_session": "session" in choices,
+        "choices": [choice.payload() for choice in choices.values()],
         "command": command,
         "description": description,
         "request_id": request_id,
     }
 
 
-def _decision_for_choice(choice: str) -> object:
+def _decision_for_response(
+    response: _PermissionResponse,
+    choices: Mapping[str, _PermissionChoice],
+) -> object:
+    selected = choices[response.choice]
     reason = _decision_reason(
         "operator denied through Raygent TUI"
-        if choice in _DENY_CHOICES
-        else "operator allowed current request through Raygent TUI"
+        if selected.decision == "deny"
+        else f"operator allowed {selected.scope} through Raygent TUI"
     )
-    if choice in _DENY_CHOICES:
-        return _deny_decision(reason)
-    return _allow_decision(reason)
+    reply = _permission_reply(
+        selected.reply_kind,
+        rules=selected.rules,
+        feedback=response.feedback if selected.requires_feedback else None,
+    )
+    if selected.decision == "deny":
+        message = response.feedback or "operator denied through Raygent TUI"
+        return _deny_decision(reason, message=message, permission_reply=reply)
+    return _allow_decision(reason, permission_reply=reply)
 
 
-def _allow_decision(reason: object) -> object:
+def _allow_decision(reason: object, *, permission_reply: object | None) -> object:
     try:
         from raygent_harness.core.permissions import PermissionAllowDecision
     except ImportError:  # pragma: no cover - fallback for isolated gateway tests
-        return _FallbackAllowDecision(decision_reason=reason)
-    return PermissionAllowDecision(decision_reason=reason)
+        return _FallbackAllowDecision(
+            decision_reason=reason,
+            permission_reply=permission_reply,
+        )
+    return PermissionAllowDecision(
+        decision_reason=reason,
+        permission_reply=permission_reply,
+    )
 
 
-def _deny_decision(reason: object) -> object:
+def _deny_decision(
+    reason: object,
+    *,
+    message: str,
+    permission_reply: object | None,
+) -> object:
     try:
         from raygent_harness.core.permissions import PermissionDenyDecision
     except ImportError:  # pragma: no cover - fallback for isolated gateway tests
         return _FallbackDenyDecision(
-            message="operator denied through Raygent TUI",
+            message=message,
             decision_reason=reason,
+            permission_reply=permission_reply,
         )
     return PermissionDenyDecision(
-        message="operator denied through Raygent TUI",
+        message=message,
         decision_reason=reason,
+        permission_reply=permission_reply,
     )
 
 
@@ -226,9 +331,140 @@ def _decision_reason(reason: str) -> object:
     return OtherPermissionDecisionReason(reason=reason)
 
 
+def _permission_reply(
+    kind: str,
+    *,
+    rules: Sequence[object] = (),
+    feedback: str | None = None,
+) -> object:
+    try:
+        from raygent_harness.core.permissions import PermissionReply
+    except ImportError:  # pragma: no cover - fallback for isolated gateway tests
+        return _FallbackPermissionReply(
+            kind=kind,
+            rules=tuple(rules),
+            feedback=feedback,
+        )
+    return PermissionReply(kind=kind, rules=tuple(rules), feedback=feedback)
+
+
+def _permission_rule_value(tool_name: str, rule_content: str | None = None) -> object:
+    try:
+        from raygent_harness.core.permissions import PermissionRuleValue
+    except ImportError:  # pragma: no cover - fallback for isolated gateway tests
+        return _FallbackPermissionRuleValue(
+            tool_name=tool_name,
+            rule_content=rule_content,
+        )
+    return PermissionRuleValue(tool_name=tool_name, rule_content=rule_content)
+
+
+def _permission_choices(request: object) -> dict[str, _PermissionChoice]:
+    rules = _suggested_permission_rule_values(request)
+    choices = [
+        _PermissionChoice(
+            id="once",
+            label="Allow once",
+            reply_kind="allow_once",
+            decision="allow",
+            scope="current_request",
+        ),
+        *(
+            (
+                _PermissionChoice(
+                    id="session",
+                    label="Allow this session",
+                    reply_kind="allow_session",
+                    decision="allow",
+                    scope="session",
+                    rules=rules,
+                ),
+                _PermissionChoice(
+                    id="always",
+                    label="Always allow",
+                    reply_kind="allow_always",
+                    decision="allow",
+                    scope="persistent",
+                    rules=rules,
+                ),
+            )
+            if rules
+            else ()
+        ),
+        _PermissionChoice(
+            id="deny",
+            label="Deny",
+            reply_kind="deny",
+            decision="deny",
+            scope="current_request",
+        ),
+        *(
+            (
+                _PermissionChoice(
+                    id="deny_always",
+                    label="Always deny",
+                    reply_kind="deny_always",
+                    decision="deny",
+                    scope="persistent",
+                    rules=rules,
+                ),
+            )
+            if rules
+            else ()
+        ),
+        _PermissionChoice(
+            id="deny_with_feedback",
+            label="Deny with feedback",
+            reply_kind="deny_with_feedback",
+            decision="deny",
+            scope="feedback",
+            requires_feedback=True,
+        ),
+    ]
+    return {choice.id: choice for choice in choices}
+
+
+def _suggested_permission_rule_values(request: object) -> tuple[object, ...]:
+    values: list[object] = []
+    seen: set[tuple[str, str | None]] = set()
+    decision = _get(request, "decision")
+    for suggestion in _iterable(_get(decision, "suggestions")):
+        if _str(_get(suggestion, "type")) != "addRules":
+            continue
+        for rule in _iterable(_get(suggestion, "rules")):
+            tool_name = _str(_get(rule, "tool_name"))
+            if not tool_name:
+                continue
+            rule_content = _str(_get(rule, "rule_content"))
+            key = (tool_name, rule_content)
+            if key in seen:
+                continue
+            seen.add(key)
+            values.append(_permission_rule_value(tool_name, rule_content))
+    return tuple(values)
+
+
+def _rule_value_to_string(rule: object) -> str:
+    try:
+        from raygent_harness.core.permission_engine import (
+            permission_rule_value_to_string,
+        )
+    except ImportError:  # pragma: no cover - fallback for isolated gateway tests
+        tool_name = _str(_get(rule, "tool_name")) or "tool"
+        rule_content = _str(_get(rule, "rule_content"))
+        return tool_name if not rule_content else f"{tool_name}({rule_content})"
+    try:
+        return permission_rule_value_to_string(rule)
+    except Exception:
+        tool_name = _str(_get(rule, "tool_name")) or "tool"
+        rule_content = _str(_get(rule, "rule_content"))
+        return tool_name if not rule_content else f"{tool_name}({rule_content})"
+
+
 def _request_id(request: object, sequence: int) -> str:
     return (
-        _str(_get(request, "tool_use_id"))
+        _str(_get(request, "permission_request_id"))
+        or _str(_get(request, "tool_use_id"))
         or _str(_get(request, "id"))
         or _str(_get(request, "request_id"))
         or f"approval-{sequence:04d}"
@@ -261,9 +497,36 @@ def _affected_scope(request: object) -> str:
 
 def _choice(value: object) -> str:
     choice = (_str(value) or "").strip().lower()
-    if choice in _ALLOW_CHOICES or choice in _DENY_CHOICES:
-        return choice
-    raise ValueError("approval choice must be one of once, session, always, or deny")
+    normalized = _CHOICE_ALIASES.get(choice)
+    if normalized is not None:
+        return normalized
+    raise ValueError(
+        "approval choice must be one of once, session, always, deny, "
+        "deny_always, or deny_with_feedback"
+    )
+
+
+def _feedback(value: object) -> str | None:
+    text = _str(value)
+    if text is None:
+        return None
+    squashed = " ".join(text.split())
+    if not squashed:
+        return None
+    if len(squashed) <= _FEEDBACK_LIMIT:
+        return squashed
+    return squashed[: _FEEDBACK_LIMIT - 3] + "..."
+
+
+def _iterable(value: object) -> tuple[object, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, (str, bytes, Mapping)):
+        return ()
+    try:
+        return tuple(value)  # type: ignore[arg-type]
+    except TypeError:
+        return ()
 
 
 def _input_mapping(value: object) -> Mapping[str, Any]:

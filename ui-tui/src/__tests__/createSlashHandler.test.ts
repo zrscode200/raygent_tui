@@ -739,6 +739,59 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
   })
 
+  it('renders /permissions from kernel policy rows', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        enabled: true,
+        revoke_supported: false,
+        revoke_unavailable_reason: 'Raygent permission policy store does not expose revoke yet',
+        rules: [
+          {
+            behavior: 'allow',
+            policy_id: 'permpol_1',
+            rule: 'Write(README.md)',
+            scope: 'session',
+            source: 'session'
+          }
+        ],
+        session_id: 'sid-abc'
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/permissions')).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('permission.rules', { session_id: 'sid-abc' })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.panel).toHaveBeenCalledWith('Permission rules', [
+        {
+          rows: [['1. allow session', 'Write(README.md) · session · permpol_1']]
+        }
+      ])
+      expect(ctx.transcript.sys).toHaveBeenCalledWith('Raygent permission policy store does not expose revoke yet')
+    })
+  })
+
+  it('routes /permissions revoke through the explicit unsupported RPC', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        message: 'Raygent permission policy store does not expose revoke yet',
+        ok: false,
+        supported: false
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/permissions revoke permpol_1')).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('permission.rule.revoke', { policy_id: 'permpol_1', session_id: 'sid-abc' })
+
+    await vi.waitFor(() =>
+      expect(ctx.transcript.sys).toHaveBeenCalledWith('Raygent permission policy store does not expose revoke yet')
+    )
+  })
+
   it('hot-swaps the live indicator when /indicator <style> succeeds', async () => {
     const rpc = vi.fn(() => Promise.resolve({ value: 'emoji' }))
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })

@@ -40,6 +40,7 @@ CORE_CHAT_CAPABILITIES = [
     "core_chat.compatibility",
     "kernel.metadata_activity",
     "permission.approval_bridge",
+    "permission.saved_rules",
 ]
 _LONG_HANDLER_METHODS = frozenset({"session.prompt", "prompt.submit"})
 _MAX_PATH_COMPLETIONS = 30
@@ -351,6 +352,12 @@ class GatewayServer:
 
         if method == "preset.options":
             return self._session_manager.preset_options(params)
+
+        if method == "permission.rules":
+            return self._session_manager.permission_rules(params)
+
+        if method == "permission.rule.revoke":
+            return self._session_manager.permission_revoke(params)
 
         if method in {"model.save_key", "model.disconnect"}:
             raise PermissionError(

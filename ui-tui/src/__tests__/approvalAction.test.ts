@@ -26,6 +26,10 @@ describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
     expect(approvalAction('', { return: true }, 3)).toEqual({ kind: 'choose', choice: 'deny' })
   })
 
+  it('ignores Enter when a stale selection points beyond current choices', () => {
+    expect(approvalAction('', { return: true }, 5, ['once', 'deny'])).toEqual({ kind: 'noop' })
+  })
+
   it('moves selection up/down within bounds', () => {
     expect(approvalAction('', { upArrow: true }, 2)).toEqual({ kind: 'move', delta: -1 })
     expect(approvalAction('', { downArrow: true }, 1)).toEqual({ kind: 'move', delta: 1 })
@@ -66,5 +70,13 @@ describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
     expect(approvalAction('2', {}, 0, opts)).toEqual({ kind: 'choose', choice: 'deny' })
     expect(approvalAction('3', {}, 0, opts)).toEqual({ kind: 'noop' })
     expect(approvalAction('', { return: true }, 1, opts)).toEqual({ kind: 'choose', choice: 'deny' })
+  })
+
+  it('respects backend-provided durable and feedback choices', () => {
+    const opts = ['once', 'session', 'always', 'deny', 'deny_always', 'deny_with_feedback'] as const
+
+    expect(approvalAction('5', {}, 0, opts)).toEqual({ kind: 'choose', choice: 'deny_always' })
+    expect(approvalAction('6', {}, 0, opts)).toEqual({ kind: 'choose', choice: 'deny_with_feedback' })
+    expect(approvalAction('', { return: true }, 5, opts)).toEqual({ kind: 'choose', choice: 'deny_with_feedback' })
   })
 })

@@ -168,7 +168,19 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
           request_id: overlay.approval.requestId,
           session_id: getUiState().sid
         })
-        .then(r => r && (patchOverlayState({ approval: null }), patchTurnState({ outcome: 'denied' })))
+        .then(
+          r =>
+            r &&
+            (patchOverlayState(state => {
+              const [next, ...approvalQueue] = state.approvalQueue
+              return {
+                ...state,
+                approval: next ? { ...next, queueDepth: approvalQueue.length } : null,
+                approvalQueue
+              }
+            }),
+            patchTurnState({ outcome: 'denied' }))
+        )
     }
 
     if (overlay.sudo) {

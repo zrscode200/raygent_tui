@@ -1,5 +1,5 @@
 import { Box, Text, useInput, wrapAnsi } from '@raygent/ink'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { isMac } from '../lib/platform.js'
 import type { Theme } from '../theme.js'
@@ -11,10 +11,25 @@ const APPROVAL_OPTS = ['once', 'session', 'always', 'deny'] as const
 // tirith warning present → backend downgrades "always" to session scope, so drop it.
 const APPROVAL_OPTS_NO_ALWAYS = APPROVAL_OPTS.filter(o => o !== 'always')
 const APPROVAL_OPTS_CURRENT_REQUEST = APPROVAL_OPTS.filter(o => o === 'once' || o === 'deny')
-const LABELS = { always: 'Always allow', deny: 'Deny', once: 'Allow once', session: 'Allow this session' } as const
+const LABELS: Record<string, string> = {
+  always: 'Always allow',
+  deny: 'Deny',
+  deny_always: 'Always deny',
+  deny_with_feedback: 'Deny with feedback',
+  once: 'Allow once',
+  session: 'Allow this session'
+}
 const CMD_PREVIEW_LINES = 10
 
-type ApprovalChoice = 'always' | 'deny' | 'once' | 'session'
+type ApprovalChoiceId = 'always' | 'deny' | 'once' | 'session' | string
+type ApprovalOption = {
+  id: ApprovalChoiceId
+  label: string
+  requiresFeedback?: boolean
+  ruleCount?: number
+  rules?: string[]
+  scope?: string
+}
 
 type ApprovalKey = {
   downArrow?: boolean
@@ -23,7 +38,7 @@ type ApprovalKey = {
   upArrow?: boolean
 }
 
-type ApprovalAction = { kind: 'choose'; choice: ApprovalChoice } | { kind: 'move'; delta: -1 | 1 } | { kind: 'noop' }
+type ApprovalAction = { kind: 'choose'; choice: ApprovalChoiceId } | { kind: 'move'; delta: -1 | 1 } | { kind: 'noop' }
 
 /**
  * Pure key-dispatch for the approval prompt — exported so the regression
@@ -40,7 +55,7 @@ export function approvalAction(
   ch: string,
   key: ApprovalKey,
   sel: number,
-  opts: readonly ApprovalChoice[] = APPROVAL_OPTS
+  opts: readonly ApprovalChoiceId[] = APPROVAL_OPTS
 ): ApprovalAction {
   if (key.escape) {
     return { kind: 'choose', choice: 'deny' }
@@ -53,7 +68,8 @@ export function approvalAction(
   }
 
   if (key.return) {
-    return { kind: 'choose', choice: opts[sel]! }
+    const choice = opts[sel]
+    return choice ? { kind: 'choose', choice } : { kind: 'noop' }
   }
 
   if (key.upArrow && sel > 0) {
@@ -67,19 +83,65 @@ export function approvalAction(
   return { kind: 'noop' }
 }
 
-export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptProps) {
-  const [sel, setSel] = useState(0)
-  const opts =
+function approvalOptions(req: ApprovalReq): ApprovalOption[] {
+  if (req.choices?.length) {
+    return req.choices.map(choice => ({
+      id: choice.id,
+      label: choice.label || LABELS[choice.id] || choice.id,
+      requiresFeedback: choice.requiresFeedback,
+      ruleCount: choice.ruleCount,
+      rules: choice.rules,
+      scope: choice.scope
+    }))
+  }
+
+  const ids =
     req.allowSession === false
       ? APPROVAL_OPTS_CURRENT_REQUEST
       : req.allowPermanent === false
         ? APPROVAL_OPTS_NO_ALWAYS
         : APPROVAL_OPTS
 
+  return ids.map(id => ({ id, label: LABELS[id] }))
+}
+
+export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptProps) {
+  const [sel, setSel] = useState(0)
+  const [feedbackChoice, setFeedbackChoice] = useState<null | ApprovalOption>(null)
+  const [feedback, setFeedback] = useState('')
+  const options = approvalOptions(req)
+  const opts = options.map(o => o.id)
+  const requestKey = req.requestId ?? `${req.description}\n${req.command}`
+
+  useEffect(() => {
+    setSel(0)
+    setFeedbackChoice(null)
+    setFeedback('')
+  }, [requestKey])
+
+  useEffect(() => {
+    if (sel >= opts.length) {
+      setSel(Math.max(0, opts.length - 1))
+    }
+  }, [opts.length, sel])
+
   useInput((ch, key) => {
+    if (feedbackChoice) {
+      if (key.escape) {
+        setFeedbackChoice(null)
+        setFeedback('')
+      }
+      return
+    }
+
     const action = approvalAction(ch, key, sel, opts)
 
     if (action.kind === 'choose') {
+      const selected = options.find(option => option.id === action.choice)
+      if (selected?.requiresFeedback) {
+        setFeedbackChoice(selected)
+        return
+      }
       onChoice(action.choice)
     } else if (action.kind === 'move') {
       setSel(s => s + action.delta)
@@ -93,12 +155,37 @@ export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptPr
   const rawLines = req.command.split('\n').flatMap(line => wrapAnsi(line, innerWidth, { hard: true, trim: false }).split('\n'))
   const shown = rawLines.slice(0, CMD_PREVIEW_LINES)
   const overflow = rawLines.length - shown.length
+  const submitFeedback = (value: string) => {
+    const text = value.trim()
+    if (!feedbackChoice || !text) {
+      return
+    }
+    onChoice(feedbackChoice.id, text)
+  }
+
+  if (feedbackChoice) {
+    return (
+      <Box borderColor={t.color.warn} borderStyle="double" flexDirection="column" paddingX={1}>
+        <Text bold color={t.color.warn}>
+          approval feedback · {req.description}
+        </Text>
+
+        <Box>
+          <Text color={t.color.label}>{'> '}</Text>
+          <TextInput columns={Math.max(20, cols - 6)} onChange={setFeedback} onSubmit={submitFeedback} value={feedback} />
+        </Box>
+
+        <Text color={t.color.muted}>Enter send · Esc back · Ctrl+C deny without feedback</Text>
+      </Box>
+    )
+  }
 
   return (
     <Box borderColor={t.color.warn} borderStyle="double" flexDirection="column" paddingX={1}>
       <Text bold color={t.color.warn}>
         ⚠ approval required · {req.description}
       </Text>
+      {req.queueDepth ? <Text color={t.color.muted}>{req.queueDepth} more approval request{req.queueDepth === 1 ? '' : 's'} queued</Text> : null}
 
       <Box flexDirection="column" paddingLeft={1}>
         {shown.map((line, i) => (
@@ -116,12 +203,13 @@ export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptPr
 
       <Text />
 
-      {opts.map((o, i) => (
-        <Text key={o}>
+      {options.map((o, i) => (
+        <Text key={o.id}>
           <Text bold={sel === i} color={sel === i ? t.color.warn : t.color.muted} inverse={sel === i}>
             {sel === i ? '▸ ' : '  '}
-            {i + 1}. {LABELS[o]}
+            {i + 1}. {o.label}
           </Text>
+          {o.ruleCount ? <Text color={t.color.muted}> · {o.ruleCount} rule{o.ruleCount === 1 ? '' : 's'}</Text> : null}
         </Text>
       ))}
 
@@ -275,7 +363,7 @@ export function ConfirmPrompt({ onCancel, onConfirm, req, t }: ConfirmPromptProp
 
 interface ApprovalPromptProps {
   cols?: number
-  onChoice: (s: string) => void
+  onChoice: (s: string, feedback?: string) => void
   req: ApprovalReq
   t: Theme
 }

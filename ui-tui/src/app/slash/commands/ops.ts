@@ -2,6 +2,8 @@ import type {
   BrowserManageResponse,
   CommandsCatalogResponse,
   DelegationPauseResponse,
+  PermissionRuleRevokeResponse,
+  PermissionRulesResponse,
   ProcessStopResponse,
   ReloadEnvResponse,
   ReloadMcpResponse,
@@ -62,6 +64,65 @@ interface SkillsReloadResponse {
 }
 
 export const opsCommands: SlashCommand[] = [
+  {
+    aliases: ['permission-rules'],
+    help: 'list saved Raygent permission rules',
+    name: 'permissions',
+    run: (arg, ctx) => {
+      if (!ctx.sid) {
+        return ctx.transcript.sys('no active session — no permission rules to show')
+      }
+
+      const [action = 'list', target = ''] = arg.trim().split(/\s+/).filter(Boolean)
+      const lower = action.toLowerCase()
+
+      if (lower === 'revoke' || lower === 'rm' || lower === 'delete') {
+        return ctx.gateway
+          .rpc<PermissionRuleRevokeResponse>('permission.rule.revoke', { policy_id: target, session_id: ctx.sid })
+          .then(
+            ctx.guarded<PermissionRuleRevokeResponse>(r => {
+              ctx.transcript.sys(r.message || 'permission rule revoke is not supported by the current Raygent kernel store')
+            })
+          )
+          .catch(ctx.guardedErr)
+      }
+
+      if (lower && lower !== 'list' && lower !== 'ls') {
+        return ctx.transcript.sys('usage: /permissions [list|revoke <policy-id>]')
+      }
+
+      ctx.gateway
+        .rpc<PermissionRulesResponse>('permission.rules', { session_id: ctx.sid })
+        .then(
+          ctx.guarded<PermissionRulesResponse>(r => {
+            if (!r.enabled) {
+              return ctx.transcript.sys(r.warning || 'permission rules are not enabled for this session')
+            }
+
+            const rules = r.rules ?? []
+
+            if (!rules.length) {
+              ctx.transcript.sys('no saved permission rules')
+            } else {
+              ctx.transcript.panel('Permission rules', [
+                {
+                  rows: rules.map((rule, idx) => [
+                    `${idx + 1}. ${rule.behavior || 'rule'} ${rule.scope || ''}`.trim(),
+                    [rule.rule, rule.source, rule.policy_id].filter(Boolean).join(' · ')
+                  ])
+                }
+              ])
+            }
+
+            if (r.revoke_supported === false) {
+              ctx.transcript.sys(r.revoke_unavailable_reason || 'permission rule revoke is not supported yet')
+            }
+          })
+        )
+        .catch(ctx.guardedErr)
+    }
+  },
+
   {
     help: 'stop background processes',
     name: 'stop',

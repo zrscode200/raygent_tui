@@ -452,6 +452,8 @@ class GatewaySessionManager:
         session = self._raygent_factory()(
             **factory_kwargs,
         )
+        if "permission_handler" in factory_kwargs:
+            _install_permission_record_stores(session, cwd=cwd)
         resolved_session_id = _session_id(session) or session_id
         info = GatewaySessionInfo(
             session_id=resolved_session_id,
@@ -737,6 +739,44 @@ class GatewaySessionManager:
         _ = params
         return {"presets": _raygent_preset_descriptors()}
 
+    def permission_rules(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        store = _permission_policy_store(record.session)
+        if store is None:
+            return {
+                "enabled": False,
+                "revoke_supported": False,
+                "rules": [],
+                "session_id": record.session_id,
+                "warning": "permission policy store is not available for this session",
+            }
+        records = _run_blocking(
+            store.list_rules(
+                session_id=record.session_id,
+                include_persistent=True,
+            )
+        )
+        return {
+            "enabled": True,
+            "revoke_supported": False,
+            "revoke_unavailable_reason": (
+                "Raygent permission policy store does not expose revoke yet"
+            ),
+            "rules": [_permission_policy_record_payload(item) for item in records],
+            "session_id": record.session_id,
+        }
+
+    def permission_revoke(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        _ = _non_empty_str(params.get("policy_id")) or _non_empty_str(params.get("rule"))
+        return {
+            "ok": False,
+            "supported": False,
+            "message": "Raygent permission policy store does not expose revoke yet",
+        }
+
     def setup_status(self) -> dict[str, Any]:
         workspace_profile = resolve_workspace_profile(Path.cwd())
         workspace_capabilities = resolve_workspace_capabilities(
@@ -891,6 +931,55 @@ class GatewaySessionManager:
                 "Raygent checkout before creating a gateway session"
             ) from exc
         return create_raygent
+
+
+def _install_permission_record_stores(session: object, *, cwd: str) -> None:
+    deps = getattr(session, "deps", None)
+    if deps is None:
+        return
+    try:
+        from raygent_harness.services.permission_records import (
+            JsonlPermissionPolicyStore,
+            JsonlPermissionRequestStore,
+        )
+    except Exception:
+        return
+    if getattr(deps, "permission_request_store", None) is None:
+        try:
+            deps.permission_request_store = JsonlPermissionRequestStore(project_root=cwd)
+        except Exception:
+            pass
+    if getattr(deps, "permission_policy_store", None) is None:
+        try:
+            deps.permission_policy_store = JsonlPermissionPolicyStore(project_root=cwd)
+        except Exception:
+            pass
+
+
+def _permission_policy_store(session: object) -> object | None:
+    deps = getattr(session, "deps", None)
+    if deps is None:
+        return None
+    store = getattr(deps, "permission_policy_store", None)
+    return store if callable(getattr(store, "list_rules", None)) else None
+
+
+def _permission_policy_record_payload(record: object) -> dict[str, Any]:
+    return {
+        "behavior": _non_empty_str(getattr(record, "behavior", None)) or "",
+        "created_at": getattr(record, "created_at", None),
+        "policy_id": _non_empty_str(getattr(record, "policy_id", None)) or "",
+        "request_id": _non_empty_str(getattr(record, "request_id", None)) or "",
+        "rule": _bounded_policy_text(getattr(record, "rule", "")),
+        "scope": _non_empty_str(getattr(record, "scope", None)) or "",
+        "source": _non_empty_str(getattr(record, "source", None)) or "",
+    }
+
+
+def _bounded_policy_text(value: object) -> str:
+    text = str(value or "")
+    squashed = " ".join(text.split())
+    return squashed[:300]
 
 
 def _catalog_record_from_gateway_record(

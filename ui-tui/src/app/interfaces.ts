@@ -89,6 +89,7 @@ export interface OverlayState {
   agents: boolean
   agentsInitialHistoryIndex: number
   approval: ApprovalReq | null
+  approvalQueue: ApprovalReq[]
   clarify: ClarifyReq | null
   confirm: ConfirmReq | null
   modelPicker: false | ModelPickerOverlayState
@@ -409,7 +410,7 @@ export interface AppOverlaysProps {
   cols: number
   compIdx: number
   completions: CompletionItem[]
-  onApprovalChoice: (choice: string) => void
+  onApprovalChoice: (choice: string, feedback?: string) => void
   onClarifyAnswer: (value: string) => void
   onActiveSessionSelect: (sessionId: string) => void
   onActiveSessionRecover: (sessionId: string) => void

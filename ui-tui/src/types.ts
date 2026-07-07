@@ -94,9 +94,21 @@ export interface ApprovalReq {
   allowPermanent?: boolean
   // false when the backend can only honor current-request approval.
   allowSession?: boolean
+  choices?: ApprovalChoice[]
   command: string
   description: string
+  queueDepth?: number
   requestId?: string
+}
+
+export interface ApprovalChoice {
+  id: string
+  kind?: string
+  label: string
+  requiresFeedback?: boolean
+  ruleCount?: number
+  rules?: string[]
+  scope?: string
 }
 
 export interface ConfirmReq {

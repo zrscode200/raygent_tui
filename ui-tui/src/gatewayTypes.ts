@@ -400,9 +400,47 @@ export interface ApprovalRespondResponse {
   choice?: string
   decision?: 'allow' | 'deny' | string
   ok?: boolean
+  reply_kind?: string
   request_id?: string
+  rule_count?: number
   scope?: string
   warning?: string
+}
+
+export interface ApprovalEventChoice {
+  id?: string
+  kind?: string
+  label?: string
+  requires_feedback?: boolean
+  requiresFeedback?: boolean
+  rule_count?: number
+  rules?: unknown[]
+  scope?: string
+}
+
+export interface PermissionRuleRecord {
+  behavior?: string
+  created_at?: number | null
+  policy_id?: string
+  request_id?: string
+  rule?: string
+  scope?: string
+  source?: string
+}
+
+export interface PermissionRulesResponse {
+  enabled?: boolean
+  revoke_supported?: boolean
+  revoke_unavailable_reason?: string
+  rules?: PermissionRuleRecord[]
+  session_id?: string
+  warning?: string
+}
+
+export interface PermissionRuleRevokeResponse {
+  message?: string
+  ok?: boolean
+  supported?: boolean
 }
 
 export interface SudoRespondResponse {
@@ -717,6 +755,7 @@ export type GatewayEvent =
       payload: {
         allow_permanent?: boolean
         allow_session?: boolean
+        choices?: ApprovalEventChoice[]
         command: string
         description: string
         request_id?: string

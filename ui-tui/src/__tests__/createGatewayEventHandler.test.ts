@@ -1133,6 +1133,59 @@ describe('createGatewayEventHandler', () => {
     })
   })
 
+  it('maps dynamic approval choices and queues concurrent approval requests', () => {
+    const onEvent = createGatewayEventHandler(buildCtx([]))
+
+    onEvent({
+      payload: {
+        choices: [
+          { id: 'once', kind: 'allow_once', label: 'Allow once', scope: 'current_request' },
+          {
+            id: 'deny_with_feedback',
+            kind: 'deny_with_feedback',
+            label: 'Deny with feedback',
+            requires_feedback: true,
+            scope: 'feedback'
+          }
+        ],
+        command: 'Write README.md',
+        description: 'write request',
+        request_id: 'approval-3'
+      },
+      type: 'approval.request'
+    } as any)
+    onEvent({
+      payload: {
+        command: 'Bash npm test',
+        description: 'shell request',
+        request_id: 'approval-4'
+      },
+      type: 'approval.request'
+    } as any)
+
+    expect(getOverlayState().approval).toMatchObject({
+      choices: [
+        { id: 'once', kind: 'allow_once', label: 'Allow once', scope: 'current_request' },
+        {
+          id: 'deny_with_feedback',
+          kind: 'deny_with_feedback',
+          label: 'Deny with feedback',
+          requiresFeedback: true,
+          scope: 'feedback'
+        }
+      ],
+      queueDepth: 1,
+      requestId: 'approval-3'
+    })
+    expect(getOverlayState().approvalQueue).toMatchObject([
+      {
+        command: 'Bash npm test',
+        description: 'shell request',
+        requestId: 'approval-4'
+      }
+    ])
+  })
+
   it('still surfaces terminal turn failures as errors', () => {
     const appended: Msg[] = []
     const onEvent = createGatewayEventHandler(buildCtx(appended))

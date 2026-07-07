@@ -11,6 +11,7 @@ const buildOverlayState = (): OverlayState => ({
   agents: false,
   agentsInitialHistoryIndex: 0,
   approval: null,
+  approvalQueue: [],
   clarify: null,
   confirm: null,
   modelPicker: false,
