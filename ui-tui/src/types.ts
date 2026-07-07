@@ -160,6 +160,7 @@ export interface McpServerStatus {
   name: string
   tools: number
   transport: string
+  warning?: string
 }
 
 export interface SessionInfo {

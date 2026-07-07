@@ -138,6 +138,14 @@ directories = [".raygent/skills"]
 [agents]
 enabled = true
 directories = [".raygent/agents"]
+
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "github"
+command = "gh"
+args = ["mcp", "serve"]
 ```
 
 When a profile is detected, the intro panel shows a compact Workspace Profile
@@ -176,6 +184,11 @@ Supported profile keys:
   `.claude/skills`.
 - `[agents].enabled`: boolean opt-in for workspace-local agent metadata.
 - `[agents].directories`: relative directories such as `.raygent/agents`.
+- `[mcp].enabled`: boolean opt-in for workspace MCP status parsing.
+- `[[mcp.servers]]`: bounded local MCP server metadata. The current gateway
+  accepts `name`, `enabled`, `transport = "stdio"`, `command`, and string
+  `args`; it exposes configured/disabled/failed status rows but does not yet
+  claim a live connected server until transport is attached.
 
 Use one runtime-default path: `[session].preset`, structured `[preset]`, or
 manual `[runtime]`. `[preset]` may combine with `[session].provider_profile`

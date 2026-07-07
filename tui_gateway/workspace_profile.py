@@ -23,7 +23,9 @@ from tui_gateway.preset_migration import (
 
 PROFILE_RELATIVE_PATH = Path(".raygent") / "project.toml"
 
-_TOP_LEVEL_SECTIONS = frozenset({"agents", "preset", "runtime", "session", "skills", "workspace"})
+_TOP_LEVEL_SECTIONS = frozenset(
+    {"agents", "mcp", "preset", "runtime", "session", "skills", "workspace"}
+)
 _WORKSPACE_KEYS = frozenset({"name"})
 _SESSION_KEYS = frozenset({"model", "overlays", "preset", "provider_profile"})
 _PRESET_SPEC_KEYS = frozenset(

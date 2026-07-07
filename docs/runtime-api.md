@@ -87,7 +87,11 @@ Configuration and startup compatibility:
   bounded prompt text for the current session. Dispatch never invokes tools,
   creates a Raygent session, calls a provider, mutates files, or exposes raw
   absolute paths or secret values;
-- `terminal.resize`, acknowledgement only.
+- `terminal.resize`, acknowledgement only;
+- `reload.mcp`, currently a confirmed refresh of bounded workspace MCP status
+  rows. It does not restart provider/model runtime state;
+- `tools.configure` for MCP names, currently reporting known/missing workspace
+  MCP servers honestly without creating unavailable tools.
 
 Model/provider metadata:
 
@@ -134,6 +138,10 @@ Workspace profile metadata:
   read time to `durable_session` and acknowledged `developer`, respectively;
 - `[session].preset`, structured `[preset]`, and manual `[runtime]` defaults
   cannot be combined in one profile.
+- `[mcp]` profile entries are parsed as bounded local MCP status metadata.
+  The current gateway accepts stdio server entries and reports configured,
+  disabled, or failed rows; live transport/tool execution remains behind the
+  Raygent MCP client adapter and is not faked.
 
 Workspace capability metadata:
 

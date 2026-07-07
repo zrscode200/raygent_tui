@@ -250,12 +250,23 @@ directories = [".raygent/skills"]
 [agents]
 enabled = true
 directories = [".raygent/agents"]
+
+[mcp]
+enabled = true
+
+[[mcp.servers]]
+name = "github"
+command = "gh"
+args = ["mcp", "serve"]
 ```
 
 `[session].preset` is the compatibility shorthand for simple preset defaults:
 `minimal`, `chat`, `durable_session`, and `developer`. Legacy stored values
 `long_running_task` and `full_developer` are mapped at read time to
 `durable_session` and acknowledged `developer`, respectively.
+Workspace MCP server entries are status-parsed first: the current gateway
+reports configured/disabled/failed stdio rows and keeps live connection/tool
+execution behind the Raygent MCP client adapter work.
 
 For structured Raygent preset specs, use a top-level `[preset]` table. This
 table is validated through the Raygent kernel's preset-spec helper and can be

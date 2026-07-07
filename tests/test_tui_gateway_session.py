@@ -610,6 +610,54 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertNotIn(str(root), str(capabilities))
         self.assertNotIn("Write a brief", str(capabilities))
 
+    def test_setup_status_reports_bounded_mcp_server_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_workspace_profile(
+                root,
+                """
+                [mcp]
+                enabled = true
+
+                [[mcp.servers]]
+                name = "github"
+                command = "gh"
+                args = ["mcp", "serve"]
+
+                [[mcp.servers]]
+                name = "linear"
+                enabled = false
+                command = "linear-mcp"
+
+                [[mcp.servers]]
+                name = "remote"
+                transport = "http"
+                command = "remote"
+                """,
+            )
+            with patch("tui_gateway.session.Path.cwd", return_value=root):
+                server = GatewayServer()
+                response = server.dispatch(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "setup.status",
+                        "params": {},
+                    }
+                )
+
+        rows = response["result"]["mcp_servers"]
+        self.assertEqual([row["name"] for row in rows], ["github", "linear", "remote"])
+        self.assertEqual(rows[0]["status"], "configured")
+        self.assertFalse(rows[0]["connected"])
+        self.assertEqual(rows[0]["transport"], "stdio")
+        self.assertEqual(rows[1]["status"], "disabled")
+        self.assertTrue(rows[1]["disabled"])
+        self.assertEqual(rows[2]["status"], "failed")
+        self.assertIn("stdio", rows[2]["warning"])
+        self.assertNotIn("mcp serve", str(rows))
+        self.assertNotIn(str(root), str(rows))
+
     def test_session_create_emits_ui_session_info_with_safe_raygent_defaults(self) -> None:
         frames: list[dict[str, Any]] = []
         captured: dict[str, Any] = {}
@@ -673,6 +721,76 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(event["params"]["session_id"], "session-1")
         self.assertEqual(event["params"]["payload"]["model"], "demo-model")
         self.assertEqual(event["params"]["payload"]["profile_name"], "fake")
+
+    def test_reload_mcp_and_tools_configure_use_workspace_status_rows(self) -> None:
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_workspace_profile(
+                root,
+                """
+                [mcp]
+                enabled = true
+
+                [[mcp.servers]]
+                name = "github"
+                command = "gh"
+                args = ["mcp", "serve"]
+                """,
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+            )
+            created = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {"cwd": str(root), "session_id": "mcp-session"},
+                }
+            )
+            confirm = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "reload.mcp",
+                    "params": {"session_id": "mcp-session"},
+                }
+            )
+            reloaded = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "reload.mcp",
+                    "params": {"confirm": True, "session_id": "mcp-session"},
+                }
+            )
+            configured = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools.configure",
+                    "params": {
+                        "action": "enable",
+                        "names": ["github:create_issue", "missing:search"],
+                        "session_id": "mcp-session",
+                    },
+                }
+            )
+
+        self.assertEqual(created["result"]["info"]["mcp_servers"][0]["name"], "github")
+        self.assertEqual(confirm["result"]["status"], "confirm_required")
+        self.assertEqual(reloaded["result"]["status"], "reloaded")
+        self.assertEqual(reloaded["result"]["mcp_servers"][0]["status"], "configured")
+        self.assertEqual(configured["result"]["changed"], ["github:create_issue"])
+        self.assertEqual(configured["result"]["missing_servers"], ["missing"])
+        self.assertIn("status-only", configured["result"]["warning"])
 
     def test_session_create_reports_workspace_capability_inventory(self) -> None:
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:

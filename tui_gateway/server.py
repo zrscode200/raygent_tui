@@ -726,6 +726,12 @@ class GatewayServer:
         if method == "permission.rule.revoke":
             return self._session_manager.permission_revoke(params)
 
+        if method == "reload.mcp":
+            return self._session_manager.reload_mcp(params)
+
+        if method == "tools.configure":
+            return self._session_manager.tools_configure(params)
+
         if method == "rollback.list":
             return self._session_manager.rollback_list(params)
 

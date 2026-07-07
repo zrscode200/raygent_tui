@@ -639,6 +639,7 @@ export interface ToolsConfigureResponse {
   missing_servers?: string[]
   reset?: boolean
   unknown?: string[]
+  warning?: string
 }
 
 // ── Model picker ─────────────────────────────────────────────────────
@@ -676,6 +677,7 @@ export interface PresetOptionsResponse {
 // ── MCP ──────────────────────────────────────────────────────────────
 
 export interface ReloadMcpResponse {
+  mcp_servers?: SessionInfo['mcp_servers']
   status?: string
   message?: string
 }

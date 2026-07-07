@@ -43,6 +43,7 @@ from tui_gateway.preset_migration import (
     migrate_overlays,
     migrate_preset_name,
 )
+from tui_gateway.mcp_gateway import known_mcp_server_names, resolve_mcp_gateway_status
 from tui_gateway.workspace_capabilities import (
     build_workspace_agent_runtime,
     build_workspace_skill_runtime,
@@ -218,6 +219,7 @@ class GatewaySessionInfo:
     cwd: str | None = None
     version: str | None = None
     profile_name: str | None = None
+    mcp_servers: list[dict[str, object]] | None = None
     runtime_profile: dict[str, Any] | None = None
     usage: dict[str, Any] | None = None
     workspace_capabilities: dict[str, object] | None = None
@@ -235,6 +237,8 @@ class GatewaySessionInfo:
             payload["version"] = self.version
         if self.profile_name:
             payload["profile_name"] = self.profile_name
+        if self.mcp_servers:
+            payload["mcp_servers"] = [dict(row) for row in self.mcp_servers]
         if self.runtime_profile:
             payload["runtime_profile"] = dict(self.runtime_profile)
         if self.usage:
@@ -573,6 +577,7 @@ class GatewaySessionManager:
             cwd=_session_cwd(session) or cwd,
             version=_raygent_version(),
             profile_name=profile_name,
+            mcp_servers=resolve_mcp_gateway_status(cwd, profile=workspace_profile),
             runtime_profile=_session_runtime_profile_payload(
                 runtime_profile,
                 preset_profile,
@@ -1416,9 +1421,80 @@ class GatewaySessionManager:
             "real_provider_configured": bool(ready_profiles),
             "ready_provider_profiles": ready_profiles,
             "provider_readiness": readiness,
+            "mcp_servers": resolve_mcp_gateway_status(
+                Path.cwd(),
+                profile=workspace_profile,
+            ),
             "workspace_capabilities": workspace_capabilities.payload(),
             "workspace_profile": workspace_profile.payload(),
         }
+
+    def reload_mcp(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        if params.get("confirm") is not True:
+            return {
+                "message": (
+                    "/reload-mcp refreshes workspace MCP server status; "
+                    "run /reload-mcp now to confirm"
+                ),
+                "status": "confirm_required",
+            }
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        cwd = record.info.cwd or str(Path.cwd())
+        workspace_profile = resolve_workspace_profile(cwd)
+        rows = resolve_mcp_gateway_status(cwd, profile=workspace_profile)
+        record.info = GatewaySessionInfo(
+            session_id=record.info.session_id,
+            model=record.info.model,
+            cwd=record.info.cwd,
+            version=record.info.version,
+            profile_name=record.info.profile_name,
+            mcp_servers=rows,
+            runtime_profile=record.info.runtime_profile,
+            usage=record.info.usage,
+            workspace_capabilities=record.info.workspace_capabilities,
+            workspace_profile=record.info.workspace_profile,
+        )
+        return {
+            "mcp_servers": rows,
+            "message": "MCP server status refreshed",
+            "status": "reloaded",
+        }
+
+    def tools_configure(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        action = _non_empty_str(params.get("action"))
+        if action not in {"disable", "enable"}:
+            raise ValueError("tools.configure action must be 'enable' or 'disable'")
+        raw_names = params.get("names")
+        names = [
+            item.strip()
+            for item in raw_names
+            if isinstance(item, str) and item.strip()
+        ] if isinstance(raw_names, list) else []
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        known_servers = known_mcp_server_names(record.info.cwd or Path.cwd())
+        changed: list[str] = []
+        missing: list[str] = []
+        for name in names:
+            server = _mcp_server_name_from_tool_config(name)
+            if server is None or server not in known_servers:
+                missing.append(server or name)
+            else:
+                changed.append(name)
+        response: dict[str, Any] = {
+            "changed": changed,
+            "missing_servers": list(dict.fromkeys(missing)),
+            "reset": False,
+            "session_id": record.session_id,
+        }
+        if changed:
+            response["warning"] = (
+                "MCP tool enablement is status-only until live MCP transport is connected"
+            )
+        return response
 
     def set_model(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
@@ -2413,6 +2489,16 @@ def _runtime_task_status_for_ui(value: object) -> str:
 def _runtime_task_is_active(value: object) -> bool:
     status = _non_empty_str(value) or "running"
     return status in {"pending", "running"}
+
+
+def _mcp_server_name_from_tool_config(value: str) -> str | None:
+    if value.startswith("mcp__"):
+        parts = value.split("__")
+        return parts[1] if len(parts) >= 2 and parts[1] else None
+    if ":" in value:
+        server, _tool = value.split(":", 1)
+        return server.strip() or None
+    return value.strip() or None
 
 
 def _stop_subagent_task(record: GatewaySessionRecord, subagent_id: str) -> dict[str, Any]:
