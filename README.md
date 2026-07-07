@@ -152,13 +152,13 @@ Still staged after the RTUIH-017 session-start and transcript-hydration work:
   resume after the old process exited;
 - runtime execution for workspace agent definitions;
 - personal preset authoring;
-- published install/release packaging beyond the local source-checkout launch
-  path.
+- publishing/release automation and hosted registry install checks beyond the
+  local wheel path.
 
 ## Running Locally
 
 The complete operator path is in [docs/user-manual.md](docs/user-manual.md).
-The short local source-checkout path is:
+The short source-checkout path is:
 
 From the repository root:
 
@@ -185,8 +185,34 @@ config or open a new terminal.
 `raygent doctor` runs without a TTY and checks the TUI app root, workspace cwd,
 Node 20+, the built Ink bundle, gateway Python, `tui_gateway`, and
 `raygent_harness` imports before launch. If the bundle is missing, rebuild it
-with `cd ui-tui && npm run build`. Published wheel/pipx-style packaging that
-embeds or locates the Ink bundle outside the source checkout remains staged.
+with `cd ui-tui && npm run build`.
+
+Local wheel packaging is supported after the Ink bundle has been built:
+
+```bash
+cd ui-tui
+npm run build
+cd ..
+uv build --wheel
+# Works directly once raygent-harness==0.1.0 is available from your package index.
+python -m pip install dist/raygent_tui-0.1.0-py3-none-any.whl
+raygent doctor
+```
+
+`npm run build` writes the development bundle to `ui-tui/dist/entry.js` and
+stages the same bundle as Python package data, so the built wheel can launch
+outside the source checkout. Published registry releases, CI, and networked
+clean-machine install checks remain separate release work.
+
+The wheel pins `raygent-harness==0.1.0`. Before hosted packages exist, build the
+sibling kernel wheel and install with a local find-links path:
+
+```bash
+cd ../raygent
+uv build --wheel
+cd ../raygent_TUI
+python -m pip install --find-links ../raygent/dist dist/raygent_tui-0.1.0-py3-none-any.whl
+```
 
 ## Workspace Profiles
 

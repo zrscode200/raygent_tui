@@ -103,7 +103,22 @@ def _repo_root(env: Mapping[str, str], repo_root: Path | None) -> Path:
     if configured:
         return Path(configured).expanduser().resolve()
 
-    return Path(__file__).resolve().parents[2]
+    source_root = _source_checkout_root()
+    if source_root is not None:
+        return source_root
+
+    return _installed_app_root()
+
+
+def _source_checkout_root() -> Path | None:
+    candidate = Path(__file__).resolve().parents[2]
+    if (candidate / "pyproject.toml").is_file() and (candidate / "ui-tui").is_dir():
+        return candidate
+    return None
+
+
+def _installed_app_root() -> Path:
+    return Path(__file__).resolve().parent.parent
 
 
 def _workspace_cwd(
@@ -150,15 +165,36 @@ def _resolve_entry(env: Mapping[str, str], root: Path) -> Path:
 
 def _entry_path(env: Mapping[str, str], root: Path) -> Path:
     configured = env.get("RAYGENT_TUI_INK_ENTRY", "").strip()
-    return (
-        Path(configured).expanduser().resolve()
-        if configured
-        else root / "ui-tui" / "dist" / "entry.js"
-    )
+    if configured:
+        return Path(configured).expanduser().resolve()
+
+    source_entry = root / "ui-tui" / "dist" / "entry.js"
+    if source_entry.is_file():
+        return source_entry
+    if (root / "ui-tui").is_dir():
+        return source_entry
+
+    packaged_entry = _packaged_entry_path(root)
+    if packaged_entry.is_file():
+        return packaged_entry
+
+    return packaged_entry
+
+
+def _packaged_entry_path(root: Path) -> Path:
+    root_packaged = root / "raygent_tui" / "ink_bundle" / "entry.js"
+    if root_packaged.is_file() or not (root / "ui-tui").is_dir():
+        return root_packaged
+    return Path(__file__).resolve().parent / "ink_bundle" / "entry.js"
 
 
 def _missing_entry_message(entry: Path, root: Path) -> str:
-    return f"Ink bundle not found at {entry}. Run `cd ui-tui && npm run build` from {root}."
+    if (root / "ui-tui").is_dir():
+        return f"Ink bundle not found at {entry}. Run `cd ui-tui && npm run build` from {root}."
+    return (
+        f"Ink bundle not found at {entry}. Reinstall raygent-tui from a wheel built after "
+        "`npm run build`, or set RAYGENT_TUI_INK_ENTRY to a built entry.js."
+    )
 
 
 def _resolve_gateway_python(env: Mapping[str, str], root: Path) -> str:
@@ -180,11 +216,13 @@ def _resolve_gateway_python(env: Mapping[str, str], root: Path) -> str:
         if candidate is not None and candidate.exists():
             return str(candidate)
 
-    return "python" if sys.platform == "win32" else "python3"
+    return sys.executable
 
 
 def _gateway_launch_env(plan: InkLaunchPlan, env: Mapping[str, str]) -> dict[str, str]:
     values = plan.env
+    if not env.get("RAYGENT_PYTHON", "").strip() and not env.get("PYTHON", "").strip():
+        values["RAYGENT_PYTHON"] = _resolve_gateway_python(env, plan.app_root)
     if env.get("RAYGENT_TUI_ENV_FILE", "").strip():
         return values
 
@@ -366,7 +404,7 @@ def _check_python_import(
         return InkDiagnosticCheck(name=module_name, ok=True, detail="import ok")
 
     remedy = (
-        "Ensure the gateway package is importable from the source checkout."
+        "Ensure the gateway package is importable from the installed package or source checkout."
         if module_name == "tui_gateway"
         else "Set RAYGENT_PYTHON to a Python environment with raygent_harness installed or refresh the approved sdk-smoke venv."
     )

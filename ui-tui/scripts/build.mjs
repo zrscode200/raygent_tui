@@ -2,13 +2,14 @@
 // Bundles src/entry.tsx into a single self-contained dist/entry.js.
 // No runtime node_modules needed.
 import { build } from 'esbuild'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
 const out = resolve(root, 'dist/entry.js')
+const pythonBundleOut = resolve(root, '../src/raygent_tui/ink_bundle/entry.js')
 
 // `react-devtools-core` is only imported when DEV=true at runtime (Ink dev
 // mode). Stub it out so the bundle doesn't carry the dep.
@@ -58,4 +59,8 @@ if (body.startsWith('#!')) {
   writeFileSync(out, body.slice(body.indexOf('\n') + 1))
 }
 
+mkdirSync(dirname(pythonBundleOut), { recursive: true })
+copyFileSync(out, pythonBundleOut)
+
 console.log(`built ${out}`)
+console.log(`staged ${pythonBundleOut}`)

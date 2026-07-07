@@ -8,8 +8,9 @@ execution, permission policy, transcripts, task output, and future durable
 runtime identity. The TUI owns the terminal interaction model, local session
 selection, prompt composer, picker overlays, and safe display of Raygent events.
 
-This is a local source-checkout workflow today. Published wheel or pipx-style
-packaging is still staged.
+The TUI supports both a source-checkout workflow and a local wheel workflow.
+Published registry releases, CI, and hosted clean-machine install checks remain
+separate release work.
 
 ## Quick Start
 
@@ -69,6 +70,42 @@ raygent --cwd /path/to/your/workspace
 `raygent doctor` does not start the TUI. It checks the app root, workspace cwd,
 Node version, built Ink bundle, gateway Python, `tui_gateway`, and
 `raygent_harness` importability.
+
+## Local Wheel Install
+
+Build the Ink bundle before building the Python wheel:
+
+```bash
+cd /path/to/raygent_TUI
+cd ui-tui
+npm install
+npm run build
+cd ..
+uv build --wheel
+```
+
+`npm run build` writes the source-checkout bundle to `ui-tui/dist/entry.js` and
+also stages the same bundle as Python package data. The wheel therefore does
+not need `node_modules` or the `ui-tui/` source tree at runtime, but it still
+requires Node 20+ to execute the bundled Ink app.
+
+The package declares `raygent-harness==0.1.0`. For a local sibling-kernel
+smoke before hosted packages exist, build the kernel wheel too and install both
+from local artifacts:
+
+```bash
+cd /path/to/raygent
+uv build --wheel
+
+cd /path/to/raygent_TUI
+python -m pip install --find-links ../raygent/dist dist/raygent_tui-0.1.0-py3-none-any.whl
+raygent doctor
+```
+
+For a global tool-style install, use the same built wheel with your preferred
+tool installer once its dependency source is available. Publishing to a package
+registry and running external clean-machine network checks are outside this
+local packaging workflow.
 
 ## Workspace Profile
 
@@ -470,7 +507,8 @@ explicitly runs a real-provider smoke.
 
 Still staged after RTUIH-017:
 
-- published install/release packaging beyond the local source checkout;
+- published registry release automation and external clean-machine install
+  checks beyond the local wheel workflow;
 - exact in-flight process resurrection, mid-token resume, and mid-tool-call
   resume after the old process exited;
 - durable task-output/tool-result browsing beyond bounded stream summaries;

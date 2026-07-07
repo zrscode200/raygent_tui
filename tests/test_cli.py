@@ -3,7 +3,9 @@ from __future__ import annotations
 import io
 import json
 import subprocess
+import sys
 import tempfile
+import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -11,6 +13,8 @@ from unittest.mock import patch
 
 from raygent_tui.cli import main
 from raygent_tui.ink_launcher import InkLaunchError, create_ink_launch_plan, launch_ink_tui
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _fake_probe_run(*, missing_raygent: bool = False, node_version: str = "v20.0.0"):
@@ -204,6 +208,43 @@ class CliTests(unittest.TestCase):
         self.assertIn("OK tui_gateway: import ok", output)
         self.assertIn("OK raygent_harness: import ok", output)
 
+    def test_doctor_accepts_installed_app_root_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            entry = (root / "raygent_tui" / "ink_bundle" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+            calls: list[tuple[list[str], dict[str, object]]] = []
+
+            def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                calls.append((argv, kwargs))
+                return _fake_probe_run()(argv, **kwargs)
+
+            with (
+                patch.dict(
+                    "os.environ",
+                    {
+                        "RAYGENT_TUI_NODE": "/fake/node",
+                        "RAYGENT_PYTHON": "/fake/python",
+                    },
+                    clear=True,
+                ),
+                patch("raygent_tui.ink_launcher.subprocess.run", side_effect=run),
+            ):
+                output = self.run_cli("doctor", "--repo-root", str(root))
+
+        self.assertIn(f"OK app root: {root}", output)
+        self.assertIn(f"OK ink bundle: {entry}", output)
+        import_checks = [
+            kwargs
+            for argv, kwargs in calls
+            if len(argv) >= 3 and argv[:2] == ["/fake/python", "-c"]
+        ]
+        self.assertTrue(import_checks)
+        self.assertTrue(
+            all(kwargs.get("env", {}).get("PYTHONPATH") == str(root) for kwargs in import_checks)
+        )
+
     def test_doctor_reports_missing_bundle_without_starting_tui(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir).resolve()
@@ -293,7 +334,16 @@ class CliTests(unittest.TestCase):
 
     def test_ink_launch_plan_reports_missing_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "ui-tui").mkdir()
             with self.assertRaisesRegex(InkLaunchError, "npm run build"):
+                create_ink_launch_plan(
+                    env={"PATH": "", "RAYGENT_TUI_NODE": "/opt/local/bin/node"},
+                    repo_root=Path(tmpdir),
+                )
+
+    def test_ink_launch_plan_reports_missing_packaged_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaisesRegex(InkLaunchError, "wheel built after"):
                 create_ink_launch_plan(
                     env={"PATH": "", "RAYGENT_TUI_NODE": "/opt/local/bin/node"},
                     repo_root=Path(tmpdir),
@@ -322,6 +372,25 @@ class CliTests(unittest.TestCase):
         self.assertEqual(plan.env["RAYGENT_TUI_APP_ROOT"], str(root))
         self.assertEqual(plan.env["RAYGENT_TUI_WORKSPACE_CWD"], str(workspace))
         self.assertEqual(plan.env["RAYGENT_CWD"], str(workspace))
+
+    def test_ink_launch_plan_uses_packaged_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as workspace_dir:
+            root = Path(tmpdir).resolve()
+            workspace = Path(workspace_dir).resolve()
+            entry = (root / "raygent_tui" / "ink_bundle" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+
+            plan = create_ink_launch_plan(
+                env={"PATH": "", "RAYGENT_TUI_NODE": "/opt/local/bin/node"},
+                repo_root=root,
+                workspace_cwd=workspace,
+            )
+
+        self.assertEqual(plan.node, "/opt/local/bin/node")
+        self.assertEqual(plan.entry, entry)
+        self.assertEqual(plan.app_root, root)
+        self.assertEqual(plan.cwd, root)
 
     def test_ink_launch_plan_resolves_relative_workspace_against_invocation_cwd(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -399,6 +468,31 @@ class CliTests(unittest.TestCase):
         self.assertEqual(launched_env["RAYGENT_TUI_APP_ROOT"], str(root))
         self.assertEqual(launched_env["RAYGENT_TUI_WORKSPACE_CWD"], str(workspace))
         self.assertEqual(launched_env["RAYGENT_CWD"], str(workspace))
+        self.assertEqual(launched_env["RAYGENT_PYTHON"], sys.executable)
+
+    def test_ink_launcher_preserves_explicit_gateway_python(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as workspace_dir:
+            root = Path(tmpdir).resolve()
+            workspace = Path(workspace_dir).resolve()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+
+            with patch("raygent_tui.ink_launcher.subprocess.call", return_value=0) as call:
+                code = launch_ink_tui(
+                    env={
+                        "PATH": "",
+                        "RAYGENT_PYTHON": "/custom/python",
+                        "RAYGENT_TUI_NODE": "/opt/local/bin/node",
+                        "RAYGENT_TUI_REPO_ROOT": str(root),
+                    },
+                    workspace_cwd=workspace,
+                )
+
+        self.assertEqual(code, 0)
+        _, kwargs = call.call_args
+        launched_env = kwargs["env"]
+        self.assertEqual(launched_env["RAYGENT_PYTHON"], "/custom/python")
 
     def test_ink_launcher_points_gateway_at_app_root_dotenv(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as workspace_dir:
@@ -453,6 +547,7 @@ class CliTests(unittest.TestCase):
 
     def test_ink_launcher_prints_missing_build_diagnostic(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "ui-tui").mkdir()
             error_stream = io.StringIO()
             with redirect_stderr(error_stream):
                 code = launch_ink_tui(
@@ -466,6 +561,18 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("could not launch Raygent Ink TUI", error_stream.getvalue())
         self.assertIn("npm run build", error_stream.getvalue())
+
+    def test_packaging_metadata_includes_gateway_and_bundle_data(self) -> None:
+        data = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+        self.assertIn("raygent-harness==0.1.0", data["project"]["dependencies"])
+        find = data["tool"]["setuptools"]["packages"]["find"]
+        self.assertIn("src", find["where"])
+        self.assertIn(".", find["where"])
+        self.assertIn("raygent_tui*", find["include"])
+        self.assertIn("tui_gateway*", find["include"])
+        package_data = data["tool"]["setuptools"]["package-data"]
+        self.assertIn("ink_bundle/entry.js", package_data["raygent_tui"])
 
     def test_ink_launcher_reports_invalid_configured_node(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

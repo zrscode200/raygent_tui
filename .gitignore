@@ -12,3 +12,5 @@ dist/
 build/
 *.egg-info/
 local_deepseek_provider.py
+src/raygent_tui/ink_bundle/entry.js
+!src/raygent_tui/ink_bundle/.gitkeep
