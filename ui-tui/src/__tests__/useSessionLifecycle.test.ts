@@ -11,6 +11,7 @@ import {
   createSessionThenClosePrevious,
   hydrateLiveSessionInflight,
   liveSessionInflightMessages,
+  recoveryNotice,
   writeActiveSessionFile
 } from '../app/useSessionLifecycle.js'
 
@@ -114,5 +115,20 @@ describe('live session activation in-flight state', () => {
 
     expect(turnController.bufRef).toBe('')
     expect(getTurnState().streaming).toBe('')
+  })
+})
+
+describe('recoveryNotice', () => {
+  it('summarizes runtime-event settlement facts from a recovered session', () => {
+    expect(
+      recoveryNotice({
+        message_count: 3,
+        runtime_events: {
+          event_count: 7,
+          last_terminal_reason: 'completed',
+          settlement_events_written_count: 2
+        }
+      })
+    ).toBe('recovered 3 messages · 7 runtime events · 2 interrupted work settled · last terminal completed')
   })
 })

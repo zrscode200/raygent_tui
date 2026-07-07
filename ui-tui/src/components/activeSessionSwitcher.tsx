@@ -41,6 +41,8 @@ const CATALOG_STATUS_LABEL: Record<string, string> = {
   cataloged: 'cataloged',
   closed: 'closed',
   deleted: 'deleted',
+  indexed: 'indexed',
+  indexed_sidechain: 'sidechain',
   live: 'live',
   recovery_staged: 'recovery candidate'
 }
@@ -107,6 +109,10 @@ export const catalogStatusText = (item: SessionListItem) => {
 }
 
 export const catalogRuntimeLabel = (item: SessionListItem) => {
+  if (item.index?.branch_kind === 'sidechain') {
+    return `sidechain ${item.index.agent_id || 'agent'}`
+  }
+
   if (item.model) {
     return shortModel(item.model)
   }
@@ -124,11 +130,71 @@ export const catalogRuntimeLabel = (item: SessionListItem) => {
   return item.source === 'catalog' ? 'catalog' : 'history'
 }
 
+export const sessionIndexBranchLabel = (item: SessionListItem) => {
+  if (item.index?.branch_kind === 'sidechain') {
+    return `sidechain ${item.index.agent_id || item.index.branch_key || 'agent'}`
+  }
+
+  if (item.index?.branch_kind === 'main') {
+    return 'main'
+  }
+
+  if (item.index_status === 'not_indexed') {
+    return 'cache only'
+  }
+
+  return ''
+}
+
+export const sessionRuntimeFactLabel = (item: SessionListItem) => {
+  const parts: string[] = []
+  const branch = sessionIndexBranchLabel(item)
+  const terminal = item.runtime_events?.last_terminal_reason
+  const total = item.usage?.total
+  const matches = item.search_match_count ?? 0
+
+  if (branch) {
+    parts.push(branch)
+  }
+
+  if (terminal) {
+    parts.push(terminal.replace(/_/g, ' '))
+  }
+
+  if (typeof total === 'number' && total > 0) {
+    parts.push(`${fmtCompactNumber(total)} tok`)
+  }
+
+  if (matches > 0) {
+    parts.push(`${matches} match${matches === 1 ? '' : 'es'}`)
+  }
+
+  return parts.join(' · ')
+}
+
+export const catalogTitleText = (item: SessionListItem) => {
+  const base = item.title || item.preview || '(untitled)'
+  const snippet = item.search_matches?.[0]?.snippet?.trim()
+  const branch = sessionIndexBranchLabel(item)
+  const fact = sessionRuntimeFactLabel(item)
+    .split(' · ')
+    .filter(part => !branch || base.toLowerCase() !== branch.toLowerCase() || part !== branch)
+    .join(' · ')
+
+  return [base, snippet, fact].filter(Boolean).join(' · ')
+}
+
 /** Drop already-live sessions from the catalog history list (dedupe by id/key). */
 export const catalogHistory = (history: readonly SessionListItem[], live: readonly SessionActiveItem[]) => {
   const liveIds = new Set(live.flatMap(s => [s.id, s.session_key].filter(Boolean)))
 
-  return history.filter(h => !liveIds.has(h.id) && !liveIds.has(h.session_key ?? ''))
+  return history.filter(h => {
+    if (h.index?.branch_kind === 'sidechain') {
+      return !liveIds.has(h.id)
+    }
+
+    return !liveIds.has(h.id) && !liveIds.has(h.session_key ?? '')
+  })
 }
 
 export const catalogRowContextHintSegments: OrchestratorHintSegment[] = [
@@ -139,6 +205,14 @@ export const catalogRowContextHintSegments: OrchestratorHintSegment[] = [
   { role: 'hotkey', text: 'd' },
   { role: 'text', text: ' delete' }
 ]
+
+export const catalogReadOnlyHintSegments: OrchestratorHintSegment[] = [
+  { role: 'label', text: 'Index row:' },
+  { role: 'text', text: ' lineage only' }
+]
+
+export const catalogRowContextHintSegmentsFor = (item?: SessionListItem): OrchestratorHintSegment[] =>
+  item?.recoverable === false ? catalogReadOnlyHintSegments : catalogRowContextHintSegments
 
 export type OrchestratorHintRole = 'hotkey' | 'label' | 'text'
 
@@ -171,6 +245,8 @@ export const orchestratorGlobalHotkeyHintSegments: OrchestratorHintSegment[] = [
   { role: 'text', text: ' move · ' },
   { role: 'hotkey', text: 'Ctrl+N' },
   { role: 'text', text: ' new · ' },
+  { role: 'hotkey', text: 'Ctrl+F' },
+  { role: 'text', text: ' search · ' },
   { role: 'hotkey', text: 'Ctrl+R' },
   { role: 'text', text: ' refresh · ' },
   { role: 'hotkey', text: 'Esc' },
@@ -318,6 +394,18 @@ export const draftTitleFromPrompt = (prompt: string, max = TITLE_MAX) => {
   return `${compact.slice(0, Math.max(0, max - 1)).trimEnd()}…`
 }
 
+const fmtCompactNumber = (value: number) => {
+  if (value >= 1_000_000) {
+    return `${Math.round(value / 100_000) / 10}m`
+  }
+
+  if (value >= 1_000) {
+    return `${Math.round(value / 100) / 10}k`
+  }
+
+  return String(value)
+}
+
 function OrchestratorHintSegments({ segments, t }: OrchestratorHintTextProps) {
   return (
     <>
@@ -358,6 +446,8 @@ export function ActiveSessionSwitcher({
   const [draftModel, setDraftModel] = useState('')
   const [pickingModel, setPickingModel] = useState(false)
   const [closingId, setClosingId] = useState('')
+  const [search, setSearch] = useState('')
+  const [searching, setSearching] = useState(false)
   // When non-null, the user pressed `d` on this (history) session and we await
   // a second `d` to confirm deletion. Tracked by session id (not row index) so
   // the 1.5s live-status poll re-indexing rows can't redirect the delete to a
@@ -392,7 +482,7 @@ export function ActiveSessionSwitcher({
     // `quiet` skips the loading spinner (used by the live-status poll);
     // `includeHistory` re-queries the catalog list (skipped on the 1.5s
     // poll, which only needs fresh live-session status).
-    async (quiet = false, includeHistory = true) => {
+    async (quiet = false, includeHistory = true, searchOverride = search) => {
       if (!quiet) {
         setLoading(true)
       }
@@ -405,7 +495,12 @@ export function ActiveSessionSwitcher({
           gw.request<SessionActiveListResponse>('session.active_list', {
             current_session_id: currentSessionId
           }),
-          includeHistory ? gw.request<SessionListResponse>('session.list', { limit: 200 }) : Promise.resolve(null)
+          includeHistory
+            ? gw.request<SessionListResponse>('session.list', {
+                limit: 200,
+                ...(searchOverride.trim() ? { query: searchOverride.trim() } : {})
+              })
+            : Promise.resolve(null)
         ])
         const r = liveRes.status === 'fulfilled' ? asRpcResult<SessionActiveListResponse>(liveRes.value) : null
 
@@ -429,6 +524,7 @@ export function ActiveSessionSwitcher({
 
             if (parsedHist) {
               rawHistoryRef.current = parsedHist.sessions ?? []
+              histError = parsedHist.warning ?? ''
             } else {
               histError = 'invalid response: session.list'
             }
@@ -484,7 +580,7 @@ export function ActiveSessionSwitcher({
         return []
       }
     },
-    [currentSessionId, gw]
+    [currentSessionId, gw, search]
   )
 
   useEffect(() => {
@@ -511,6 +607,17 @@ export function ActiveSessionSwitcher({
       onNewPrompt(prompt, draftModel || undefined)
     },
     [draftModel, onNewPrompt]
+  )
+
+  const submitSearch = useCallback(
+    (value: string) => {
+      const next = value.trim()
+
+      setSearch(next)
+      setSearching(false)
+      void load(false, true, next)
+    },
+    [load]
   )
 
   const closeSelected = useCallback(async () => {
@@ -558,6 +665,12 @@ export function ActiveSessionSwitcher({
         return
       }
 
+      if (target.recoverable === false) {
+        setErr('index row is read-only')
+
+        return
+      }
+
       setDeleting(true)
       gw.request<SessionDeleteResponse>('session.delete', { session_id: target.id })
         .then(raw => {
@@ -601,7 +714,11 @@ export function ActiveSessionSwitcher({
         const row = history[index - 1 - items.length]
         setSel(clamped)
         if (row) {
-          onRecover(row.id)
+          if (row.recoverable === false) {
+            setErr('index row is read-only')
+          } else {
+            onRecover(row.id)
+          }
         }
 
         return
@@ -629,6 +746,14 @@ export function ActiveSessionSwitcher({
       return
     }
 
+    if (searching) {
+      if (key.escape) {
+        setSearching(false)
+      }
+
+      return
+    }
+
     // Two-press catalog-row delete: once armed, only a second `d` deletes; any
     // other key cancels the prompt.
     if (confirmDelete !== null) {
@@ -652,6 +777,10 @@ export function ActiveSessionSwitcher({
 
     if (isCtrl('n')) {
       return startNewWithSelectedModel()
+    }
+
+    if (isCtrl('f')) {
+      return setSearching(true)
     }
 
     if (isCtrl('r')) {
@@ -712,6 +841,10 @@ export function ActiveSessionSwitcher({
       if (selectedKind === 'history' && history[sel - 1 - items.length]) {
         const row = history[sel - 1 - items.length]!
 
+        if (row.recoverable === false) {
+          return setErr('index row is read-only')
+        }
+
         return onRecover(row.id)
       }
     }
@@ -756,6 +889,17 @@ export function ActiveSessionSwitcher({
         Sessions
       </Text>
       <Text color={t.color.muted}>{sessionsCountLabel(items.length, history.length)}</Text>
+
+      {searching ? (
+        <Box>
+          <Text color={t.color.label}>search › </Text>
+          <TextInput columns={promptColumns} onChange={setSearch} onSubmit={submitSearch} value={search} />
+        </Box>
+      ) : search ? (
+        <Text color={t.color.muted} wrap="truncate-end">
+          search: {search}
+        </Text>
+      ) : null}
 
       {err && <Text color={t.color.label}>error: {err}</Text>}
 
@@ -817,7 +961,7 @@ export function ActiveSessionSwitcher({
             ? 'press d again to delete'
             : deleting && selected
               ? 'deleting…'
-              : h.title || h.preview || '(untitled)'
+              : catalogTitleText(h)
 
           return (
             <Box
@@ -944,7 +1088,11 @@ export function ActiveSessionSwitcher({
       ) : (
         <Box flexDirection="column" marginTop={1}>
           <OrchestratorHintText
-            segments={selectedKind === 'history' ? catalogRowContextHintSegments : orchestratorContextHintSegments(false)}
+            segments={
+              selectedKind === 'history'
+                ? catalogRowContextHintSegmentsFor(history[sel - 1 - items.length])
+                : orchestratorContextHintSegments(false)
+            }
             t={t}
           />
           <Text color={t.color.muted} wrap="truncate-end">

@@ -4,10 +4,13 @@ import {
   activeSessionCountLabel,
   canTypeOrchestratorPrompt,
   catalogHistory,
+  catalogReadOnlyHintSegments,
   catalogRowContextHintSegments,
+  catalogRowContextHintSegmentsFor,
   catalogRuntimeLabel,
   catalogStatusLabel,
   catalogStatusText,
+  catalogTitleText,
   clampOrchestratorSelection,
   closeFallbackAfterClose,
   currentSessionSelectionIndex,
@@ -28,6 +31,8 @@ import {
   orchestratorVisibleRowIndexes,
   relativeSessionAge,
   selectedSessionRowStyle,
+  sessionIndexBranchLabel,
+  sessionRuntimeFactLabel,
   sessionRowKindAt,
   sessionsCountLabel
 } from '../components/activeSessionSwitcher.js'
@@ -46,8 +51,8 @@ describe('session orchestrator helpers', () => {
   it('keeps session orchestrator hotkey hints short and contextual', () => {
     expect(orchestratorContextHint(false)).toBe('Session row: Enter switch · Ctrl+D close')
     expect(orchestratorContextHint(true)).toBe('New row: Tab model · type prompt optional · Enter start')
-    expect(orchestratorGlobalHotkeyHint).toBe('↑↓ move · Ctrl+N new · Ctrl+R refresh · Esc close')
-    expect(orchestratorGlobalHotkeyHint.length).toBeLessThanOrEqual(56)
+    expect(orchestratorGlobalHotkeyHint).toBe('↑↓ move · Ctrl+N new · Ctrl+F search · Ctrl+R refresh · Esc close')
+    expect(orchestratorGlobalHotkeyHint.length).toBeLessThanOrEqual(72)
   })
 
   it('assigns themed colors consistently to orchestrator labels and hotkeys', () => {
@@ -70,6 +75,7 @@ describe('session orchestrator helpers', () => {
     expect(orchestratorGlobalHotkeyHintSegments.filter(s => s.role === 'hotkey').map(s => s.text)).toEqual([
       '↑↓',
       'Ctrl+N',
+      'Ctrl+F',
       'Ctrl+R',
       'Esc'
     ])
@@ -197,13 +203,23 @@ describe('unified Sessions overlay helpers', () => {
     const history = [
       { id: 'a', message_count: 1, preview: '', started_at: 0, title: 'A' },
       { id: 'stored-b', message_count: 2, preview: '', session_key: 'b', started_at: 0, title: 'B' },
+      {
+        id: 'b:sidechain:agent-one',
+        index: { agent_id: 'agent-one', branch_kind: 'sidechain' },
+        message_count: 1,
+        preview: '',
+        recoverable: false,
+        session_key: 'b',
+        started_at: 0,
+        title: 'Sidechain'
+      },
       { id: 'c', message_count: 3, preview: '', started_at: 0, title: 'C' }
     ] satisfies SessionListItem[]
 
     const live = [{ id: 'b', status: 'idle' }] satisfies SessionActiveItem[]
 
-    expect(catalogHistory(history, live).map(h => h.id)).toEqual(['a', 'c'])
-    expect(catalogHistory(history, []).map(h => h.id)).toEqual(['a', 'stored-b', 'c'])
+    expect(catalogHistory(history, live).map(h => h.id)).toEqual(['a', 'b:sidechain:agent-one', 'c'])
+    expect(catalogHistory(history, []).map(h => h.id)).toEqual(['a', 'stored-b', 'b:sidechain:agent-one', 'c'])
   })
 
   it('labels live + catalog counts compactly', () => {
@@ -274,5 +290,35 @@ describe('unified Sessions overlay helpers', () => {
         title: 'Catalog'
       })
     ).toBe('catalog')
+  })
+
+  it('labels indexed sidechain rows as read-only lineage rows', () => {
+    const row = {
+      id: 'parent:sidechain:agent-one',
+      index: {
+        agent_id: 'agent-one',
+        branch_key: 'parent:sidechain:agent-one',
+        branch_kind: 'sidechain',
+        parent_session_id: 'parent'
+      },
+      message_count: 1,
+      preview: '',
+      recoverable: false,
+      runtime_events: { last_terminal_reason: 'completed' },
+      search_match_count: 2,
+      session_key: 'parent',
+      source: 'index',
+      started_at: 1,
+      status: 'indexed_sidechain',
+      title: 'Sidechain agent-one',
+      usage: { total: 1200 }
+    } satisfies SessionListItem
+
+    expect(catalogStatusLabel(row)).toBe('sidechain')
+    expect(catalogRuntimeLabel(row)).toBe('sidechain agent-one')
+    expect(sessionIndexBranchLabel(row)).toBe('sidechain agent-one')
+    expect(sessionRuntimeFactLabel(row)).toBe('sidechain agent-one · completed · 1.2k tok · 2 matches')
+    expect(catalogTitleText(row)).toBe('Sidechain agent-one · completed · 1.2k tok · 2 matches')
+    expect(catalogRowContextHintSegmentsFor(row)).toBe(catalogReadOnlyHintSegments)
   })
 })

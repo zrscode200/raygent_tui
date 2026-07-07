@@ -15,6 +15,7 @@ import type {
   SessionCreateParams,
   SessionCreateResponse,
   SessionInflightTurn,
+  SessionRecoveryInfo,
   SessionResumeResponse,
   SessionTitleResponse,
   SetupStatusResponse
@@ -68,6 +69,31 @@ export const hydrateLiveSessionInflight = (inflight?: null | SessionInflightTurn
   }
 
   turnController.hydrateStreamingText(assistant)
+}
+
+export const recoveryNotice = (recovery?: SessionRecoveryInfo) => {
+  if (!recovery) {
+    return ''
+  }
+
+  const events = recovery.runtime_events
+  const parts = [`recovered ${recovery.message_count ?? 0} messages`]
+
+  if (events?.event_count) {
+    parts.push(`${events.event_count} runtime events`)
+  }
+
+  if (typeof events?.settlement_events_written_count === 'number' && events.settlement_events_written_count > 0) {
+    parts.push(`${events.settlement_events_written_count} interrupted work settled`)
+  } else if (typeof events?.existing_settlement_count === 'number' && events.existing_settlement_count > 0) {
+    parts.push(`${events.existing_settlement_count} settlements present`)
+  }
+
+  if (events?.last_terminal_reason) {
+    parts.push(`last terminal ${events.last_terminal_reason}`)
+  }
+
+  return parts.join(' · ')
 }
 
 const trimTail = (items: Msg[]) => {
@@ -373,6 +399,11 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               usage: usageFrom(info)
             })
             hydrateLiveSessionInflight(r.inflight)
+            const notice = recoveryNotice(r.recovery)
+
+            if (notice) {
+              sys(notice)
+            }
 
             if (previousSid && previousSid !== r.session_id) {
               void closeSession(previousSid)

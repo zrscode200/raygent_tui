@@ -4087,6 +4087,339 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(row["id"], "stale-live")
         self.assertEqual(row["status"], "recovery_staged")
 
+    def test_session_list_uses_raygent_index_with_catalog_decoration_and_search(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_transcript(
+                root,
+                "indexed-session",
+                (
+                    _message_entry(
+                        "m1",
+                        "indexed-session",
+                        "user",
+                        "find the needle",
+                        created_at=1.0,
+                        runtime_session_id="runtime-1",
+                    ),
+                    _message_entry(
+                        "m2",
+                        "indexed-session",
+                        "assistant",
+                        "needle answer",
+                        created_at=2.0,
+                        parent_entry_id="m1",
+                        runtime_session_id="runtime-1",
+                    ),
+                ),
+            )
+            _write_runtime_events(
+                root,
+                "indexed-session",
+                (
+                    _runtime_event(
+                        1,
+                        "indexed-session",
+                        "runtime-1",
+                        "model.stream_started",
+                        payload={"effective_model": "model-from-index"},
+                    ),
+                    _runtime_event(
+                        2,
+                        "indexed-session",
+                        "runtime-1",
+                        "terminal",
+                        payload={
+                            "reason": "completed",
+                            "usage": {
+                                "cache_creation_input_tokens": 2,
+                                "cache_read_input_tokens": 1,
+                                "cost_source": "provider_usage",
+                                "cost_status": "actual",
+                                "cost_usd": 0.25,
+                                "input_tokens": 10,
+                                "output_tokens": 3,
+                            },
+                        },
+                    ),
+                ),
+            )
+            SessionCatalogStore(root).upsert(
+                new_catalog_record(
+                    session_id="indexed-session",
+                    created_at=0.5,
+                    last_active_at=3.0,
+                    status="closed",
+                    title="Catalog title",
+                    preview="catalog preview",
+                    message_count=99,
+                    model="catalog-model",
+                    provider_profile="custom",
+                    runtime_profile={"preset": "durable_session"},
+                )
+            )
+            server = GatewayServer()
+
+            listed = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+            searched = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "query": "needle"},
+                }
+            )
+
+        [row] = listed["result"]["sessions"]
+        self.assertEqual(row["source"], "index")
+        self.assertEqual(row["index_status"], "indexed")
+        self.assertEqual(row["id"], "indexed-session")
+        self.assertEqual(row["title"], "Catalog title")
+        self.assertEqual(row["preview"], "catalog preview")
+        self.assertEqual(row["message_count"], 2)
+        self.assertEqual(row["model"], "model-from-index")
+        self.assertEqual(row["provider_profile"], "custom")
+        self.assertEqual(row["runtime_profile"]["preset"], "durable_session")
+        self.assertEqual(row["runtime_events"]["last_terminal_reason"], "completed")
+        self.assertEqual(row["usage"]["input"], 10)
+        self.assertEqual(row["usage"]["output"], 3)
+        self.assertEqual(row["usage"]["cache_write"], 2)
+        self.assertEqual(row["usage"]["cache_read"], 1)
+        self.assertEqual(row["usage"]["total"], 16)
+        self.assertEqual(row["usage"]["cost_status"], "actual")
+
+        [match_row] = searched["result"]["sessions"]
+        self.assertEqual(searched["result"]["query"], "needle")
+        self.assertEqual(match_row["id"], "indexed-session")
+        self.assertGreaterEqual(match_row["search_match_count"], 1)
+        self.assertIn("needle", match_row["search_matches"][0]["snippet"])
+
+    def test_session_list_marks_index_only_main_rows_read_only(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_transcript(
+                root,
+                "index-only-session",
+                (
+                    _message_entry(
+                        "m1",
+                        "index-only-session",
+                        "user",
+                        "catalog metadata is missing",
+                        created_at=1.0,
+                    ),
+                ),
+            )
+            server = GatewayServer()
+
+            listed = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+
+        [row] = listed["result"]["sessions"]
+        self.assertEqual(row["source"], "index")
+        self.assertEqual(row["index_status"], "indexed")
+        self.assertEqual(row["status"], "indexed")
+        self.assertFalse(row["recoverable"])
+
+    def test_session_list_distinguishes_sidechain_index_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_transcript(
+                root,
+                "parent-session",
+                (
+                    _message_entry(
+                        "main",
+                        "parent-session",
+                        "user",
+                        "parent",
+                        created_at=1.0,
+                    ),
+                ),
+            )
+            _write_sidechain_transcript(
+                root,
+                "parent-session",
+                "agent-one",
+                (
+                    _message_entry(
+                        "child",
+                        "parent-session",
+                        "assistant",
+                        "sidechain result",
+                        agent_id="agent-one",
+                        created_at=2.0,
+                        is_sidechain=True,
+                        runtime_session_id="child-runtime",
+                    ),
+                ),
+            )
+            server = GatewayServer()
+
+            listed = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+
+        rows = listed["result"]["sessions"]
+        by_kind = {row["index"]["branch_kind"]: row for row in rows}
+        self.assertEqual(by_kind["main"]["id"], "parent-session")
+        sidechain = by_kind["sidechain"]
+        self.assertEqual(sidechain["id"], "parent-session:sidechain:agent-one")
+        self.assertEqual(sidechain["session_key"], "parent-session")
+        self.assertEqual(sidechain["index"]["parent_session_id"], "parent-session")
+        self.assertEqual(sidechain["index"]["agent_id"], "agent-one")
+        self.assertEqual(sidechain["status"], "indexed_sidechain")
+        self.assertFalse(sidechain["recoverable"])
+
+    def test_session_list_keeps_sidechain_status_when_parent_is_live(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_transcript(
+                root,
+                "live-parent",
+                (
+                    _message_entry(
+                        "main",
+                        "live-parent",
+                        "user",
+                        "parent",
+                        created_at=1.0,
+                    ),
+                ),
+            )
+            _write_sidechain_transcript(
+                root,
+                "live-parent",
+                "agent-one",
+                (
+                    _message_entry(
+                        "child",
+                        "live-parent",
+                        "assistant",
+                        "sidechain result",
+                        agent_id="agent-one",
+                        created_at=2.0,
+                        is_sidechain=True,
+                    ),
+                ),
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(
+                    create_raygent=lambda **kwargs: FakeRaygentSession(
+                        session_id=str(kwargs["session_id"]),
+                        model=str(kwargs["model"]),
+                        cwd=str(kwargs["cwd"]),
+                    )
+                )
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {"cwd": str(root), "session_id": "live-parent"},
+                }
+            )
+            listed = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+
+        rows = listed["result"]["sessions"]
+        by_kind = {row["index"]["branch_kind"]: row for row in rows}
+        self.assertEqual(by_kind["main"]["status"], "live")
+        self.assertEqual(by_kind["sidechain"]["status"], "indexed_sidechain")
+        self.assertFalse(by_kind["sidechain"]["recoverable"])
+
+    def test_session_resume_surfaces_runtime_event_settlement_facts(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_transcript(
+                root,
+                "settlement-session",
+                (
+                    _message_entry(
+                        "m1",
+                        "settlement-session",
+                        "user",
+                        "hello",
+                        runtime_session_id="runtime-1",
+                    ),
+                ),
+            )
+            _write_runtime_events(
+                root,
+                "settlement-session",
+                (
+                    _runtime_event(
+                        1,
+                        "settlement-session",
+                        "runtime-1",
+                        "tool.started",
+                        payload={"tool_name": "Bash", "tool_use_id": "toolu_1"},
+                    ),
+                    _runtime_event(
+                        2,
+                        "settlement-session",
+                        "runtime-1",
+                        "tool.started",
+                        payload={"tool_name": "Bash"},
+                    ),
+                ),
+            )
+            SessionCatalogStore(root).upsert(
+                new_catalog_record(
+                    session_id="settlement-session",
+                    created_at=1.0,
+                    last_active_at=2.0,
+                    status="closed",
+                    model="raygent-gateway-fake",
+                    provider_profile="custom",
+                    runtime_profile={"preset": "durable_session"},
+                )
+            )
+            server = GatewayServer()
+
+            resume = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.resume",
+                    "params": {"cwd": str(root), "session_id": "settlement-session"},
+                }
+            )
+
+        runtime_events = resume["result"]["recovery"]["runtime_events"]
+        self.assertGreaterEqual(runtime_events["event_count"], 3)
+        self.assertEqual(runtime_events["settlement_events_written_count"], 1)
+        self.assertEqual(runtime_events["existing_settlement_count"], 1)
+        self.assertEqual(runtime_events["interrupted_tool_count"], 0)
+        self.assertEqual(runtime_events["interrupted_work_count"], 0)
+        self.assertGreaterEqual(runtime_events["warning_count"], 1)
+        self.assertIn("missing tool_use_id", "; ".join(runtime_events["warnings"]))
+
     def test_prompt_submit_forwards_assistant_message_events(self) -> None:
         frames: list[dict[str, Any]] = []
         session = FakeRaygentSession(
@@ -4396,21 +4729,83 @@ def _write_transcript(
     )
 
 
+def _write_sidechain_transcript(
+    root: Path,
+    session_id: str,
+    agent_id: str,
+    entries: tuple[dict[str, Any], ...],
+) -> None:
+    path = (
+        root
+        / ".raygent"
+        / "transcripts"
+        / session_id
+        / "subagents"
+        / f"agent-{agent_id}.jsonl"
+    )
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "".join(json.dumps(entry, sort_keys=True) + "\n" for entry in entries),
+        encoding="utf-8",
+    )
+
+
+def _write_runtime_events(
+    root: Path,
+    session_id: str,
+    entries: tuple[dict[str, Any], ...],
+) -> None:
+    path = root / ".raygent" / "runtime-events" / f"{session_id}.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "".join(json.dumps(entry, sort_keys=True) + "\n" for entry in entries),
+        encoding="utf-8",
+    )
+
+
+def _runtime_event(
+    sequence: int,
+    session_id: str,
+    runtime_session_id: str,
+    kind: str,
+    *,
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "agent_id": None,
+        "created_at": float(sequence),
+        "event_id": f"rev-test-{sequence}",
+        "iteration": None,
+        "kind": kind,
+        "parent_event_id": None,
+        "payload": payload or {},
+        "runtime_session_id": runtime_session_id,
+        "sequence": sequence,
+        "session_id": session_id,
+        "turn_id": f"turn-{sequence}",
+        "turn_index": sequence,
+        "version": 1,
+    }
+
+
 def _message_entry(
     entry_id: str,
     session_id: str,
     role: str,
     content: Any,
     *,
+    agent_id: str | None = None,
+    created_at: float = 1.0,
+    is_sidechain: bool = False,
     parent_entry_id: str | None = None,
     runtime_session_id: str | None = None,
 ) -> dict[str, Any]:
     return {
-        "agent_id": None,
-        "created_at": 1.0,
+        "agent_id": agent_id,
+        "created_at": created_at,
         "cwd": None,
         "entry_id": entry_id,
-        "is_sidechain": False,
+        "is_sidechain": is_sidechain,
         "logical_parent_entry_id": None,
         "message": {"content": content, "role": role},
         "parent_entry_id": parent_entry_id,

@@ -231,6 +231,7 @@ export interface SessionCreateResponse {
 }
 
 export interface SessionResumeResponse {
+  recovery?: SessionRecoveryInfo
   inflight?: null | SessionInflightTurn
   info?: SessionInfo
   message_count?: number
@@ -281,24 +282,75 @@ export interface SessionActivateResponse {
 
 export type SessionCatalogStatus = 'cataloged' | 'closed' | 'deleted' | 'live' | 'recovery_staged' | string
 
+export interface SessionIndexInfo {
+  agent_id?: string
+  branch_key?: string
+  branch_kind?: 'main' | 'sidechain' | string
+  compact_boundary_count?: number
+  content_replacement_count?: number
+  first_entry_at?: number | null
+  last_entry_at?: number | null
+  lineage_root_session_id?: string
+  parent_session_id?: string
+  runtime_session_id?: string
+  source?: string
+  source_path_present?: boolean
+  stream_event_count?: number
+  warning_count?: number
+}
+
+export interface SessionRuntimeEventSummary {
+  abort_count?: number
+  compact_boundary_count?: number
+  event_count?: number
+  first_event_at?: number | null
+  last_effective_model?: string
+  last_event_at?: number | null
+  last_terminal_reason?: string
+  model_stream_count?: number
+  terminal_count?: number
+  usage?: Partial<SessionUsageResponse>
+}
+
+export interface SessionSearchMatch {
+  agent_id?: string
+  created_at?: number | null
+  entry_id?: string
+  is_sidechain?: boolean
+  role?: string
+  score?: number
+  snippet?: string
+  snippet_truncated?: boolean
+}
+
 export interface SessionListItem {
   id: string
+  index?: SessionIndexInfo
+  index_status?: 'catalog_cache' | 'indexed' | 'not_indexed' | string
   last_active?: number
   message_count: number
   model?: string
   preview: string
   provider_profile?: string
+  recoverable?: boolean
+  runtime_events?: SessionRuntimeEventSummary
   runtime_profile?: Record<string, unknown>
+  search_match_count?: number
+  search_matches?: SessionSearchMatch[]
   session_key?: string
   source?: string
   started_at: number
   status?: SessionCatalogStatus
   title: string
+  usage?: Partial<SessionUsageResponse>
   workspace_profile_hash?: string
 }
 
 export interface SessionListResponse {
+  query?: string
   sessions?: SessionListItem[]
+  truncated?: boolean
+  warning?: string
 }
 
 export interface SessionDeleteResponse {
@@ -376,6 +428,38 @@ export interface SessionBranchResponse {
 export interface SessionCloseResponse {
   closed?: boolean
   ok?: boolean
+}
+
+export interface SessionRecoveryRuntimeEvents {
+  compact_boundary_count?: number
+  completed_tool_count?: number
+  event_count?: number
+  existing_settlement_count?: number
+  interrupted_stream_count?: number
+  interrupted_tool_count?: number
+  interrupted_work_count?: number
+  last_sequence?: number | null
+  last_terminal_reason?: string
+  pending_permission_count?: number
+  settlement_events_written_count?: number
+  warning_count?: number
+  warnings?: string[]
+}
+
+export interface SessionRecoveryInfo {
+  compact_boundary_count?: number
+  content_replacement_count?: number
+  last_message_entry_present?: boolean
+  message_count?: number
+  plan_status?: string
+  replay_backed?: boolean
+  runtime_events?: SessionRecoveryRuntimeEvents
+  status?: string
+  task_output_status_count?: number
+  transcript_path_present?: boolean
+  warning_count?: number
+  warnings?: string[]
+  worktree_status_count?: number
 }
 
 export interface SessionInterruptResponse {

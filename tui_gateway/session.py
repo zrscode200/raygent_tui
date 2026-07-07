@@ -215,6 +215,15 @@ class GatewaySessionRecord:
 
 
 @dataclass(frozen=True)
+class _SessionIndexRead:
+    records: tuple[object, ...] = ()
+    matches_by_branch_key: Mapping[str, tuple[object, ...]] = field(default_factory=dict)
+    warnings: tuple[str, ...] = ()
+    truncated: bool = False
+    searched: bool = False
+
+
+@dataclass(frozen=True)
 class _ParsedModelSelection:
     model: str
     provider: str | None = None
@@ -637,17 +646,58 @@ class GatewaySessionManager:
         params = params or {}
         cwd = _non_empty_str(params.get("cwd")) or str(Path.cwd())
         limit = _limit_from_params(params.get("limit"))
+        query = _non_empty_str(params.get("query")) or _non_empty_str(params.get("search"))
         result = self._catalog_store(cwd).list_records(limit=limit)
         with self._lock:
             live_ids = frozenset(self._sessions)
-        response: dict[str, Any] = {
-            "sessions": [
-                _session_list_item(record, live_ids=live_ids)
-                for record in result.records
-            ],
+        index = _run_blocking(
+            _read_session_index(
+                cwd,
+                limit=limit,
+                query=query,
+            )
+        )
+        catalog_by_id = {record.session_id: record for record in result.records}
+        indexed_session_ids = {
+            _non_empty_str(getattr(record, "session_id", None))
+            for record in index.records
+            if _non_empty_str(getattr(record, "session_id", None)) is not None
         }
-        if result.warnings:
-            response["warning"] = "; ".join(result.warnings[:3])
+        sessions = [
+            _session_index_list_item(
+                record,
+                catalog_record=catalog_by_id.get(
+                    _non_empty_str(getattr(record, "session_id", None)) or ""
+                ),
+                live_ids=live_ids,
+                matches=index.matches_by_branch_key.get(
+                    _non_empty_str(getattr(record, "branch_key", None)) or ""
+                )
+                or (),
+            )
+            for record in index.records
+        ]
+        if query is None:
+            sessions.extend(
+                _session_list_item(
+                    record,
+                    live_ids=live_ids,
+                    index_status="not_indexed",
+                )
+                for record in result.records
+                if record.session_id not in indexed_session_ids
+            )
+        sessions = sessions[:limit]
+        response: dict[str, Any] = {
+            "sessions": sessions,
+        }
+        warnings = (*result.warnings, *index.warnings)
+        if warnings:
+            response["warning"] = "; ".join(warnings[:3])
+        if index.truncated:
+            response["truncated"] = True
+        if query is not None:
+            response["query"] = query
         return response
 
     def most_recent(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -1498,6 +1548,14 @@ def _bounded_policy_text(value: object) -> str:
     return squashed[:300]
 
 
+def _bounded_preview(value: object, *, max_chars: int = 240) -> str:
+    text = str(value or "")
+    squashed = " ".join(text.split())
+    if len(squashed) <= max_chars:
+        return squashed
+    return squashed[: max(0, max_chars - 1)].rstrip() + "…"
+
+
 def _catalog_record_from_gateway_record(
     record: GatewaySessionRecord,
     *,
@@ -1521,10 +1579,304 @@ def _catalog_record_from_gateway_record(
     )
 
 
+async def _read_session_index(
+    workspace_root: str | Path,
+    *,
+    limit: int,
+    query: str | None,
+) -> _SessionIndexRead:
+    root = Path(workspace_root).expanduser().resolve()
+    try:
+        from raygent_harness.services.runtime_events import JsonlRuntimeEventStore
+        from raygent_harness.services.transcript import (
+            JsonlTranscriptStore,
+            TranscriptSessionIndexRequest,
+            TranscriptSessionIndexScope,
+            TranscriptSessionIndexSearchRequest,
+            TranscriptSessionIndexService,
+        )
+    except Exception as exc:
+        return _SessionIndexRead(warnings=(_session_index_warning(exc),))
+
+    transcript_store = JsonlTranscriptStore(root / ".raygent" / "transcripts")
+    runtime_event_store = JsonlRuntimeEventStore(root / ".raygent" / "runtime-events")
+    service = TranscriptSessionIndexService(
+        transcript_store,
+        runtime_event_store=runtime_event_store,
+    )
+    scope = TranscriptSessionIndexScope(include_all_sessions=True)
+
+    try:
+        if query is not None:
+            result = await service.search(
+                TranscriptSessionIndexSearchRequest(
+                    query=query,
+                    scope=scope,
+                    max_results_per_record=3,
+                    max_total_matches=20,
+                    max_snippet_chars=240,
+                    max_total_snippet_chars=2_000,
+                    max_sessions=limit,
+                )
+            )
+            return _SessionIndexRead(
+                records=tuple(record.record for record in result.records),
+                matches_by_branch_key={
+                    _non_empty_str(getattr(record.record, "branch_key", None)) or "": tuple(
+                        record.matches
+                    )
+                    for record in result.records
+                },
+                warnings=tuple(_catalog_warning_text(warning) for warning in result.warnings),
+                truncated=bool(getattr(result, "truncated", False)),
+                searched=True,
+            )
+
+        result = await service.list(
+            TranscriptSessionIndexRequest(
+                scope=scope,
+                order="updated_desc",
+                max_sessions=limit,
+                include_runtime_events=True,
+                include_runtime_tasks=True,
+            )
+        )
+        return _SessionIndexRead(
+            records=tuple(result.records),
+            warnings=tuple(_catalog_warning_text(warning) for warning in result.warnings),
+            truncated=bool(getattr(result, "truncated", False)),
+        )
+    except Exception as exc:
+        return _SessionIndexRead(warnings=(_session_index_warning(exc),), searched=query is not None)
+
+
+def _session_index_warning(exc: BaseException) -> str:
+    return _catalog_warning_text(
+        f"session index unavailable: {type(exc).__name__}: {exc}"
+    )
+
+
+def _session_index_list_item(
+    record: object,
+    *,
+    catalog_record: SessionCatalogRecord | None,
+    live_ids: frozenset[str],
+    matches: tuple[object, ...] = (),
+) -> dict[str, Any]:
+    session_id = _non_empty_str(getattr(record, "session_id", None)) or ""
+    branch_kind = _non_empty_str(getattr(record, "branch_kind", None)) or "main"
+    branch_key = _non_empty_str(getattr(record, "branch_key", None)) or session_id
+    is_main = branch_kind == "main"
+    runtime_events = _session_index_runtime_events_payload(
+        getattr(record, "runtime_events", None)
+    )
+    usage = _session_index_usage_payload(runtime_events.get("usage"))
+    status = _session_index_status(
+        record,
+        catalog_record=catalog_record,
+        live_ids=live_ids,
+    )
+    source_path = _non_empty_str(getattr(record, "source_path", None))
+    first_entry_at = _optional_float(getattr(record, "first_entry_at", None))
+    last_entry_at = _optional_float(getattr(record, "last_entry_at", None))
+    title = (
+        (catalog_record.title if catalog_record is not None and is_main else "")
+        or _session_index_title(record)
+    )
+    preview = (
+        (catalog_record.preview if catalog_record is not None and is_main else "")
+        or _session_index_preview(matches)
+    )
+    model = (
+        _non_empty_str(runtime_events.get("last_effective_model"))
+        or (catalog_record.model if catalog_record is not None else None)
+        or ""
+    )
+    payload: dict[str, Any] = {
+        "id": session_id if is_main else branch_key,
+        "index": {
+            "agent_id": _non_empty_str(getattr(record, "agent_id", None)) or "",
+            "branch_key": branch_key,
+            "branch_kind": branch_kind,
+            "compact_boundary_count": _optional_int(
+                getattr(record, "compact_boundary_count", None)
+            )
+            or 0,
+            "content_replacement_count": _optional_int(
+                getattr(record, "content_replacement_count", None)
+            )
+            or 0,
+            "first_entry_at": first_entry_at,
+            "last_entry_at": last_entry_at,
+            "lineage_root_session_id": _non_empty_str(
+                getattr(record, "lineage_root_session_id", None)
+            )
+            or session_id,
+            "parent_session_id": _non_empty_str(
+                getattr(record, "parent_session_id", None)
+            )
+            or "",
+            "runtime_session_id": _non_empty_str(
+                getattr(record, "runtime_session_id", None)
+            )
+            or "",
+            "source": "raygent_session_index",
+            "source_path_present": bool(source_path),
+            "stream_event_count": _optional_int(getattr(record, "stream_event_count", None))
+            or 0,
+            "warning_count": len(tuple(getattr(record, "warnings", ()) or ())),
+        },
+        "index_status": "indexed",
+        "last_active": last_entry_at
+        or (catalog_record.last_active_at if catalog_record is not None else None),
+        "message_count": _optional_int(getattr(record, "message_count", None))
+        or (catalog_record.message_count if catalog_record is not None else 0),
+        "model": model,
+        "preview": preview,
+        "provider_profile": catalog_record.provider_profile
+        if catalog_record is not None and catalog_record.provider_profile
+        else "",
+        "recoverable": is_main and catalog_record is not None,
+        "runtime_events": runtime_events,
+        "runtime_profile": _catalog_runtime_profile_payload(catalog_record.runtime_profile)
+        if catalog_record is not None
+        else {},
+        "search_match_count": len(matches),
+        "search_matches": [_session_index_match_payload(match) for match in matches],
+        "session_key": session_id,
+        "source": "index",
+        "started_at": first_entry_at
+        or (catalog_record.created_at if catalog_record is not None else 0),
+        "status": status,
+        "title": title,
+        "usage": usage,
+        "workspace_profile_hash": catalog_record.workspace_profile_hash
+        if catalog_record is not None and catalog_record.workspace_profile_hash
+        else "",
+    }
+    return payload
+
+
+def _session_index_status(
+    record: object,
+    *,
+    catalog_record: SessionCatalogRecord | None,
+    live_ids: frozenset[str],
+) -> str:
+    session_id = _non_empty_str(getattr(record, "session_id", None)) or ""
+    branch_kind = _non_empty_str(getattr(record, "branch_kind", None)) or "main"
+    if branch_kind != "main":
+        return "indexed_sidechain"
+    if session_id in live_ids:
+        return "live"
+    if catalog_record is not None and catalog_record.status == "live":
+        return "recovery_staged"
+    return "indexed"
+
+
+def _session_index_title(record: object) -> str:
+    branch_kind = _non_empty_str(getattr(record, "branch_kind", None)) or "main"
+    if branch_kind == "main":
+        return _non_empty_str(getattr(record, "session_id", None)) or "(untitled)"
+    agent_id = _non_empty_str(getattr(record, "agent_id", None)) or "sidechain"
+    return f"Sidechain {agent_id}"
+
+
+def _session_index_preview(matches: tuple[object, ...]) -> str:
+    if not matches:
+        return ""
+    return _bounded_preview(getattr(matches[0], "snippet", ""))
+
+
+def _session_index_runtime_events_payload(value: object) -> dict[str, Any]:
+    if value is None:
+        return {}
+    payload = {
+        "abort_count": _optional_int(getattr(value, "abort_count", None)) or 0,
+        "compact_boundary_count": _optional_int(
+            getattr(value, "compact_boundary_count", None)
+        )
+        or 0,
+        "event_count": _optional_int(getattr(value, "event_count", None)) or 0,
+        "first_event_at": _optional_float(getattr(value, "first_event_at", None)),
+        "last_effective_model": _non_empty_str(
+            getattr(value, "last_effective_model", None)
+        )
+        or "",
+        "last_event_at": _optional_float(getattr(value, "last_event_at", None)),
+        "last_terminal_reason": _non_empty_str(
+            getattr(value, "last_terminal_reason", None)
+        )
+        or "",
+        "model_stream_count": _optional_int(getattr(value, "model_stream_count", None))
+        or 0,
+        "terminal_count": _optional_int(getattr(value, "terminal_count", None)) or 0,
+    }
+    usage = getattr(value, "usage", None)
+    if usage is not None:
+        payload["usage"] = {
+            "cache_read": _optional_int(
+                getattr(usage, "cache_read_input_tokens", None)
+            )
+            or 0,
+            "cache_write": _optional_int(
+                getattr(usage, "cache_creation_input_tokens", None)
+            )
+            or 0,
+            "cost_source": _non_empty_str(getattr(usage, "cost_source", None)) or "",
+            "cost_status": _non_empty_str(getattr(usage, "cost_status", None)) or "",
+            "cost_usd": _optional_float(getattr(usage, "cost_usd", None)),
+            "input": _optional_int(getattr(usage, "input_tokens", None)) or 0,
+            "output": _optional_int(getattr(usage, "output_tokens", None)) or 0,
+        }
+    return payload
+
+
+def _session_index_usage_payload(value: object) -> dict[str, Any] | None:
+    if not isinstance(value, Mapping):
+        return None
+    input_tokens = _optional_int(value.get("input")) or 0
+    output_tokens = _optional_int(value.get("output")) or 0
+    cache_write = _optional_int(value.get("cache_write")) or 0
+    cache_read = _optional_int(value.get("cache_read")) or 0
+    payload: dict[str, Any] = {
+        "cache_read": cache_read,
+        "cache_write": cache_write,
+        "calls": _optional_int(value.get("calls")) or 0,
+        "input": input_tokens,
+        "output": output_tokens,
+        "total": input_tokens + output_tokens + cache_write + cache_read,
+    }
+    cost_usd = _optional_float(value.get("cost_usd"))
+    cost_status = _non_empty_str(value.get("cost_status"))
+    cost_source = _non_empty_str(value.get("cost_source"))
+    if cost_usd is not None:
+        payload["cost_usd"] = cost_usd
+    if cost_status is not None:
+        payload["cost_status"] = cost_status
+    if cost_source is not None:
+        payload["cost_source"] = cost_source
+    return payload
+
+
+def _session_index_match_payload(match: object) -> dict[str, Any]:
+    return {
+        "agent_id": _non_empty_str(getattr(match, "agent_id", None)) or "",
+        "created_at": _optional_float(getattr(match, "created_at", None)),
+        "entry_id": _non_empty_str(getattr(match, "entry_id", None)) or "",
+        "is_sidechain": bool(getattr(match, "is_sidechain", False)),
+        "role": _non_empty_str(getattr(match, "role", None)) or "",
+        "score": _optional_int(getattr(match, "score", None)) or 0,
+        "snippet": _bounded_preview(getattr(match, "snippet", "")),
+        "snippet_truncated": bool(getattr(match, "snippet_truncated", False)),
+    }
+
+
 def _session_list_item(
     record: SessionCatalogRecord,
     *,
     live_ids: frozenset[str],
+    index_status: str = "catalog_cache",
 ) -> dict[str, Any]:
     status = record.status
     if status == "live" and record.session_id not in live_ids:
@@ -1537,6 +1889,8 @@ def _session_list_item(
         "preview": record.preview,
         "provider_profile": record.provider_profile or "",
         "runtime_profile": _catalog_runtime_profile_payload(record.runtime_profile),
+        "index_status": index_status,
+        "recoverable": True,
         "session_key": record.session_id,
         "source": "catalog",
         "started_at": record.created_at,
@@ -1704,7 +2058,7 @@ def _runtime_recovery_payload(
     content_replacements = tuple(getattr(replay, "content_replacements", ()) or ())
     worktree_statuses = tuple(getattr(result, "worktree_statuses", ()) or ())
     task_output_statuses = tuple(getattr(result, "task_output_statuses", ()) or ())
-    return {
+    payload = {
         "compact_boundary_count": len(compact_boundaries),
         "content_replacement_count": len(content_replacements),
         "last_message_entry_present": bool(
@@ -1719,6 +2073,57 @@ def _runtime_recovery_payload(
         "warning_count": len(warnings),
         "warnings": warnings[:10],
         "worktree_status_count": len(worktree_statuses),
+    }
+    runtime_event_replay = _runtime_event_replay_payload(
+        getattr(result, "runtime_event_replay", None)
+    )
+    if runtime_event_replay:
+        payload["runtime_events"] = runtime_event_replay
+    return payload
+
+
+def _runtime_event_replay_payload(value: object) -> dict[str, Any]:
+    if value is None:
+        return {}
+    interrupted_tools = tuple(getattr(value, "interrupted_tools", ()) or ())
+    pending_permissions = tuple(getattr(value, "pending_permissions", ()) or ())
+    interrupted_streams = tuple(getattr(value, "interrupted_streams", ()) or ())
+    warnings = [
+        _catalog_warning_text(str(warning))
+        for warning in tuple(getattr(value, "warnings", ()) or ())[:10]
+    ]
+    return {
+        "compact_boundary_count": _optional_int(
+            getattr(value, "compact_boundary_count", None)
+        )
+        or 0,
+        "completed_tool_count": _optional_int(
+            getattr(value, "completed_tool_count", None)
+        )
+        or 0,
+        "event_count": _optional_int(getattr(value, "event_count", None)) or 0,
+        "existing_settlement_count": _optional_int(
+            getattr(value, "existing_settlement_count", None)
+        )
+        or 0,
+        "interrupted_stream_count": len(interrupted_streams),
+        "interrupted_tool_count": len(interrupted_tools),
+        "interrupted_work_count": _optional_int(
+            getattr(value, "interrupted_work_count", None)
+        )
+        or 0,
+        "last_sequence": _optional_int(getattr(value, "last_sequence", None)),
+        "last_terminal_reason": _non_empty_str(
+            getattr(value, "last_terminal_reason", None)
+        )
+        or "",
+        "pending_permission_count": len(pending_permissions),
+        "settlement_events_written_count": _optional_int(
+            getattr(value, "settlement_events_written_count", None)
+        )
+        or 0,
+        "warning_count": len(tuple(getattr(value, "warnings", ()) or ())),
+        "warnings": warnings,
     }
 
 
