@@ -195,8 +195,17 @@ Prompt flow:
 - `prompt.submit`;
 - `session.prompt`;
 - `approval.respond`, resolving a pending gateway permission approval request;
-- `input.detect_drop`, returning `matched: false` until file/drop handling is
-  intentionally implemented.
+- `complete.slash`, returning bounded workspace-skill slash completions from
+  the same catalog as `/help`;
+- `complete.path`, returning bounded filesystem path completions;
+- `input.detect_drop`, validating local file paths and returning bounded prompt
+  text plus file/image metadata when a single dropped path is detected;
+- `image.attach`, returning bounded local image path metadata and prompt text;
+- `clipboard.paste`, returning an honest unsupported/no-image response until a
+  real prompt-media clipboard contract exists;
+- `paste.collapse`, storing long pasted text in a temp trace file for UI
+  reference while the submitted prompt still expands from the in-memory paste
+  snippet.
 
 Permission bridge:
 

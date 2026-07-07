@@ -1,20 +1,34 @@
 import { describe, expect, it } from 'vitest'
 
-import { completionRequestForInput } from '../hooks/useCompletion.js'
+import { completionRequestForInput, mergeCompletionItems } from '../hooks/useCompletion.js'
 
 describe('completionRequestForInput', () => {
   it('completes real slash commands from the local TUI registry', () => {
     expect(completionRequestForInput('/help')).toMatchObject({
-      kind: 'local.slash',
-      items: [{ display: '/help', text: 'help' }],
+      kind: 'gateway.slash',
+      localItems: [{ display: '/help', text: 'help' }],
+      method: 'complete.slash',
+      params: { word: 'help' },
       replaceFrom: 1
     })
   })
 
   it('completes aliases to canonical local commands', () => {
     expect(completionRequestForInput('/ex')).toMatchObject({
-      kind: 'local.slash',
-      items: [{ display: '/quit', text: 'quit' }],
+      kind: 'gateway.slash',
+      localItems: [{ display: '/quit', text: 'quit' }],
+      method: 'complete.slash',
+      params: { word: 'ex' },
+      replaceFrom: 1
+    })
+  })
+
+  it('routes unknown slash prefixes to gateway slash completion', () => {
+    expect(completionRequestForInput('/review')).toMatchObject({
+      kind: 'gateway.slash',
+      localItems: [],
+      method: 'complete.slash',
+      params: { word: 'review' },
       replaceFrom: 1
     })
   })
@@ -66,5 +80,22 @@ describe('completionRequestForInput', () => {
 
   it('leaves plain text alone', () => {
     expect(completionRequestForInput('hello there')).toBeNull()
+  })
+})
+
+describe('mergeCompletionItems', () => {
+  it('keeps local commands first and appends unique gateway skill commands', () => {
+    expect(
+      mergeCompletionItems(
+        [{ display: '/help', meta: 'local', text: 'help' }],
+        [
+          { display: '/help', meta: 'gateway duplicate', text: 'help' },
+          { display: '/review-notes', meta: 'Workspace skill', text: 'review-notes' }
+        ]
+      )
+    ).toEqual([
+      { display: '/help', meta: 'local', text: 'help' },
+      { display: '/review-notes', meta: 'Workspace skill', text: 'review-notes' }
+    ])
   })
 })

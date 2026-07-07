@@ -7,6 +7,7 @@ import type {
   DelegationStatusResponse,
   GatewayEvent,
   GatewaySkin,
+  ImageAttachResponse,
   SessionMostRecentResponse,
   SetupStatusResponse
 } from '../gatewayTypes.js'
@@ -295,15 +296,18 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         return sys('startup query skipped: no active session')
       }
 
+      let imageRemainder = ''
       if (STARTUP_IMAGE) {
         try {
-          await rpc('image.attach', { path: STARTUP_IMAGE, session_id: sid })
+          const attached = await rpc<ImageAttachResponse>('image.attach', { path: STARTUP_IMAGE, session_id: sid })
+          imageRemainder = attached?.remainder?.trim() ?? ''
         } catch (e) {
           sys(`startup image attach failed: ${rpcErrorMessage(e)}`)
         }
       }
 
-      submitRef.current(STARTUP_QUERY || 'What do you see in this image?')
+      const prompt = STARTUP_QUERY || 'What do you see in this image?'
+      submitRef.current(imageRemainder ? `${prompt}\n\n${imageRemainder}` : prompt)
     }, 0)
   }
 

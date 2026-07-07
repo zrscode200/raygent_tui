@@ -2817,6 +2817,14 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "params": {"cols": 100},
             }
         )
+        clipboard = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "clipboard.paste",
+                "params": {},
+            }
+        )
         mtime = server.dispatch(
             {
                 "jsonrpc": "2.0",
@@ -2860,6 +2868,8 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(catalog["result"]["categories"], [])
         self.assertEqual(dropped["result"], {"matched": False})
         self.assertEqual(resized["result"], {"ok": True})
+        self.assertFalse(clipboard["result"]["attached"])
+        self.assertIn("not supported", clipboard["result"]["message"])
         self.assertEqual(mtime["result"], {"mtime": 0})
         self.assertEqual(indicator["result"], {"display": "dots", "value": "dots"})
         self.assertTrue(setup["result"]["provider_configured"])
@@ -2907,6 +2917,68 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(result["pairs"], [["/review-notes", "Turn notes into review findings."]])
         self.assertEqual(result["canon"], {"/review-notes": "/review-notes"})
         self.assertEqual(result["categories"][0]["name"], "Workspace Skills")
+
+    def test_complete_slash_lists_workspace_skill_commands_with_bounds(self) -> None:
+        server = GatewayServer()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_workspace_profile(
+                root,
+                """
+                [skills]
+                enabled = true
+                directories = [".raygent/skills"]
+                """,
+            )
+            _write_workspace_skill(
+                root,
+                "review-notes",
+                "description: Turn notes into review findings.",
+                "Use the notes.",
+            )
+            _write_workspace_skill(
+                root,
+                "deploy-secret",
+                "description: deploy\nsecret: sk-123456789",
+                "Deploy.",
+            )
+
+            prefix = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "complete.slash",
+                    "params": {"cwd": str(root), "word": "rev"},
+                }
+            )
+            empty = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "complete.slash",
+                    "params": {"cwd": str(root), "word": ""},
+                }
+            )
+            arg = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "complete.slash",
+                    "params": {"cwd": str(root), "word": "review notes"},
+                }
+            )
+
+        expected = [
+            {
+                "display": "/review-notes",
+                "meta": "Turn notes into review findings.",
+                "text": "review-notes",
+            }
+        ]
+        self.assertEqual(prefix["result"], {"items": expected})
+        self.assertEqual(empty["result"], {"items": expected})
+        self.assertEqual(arg["result"], {"items": []})
 
     def test_command_dispatch_renders_workspace_skill_without_absolute_path(self) -> None:
         server = GatewayServer()
@@ -3434,6 +3506,112 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             )
 
         self.assertEqual(len(result["result"]["items"]), 30)
+
+    def test_detect_drop_and_image_attach_return_bounded_local_path_facts(self) -> None:
+        server = GatewayServer()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = root / "Screenshot 2026.png"
+            image.write_bytes(
+                b"\x89PNG\r\n\x1a\n"
+                b"\x00\x00\x00\rIHDR"
+                b"\x00\x00\x00\x02\x00\x00\x00\x03"
+                b"\x08\x02\x00\x00\x00"
+            )
+            text_file = root / "notes.txt"
+            text_file.write_text("notes", encoding="utf-8")
+
+            image_drop = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "input.detect_drop",
+                    "params": {"cwd": str(root), "text": "./Screenshot\\ 2026.png please inspect"},
+                }
+            )
+            file_uri = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "input.detect_drop",
+                    "params": {
+                        "cwd": str(root),
+                        "text": f"{text_file.as_uri()} summarize",
+                    },
+                }
+            )
+            attached = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "image.attach",
+                    "params": {"cwd": str(root), "path": str(image)},
+                }
+            )
+
+        image_result = image_drop["result"]
+        self.assertTrue(image_result["matched"])
+        self.assertTrue(image_result["is_image"])
+        self.assertEqual(image_result["name"], "Screenshot 2026.png")
+        self.assertEqual(image_result["width"], 2)
+        self.assertEqual(image_result["height"], 3)
+        self.assertIn("Attached image path: Screenshot 2026.png", image_result["text"])
+        self.assertIn("Operator note: please inspect", image_result["text"])
+
+        file_result = file_uri["result"]
+        self.assertTrue(file_result["matched"])
+        self.assertFalse(file_result["is_image"])
+        self.assertEqual(file_result["name"], "notes.txt")
+        self.assertIn("Attached file path:", file_result["text"])
+        self.assertIn("Operator note: summarize", file_result["text"])
+
+        attach_result = attached["result"]
+        self.assertEqual(attach_result["name"], "Screenshot 2026.png")
+        self.assertEqual(attach_result["width"], 2)
+        self.assertEqual(attach_result["height"], 3)
+        self.assertIn("Attached image path: Screenshot 2026.png", attach_result["remainder"])
+
+    def test_paste_collapse_writes_trace_file_to_configured_temp_dir(self) -> None:
+        server = GatewayServer()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"RAYGENT_TUI_PASTE_DIR": tmp}):
+                collapsed = server.dispatch(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "paste.collapse",
+                        "params": {"text": "line one\nline two"},
+                    }
+                )
+                path = Path(collapsed["result"]["path"])
+                self.assertTrue(path.exists())
+                self.assertEqual(path.read_text(encoding="utf-8"), "line one\nline two")
+
+    def test_detect_drop_bounds_operator_note_text(self) -> None:
+        server = GatewayServer()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            file_path = root / "notes.txt"
+            file_path.write_text("notes", encoding="utf-8")
+            long_note = " ".join(["detail"] * 400)
+
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "input.detect_drop",
+                    "params": {"cwd": str(root), "text": f"./notes.txt {long_note}"},
+                }
+            )
+
+        result = response["result"]
+        self.assertTrue(result["matched"])
+        self.assertIn("Operator note:", result["text"])
+        self.assertIn("[truncated]", result["text"])
+        self.assertLess(len(result["text"]), 1200)
 
     def test_session_title_active_list_and_close_are_in_memory_shell_metadata(self) -> None:
         sessions: dict[str, FakeRaygentSession] = {}

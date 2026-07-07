@@ -10,8 +10,14 @@ events; hidden reasoning content remains gated upstream.
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import os
+import shlex
+import struct
+import tempfile
+import urllib.parse
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any, Optional
 
 from tui_gateway import __version__ as GATEWAY_VERSION
@@ -43,9 +49,21 @@ CORE_CHAT_CAPABILITIES = [
     "permission.saved_rules",
     "checkpoint.rollback",
     "session.usage",
+    "completion.slash",
+    "input.drop_detection",
 ]
 _LONG_HANDLER_METHODS = frozenset({"session.prompt", "prompt.submit"})
 _MAX_PATH_COMPLETIONS = 30
+_MAX_SLASH_COMPLETIONS = 30
+_MAX_DROP_NOTE_CHARS = 1000
+_MAX_PASTE_COLLAPSE_BYTES = 4 * 1024 * 1024
+_SUPPORTED_IMAGE_MEDIA = {
+    ".gif": "image/gif",
+    ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
 
 
 def _rpc_pool_workers() -> int:
@@ -162,6 +180,273 @@ def _complete_path(params: Mapping[str, Any]) -> dict[str, Any]:
             break
 
     return {"items": items}
+
+
+def _complete_slash(params: Mapping[str, Any]) -> dict[str, Any]:
+    raw = params.get("word", params.get("input", ""))
+    if not isinstance(raw, str):
+        raw = ""
+    word = raw[1:] if raw.startswith("/") else raw
+    if any(ch.isspace() for ch in word):
+        return {"items": []}
+
+    query = word.lower()
+    caps = resolve_workspace_capabilities(_workspace_cwd(params))
+    hits: list[tuple[int, str, str]] = []
+    for skill, command, description in _workspace_skill_rows(caps):
+        aliases = tuple(f"/{alias}" for alias in skill.aliases)
+        rank = _slash_completion_rank(query, command, aliases)
+        if rank is None:
+            continue
+        hits.append((rank, command, description))
+
+    hits.sort(key=lambda item: (item[0], item[1].lower()))
+    return {
+        "items": [
+            {"display": command, "meta": description, "text": command.removeprefix("/")}
+            for _, command, description in hits[:_MAX_SLASH_COMPLETIONS]
+        ]
+    }
+
+
+def _slash_completion_rank(query: str, command: str, aliases: tuple[str, ...]) -> int | None:
+    name = command.removeprefix("/").lower()
+    alias_names = tuple(alias.removeprefix("/").lower() for alias in aliases)
+    if not query:
+        return 0
+    if name.startswith(query):
+        return 1
+    if any(alias.startswith(query) for alias in alias_names):
+        return 2
+    if query in name or any(query in alias for alias in alias_names):
+        return 3
+    return None
+
+
+def _input_detect_drop(params: Mapping[str, Any]) -> dict[str, Any]:
+    match = _detect_local_file(params.get("text"), cwd=_completion_cwd(params))
+    if match is None:
+        return {"matched": False}
+
+    path, remainder = match
+    return _drop_payload(path, cwd=_completion_cwd(params), remainder=remainder, matched=True)
+
+
+def _image_attach(params: Mapping[str, Any]) -> dict[str, Any]:
+    match = _detect_local_file(params.get("path"), cwd=_completion_cwd(params))
+    if match is None:
+        raise ValueError("image path is required")
+
+    path, remainder = match
+    if not _is_supported_image(path):
+        raise ValueError(f"unsupported image file: {path.name}")
+
+    payload = _drop_payload(path, cwd=_completion_cwd(params), remainder=remainder, matched=False)
+    result = {
+        key: value
+        for key, value in payload.items()
+        if key in {"height", "name", "token_estimate", "width"}
+    }
+    result["remainder"] = payload["text"]
+    return result
+
+
+def _clipboard_paste(params: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "attached": False,
+        "message": (
+            "clipboard image paste is not supported by this gateway yet; "
+            "paste or drop a local image file path instead"
+        ),
+    }
+
+
+def _paste_collapse(params: Mapping[str, Any]) -> dict[str, Any]:
+    raw = params.get("text")
+    if not isinstance(raw, str) or not raw:
+        return {}
+    encoded = raw.encode("utf-8")
+    if len(encoded) > _MAX_PASTE_COLLAPSE_BYTES:
+        raise ValueError("paste is too large to collapse")
+
+    root = Path(os.environ.get("RAYGENT_TUI_PASTE_DIR") or tempfile.gettempdir()) / "raygent-tui-pastes"
+    root.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(encoded).hexdigest()[:16]
+    with tempfile.NamedTemporaryFile(
+        "w",
+        delete=False,
+        dir=root,
+        encoding="utf-8",
+        prefix=f"paste-{digest}-",
+        suffix=".txt",
+    ) as handle:
+        handle.write(raw)
+        return {"path": handle.name}
+
+
+def _detect_local_file(raw: object, *, cwd: str) -> tuple[Path, str] | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or "\n" in text:
+        return None
+
+    for candidate, remainder in _drop_candidates(text):
+        path = _coerce_local_path(candidate, cwd=cwd)
+        if path is None:
+            continue
+        try:
+            if path.is_file():
+                return path, remainder.strip()
+        except OSError:
+            continue
+    return None
+
+
+def _drop_candidates(text: str) -> list[tuple[str, str]]:
+    candidates: list[tuple[str, str]] = [(text, "")]
+    try:
+        tokens = shlex.split(text)
+    except ValueError:
+        return candidates
+
+    for end in range(1, min(len(tokens), 8) + 1):
+        candidates.append((" ".join(tokens[:end]), " ".join(tokens[end:])))
+
+    deduped: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in candidates:
+        if item not in seen:
+            seen.add(item)
+            deduped.append(item)
+    return deduped
+
+
+def _coerce_local_path(raw: str, *, cwd: str) -> Path | None:
+    value = raw.strip().strip("\"'")
+    if not value:
+        return None
+
+    if value.startswith("file://"):
+        parsed = urllib.parse.urlparse(value)
+        if parsed.netloc and parsed.netloc not in {"localhost", "127.0.0.1"}:
+            return None
+        value = urllib.parse.unquote(parsed.path)
+
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = Path(cwd) / path
+    return path.resolve(strict=False)
+
+
+def _drop_payload(path: Path, *, cwd: str, remainder: str, matched: bool) -> dict[str, Any]:
+    is_image = _is_supported_image(path)
+    display_path = _display_path(path, cwd=cwd)
+    kind = "image path" if is_image else "file path"
+    text = f"Attached {kind}: {display_path}"
+    if is_image:
+        text += "\n\nImage content is not embedded by the TUI; inspect the local path if tools allow."
+    note = _bounded_drop_note(remainder)
+    if note:
+        text += f"\n\nOperator note: {note}"
+
+    payload: dict[str, Any] = {
+        "is_image": is_image,
+        "matched": matched,
+        "name": path.name,
+        "text": text,
+    }
+    dimensions = _image_dimensions(path) if is_image else None
+    if dimensions is not None:
+        payload["width"], payload["height"] = dimensions
+    estimate = _image_token_estimate(path) if is_image else None
+    if estimate is not None:
+        payload["token_estimate"] = estimate
+    return payload
+
+
+def _bounded_drop_note(value: str) -> str:
+    note = " ".join(value.split())
+    if len(note) <= _MAX_DROP_NOTE_CHARS:
+        return note
+    return f"{note[:_MAX_DROP_NOTE_CHARS]}... [truncated]"
+
+
+def _display_path(path: Path, *, cwd: str) -> str:
+    try:
+        return str(path.relative_to(Path(cwd).resolve(strict=False)))
+    except ValueError:
+        return str(path)
+
+
+def _is_supported_image(path: Path) -> bool:
+    return _image_media_type(path) is not None
+
+
+def _image_media_type(path: Path) -> str | None:
+    suffix_type = _SUPPORTED_IMAGE_MEDIA.get(path.suffix.lower())
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(16)
+    except OSError:
+        return suffix_type
+
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if header.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if header[:6] in {b"GIF87a", b"GIF89a"}:
+        return "image/gif"
+    if header.startswith(b"RIFF") and header[8:12] == b"WEBP":
+        return "image/webp"
+    return suffix_type
+
+
+def _image_dimensions(path: Path) -> tuple[int, int] | None:
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(64 * 1024)
+    except OSError:
+        return None
+
+    if header.startswith(b"\x89PNG\r\n\x1a\n") and len(header) >= 24:
+        return struct.unpack(">II", header[16:24])
+    if header[:6] in {b"GIF87a", b"GIF89a"} and len(header) >= 10:
+        return struct.unpack("<HH", header[6:10])
+    if header.startswith(b"\xff\xd8"):
+        return _jpeg_dimensions(header)
+    return None
+
+
+def _jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
+    idx = 2
+    while idx + 9 < len(data):
+        if data[idx] != 0xFF:
+            idx += 1
+            continue
+        marker = data[idx + 1]
+        idx += 2
+        if marker in {0xD8, 0xD9}:
+            continue
+        if idx + 2 > len(data):
+            return None
+        length = int.from_bytes(data[idx : idx + 2], "big")
+        if length < 2 or idx + length > len(data):
+            return None
+        if marker in {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}:
+            height = int.from_bytes(data[idx + 3 : idx + 5], "big")
+            width = int.from_bytes(data[idx + 5 : idx + 7], "big")
+            return width, height
+        idx += length
+    return None
+
+
+def _image_token_estimate(path: Path) -> int | None:
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    return max(1, (size + 767) // 768)
 
 
 class GatewayServer:
@@ -307,11 +592,23 @@ class GatewayServer:
         if method == "command.dispatch":
             return _command_dispatch(params)
 
+        if method == "complete.slash":
+            return _complete_slash(params)
+
         if method == "complete.path":
             return _complete_path(params)
 
+        if method == "clipboard.paste":
+            return _clipboard_paste(params)
+
+        if method == "image.attach":
+            return _image_attach(params)
+
+        if method == "paste.collapse":
+            return _paste_collapse(params)
+
         if method == "input.detect_drop":
-            return {"matched": False}
+            return _input_detect_drop(params)
 
         if method == "terminal.resize":
             return {"ok": True}

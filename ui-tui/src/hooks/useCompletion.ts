@@ -8,13 +8,37 @@ import type { CompletionResponse } from '../gatewayTypes.js'
 import { asRpcResult } from '../lib/rpc.js'
 
 const TAB_PATH_RE = /((?:["']?(?:[A-Za-z]:[\\/]|\.{1,2}\/|~\/|\/|@|[^"'`\s]+\/))[^\s]*)$/
+type CompletionRequest =
+  | { kind: 'gateway.path'; method: 'complete.path'; params: { word: string }; replaceFrom: number }
+  | {
+      kind: 'gateway.slash'
+      localItems: CompletionItem[]
+      method: 'complete.slash'
+      params: { word: string }
+      replaceFrom: number
+    }
+
+export function mergeCompletionItems(localItems: CompletionItem[], gatewayItems: CompletionItem[]): CompletionItem[] {
+  const out: CompletionItem[] = []
+  const seen = new Set<string>()
+
+  for (const item of [...localItems, ...gatewayItems]) {
+    const key = `${item.display.toLowerCase()}\0${item.text.toLowerCase()}`
+
+    if (seen.has(key)) {
+      continue
+    }
+
+    seen.add(key)
+    out.push(item)
+  }
+
+  return out
+}
 
 export function completionRequestForInput(
   input: string
-):
-  | { kind: 'gateway.path'; method: 'complete.path'; params: { word: string }; replaceFrom: number }
-  | { items: CompletionItem[]; kind: 'local.slash'; replaceFrom: number }
-  | null {
+): CompletionRequest | null {
   const isSlashCommand = looksLikeSlashCommand(input)
   const pathWord = isSlashCommand ? null : (input.match(TAB_PATH_RE)?.[1] ?? null)
 
@@ -31,7 +55,13 @@ export function completionRequestForInput(
   if (isSlashCommand) {
     const local = localSlashCompletions(input)
 
-    return local ? { ...local, kind: 'local.slash' } : null
+    return {
+      kind: 'gateway.slash',
+      localItems: local?.items ?? [],
+      method: 'complete.slash',
+      params: { word: input.slice(1) },
+      replaceFrom: 1
+    }
   }
 
   return {
@@ -75,12 +105,10 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
       return
     }
 
-    if (request.kind === 'local.slash') {
-      setCompletions(request.items)
+    if (request.kind === 'gateway.slash') {
+      setCompletions(request.localItems)
       setCompIdx(0)
       setCompReplace(request.replaceFrom)
-
-      return
     }
 
     const t = setTimeout(() => {
@@ -95,8 +123,12 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
           }
 
           const r = asRpcResult<CompletionResponse>(raw)
+          const items =
+            request.kind === 'gateway.slash'
+              ? mergeCompletionItems(request.localItems, r?.items ?? [])
+              : (r?.items ?? [])
 
-          setCompletions(r?.items ?? [])
+          setCompletions(items)
           setCompIdx(0)
           setCompReplace(request.replaceFrom)
         })
@@ -105,13 +137,17 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
             return
           }
 
-          setCompletions([
-            {
-              text: '',
-              display: 'completion unavailable',
-              meta: e instanceof Error && e.message ? e.message : 'unavailable'
-            }
-          ])
+          setCompletions(
+            request.kind === 'gateway.slash' && request.localItems.length
+              ? request.localItems
+              : [
+                  {
+                    text: '',
+                    display: 'completion unavailable',
+                    meta: e instanceof Error && e.message ? e.message : 'unavailable'
+                  }
+                ]
+          )
           setCompIdx(0)
           setCompReplace(request.replaceFrom)
         })

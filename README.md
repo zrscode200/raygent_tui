@@ -42,8 +42,9 @@ transcript-hydration arc:
   `session.interrupt`/`session.abort`, `session.close`,
   `session.active_list`, `session.activate`, `session.list`,
   `session.most_recent`, `session.resume`, `session.delete`,
-  `session.title`, `approval.respond`, `input.detect_drop`, and
-  `terminal.resize`.
+  `session.title`, `approval.respond`, `complete.slash`, `complete.path`,
+  `input.detect_drop`, `image.attach`, `clipboard.paste`, `paste.collapse`,
+  and `terminal.resize`.
 - Prompt RPCs are dispatched as long-running gateway work so the stdin reader
   stays live. `session.interrupt` and `session.abort` can reach Raygent's
   cooperative abort hook while a prompt is still running.
