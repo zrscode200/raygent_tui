@@ -15,8 +15,10 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
+from raygent_harness.sdk import RaygentSessionBusyError
+
 from tui_gateway.permissions import GatewayPermissionBridge
-from tui_gateway.server import GatewayServer, event_frame
+from tui_gateway.server import GatewayServer, event_frame, SESSION_BUSY_ERROR_CODE
 from tui_gateway.session import GatewaySessionManager, StaticGatewayProvider
 from tui_gateway.session_catalog import SessionCatalogStore, new_catalog_record
 
@@ -2415,8 +2417,16 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertIsNone(second)
 
         second_response = _wait_for_response(frames, 3)
-        self.assertEqual(second_response["error"]["code"], -32000)
-        self.assertIn("already has a running prompt", second_response["error"]["message"])
+        self.assertEqual(second_response["error"]["code"], SESSION_BUSY_ERROR_CODE)
+        self.assertEqual(second_response["error"]["data"]["kind"], "session_busy")
+        self.assertEqual(second_response["error"]["data"]["retryable"], True)
+        self.assertIn("active turn", second_response["error"]["message"])
+        status_payloads = [
+            frame["params"]["payload"]
+            for frame in frames
+            if frame.get("method") == "event" and frame.get("params", {}).get("type") == "status.update"
+        ]
+        self.assertNotIn({"kind": "idle", "text": "ready"}, status_payloads)
 
         server.dispatch(
             {
@@ -4990,11 +5000,53 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
 
         self.assertEqual(response["error"]["code"], -32000)
         self.assertIn("provider failed", response["error"]["message"])
+        self.assertNotIn("data", response["error"])
         self.assertEqual(
             [frame["params"]["type"] for frame in frames],
             ["session.info", "status.update", "error", "status.update"],
         )
         self.assertEqual(frames[2]["params"]["payload"]["message"], "provider failed")
+
+    def test_prompt_submit_maps_raygent_busy_error_to_typed_rpc_error(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = FakeRaygentSession(
+            session_id="session-busy",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            failure=RaygentSessionBusyError("RaygentSession already has an active turn"),
+        )
+        server = GatewayServer(
+            event_sink=frames.append,
+            session_manager=GatewaySessionManager(
+                create_raygent=lambda **_kwargs: session,
+            ),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "session-busy", "model": "demo-model"},
+            }
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": "session-busy", "text": "hello"},
+            }
+        )
+
+        self.assertEqual(response["error"]["code"], SESSION_BUSY_ERROR_CODE)
+        self.assertEqual(response["error"]["data"], {"kind": "session_busy", "retryable": True})
+        self.assertIn("active turn", response["error"]["message"])
+        self.assertEqual(
+            [frame["params"]["type"] for frame in frames],
+            ["session.info", "status.update", "error"],
+        )
+        self.assertEqual(frames[2]["params"]["payload"]["message"], "RaygentSession already has an active turn")
 
     def test_real_raygent_fake_provider_round_trip_uses_no_network_or_tools(self) -> None:
         frames: list[dict[str, Any]] = []

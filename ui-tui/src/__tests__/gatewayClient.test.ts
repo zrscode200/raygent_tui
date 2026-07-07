@@ -97,7 +97,7 @@ const { FakeWebSocket } = vi.hoisted(() => {
 
 vi.mock('undici', () => ({ WebSocket: FakeWebSocket }))
 
-import { GatewayClient, resolveGatewayRoot } from '../gatewayClient.js'
+import { GatewayClient, GatewayRpcError, resolveGatewayRoot } from '../gatewayClient.js'
 
 describe('GatewayClient root resolution', () => {
   it('prefers the launcher app root over bundle-relative paths', () => {
@@ -179,6 +179,46 @@ describe('GatewayClient websocket attach mode', () => {
 
     gatewaySocket.message(JSON.stringify({ id: frame.id, jsonrpc: '2.0', result: { ok: true } }))
     await expect(req).resolves.toEqual({ ok: true })
+
+    gw.kill()
+  })
+
+  it('preserves JSON-RPC error code and data on rejections', async () => {
+    process.env.RAYGENT_TUI_GATEWAY_URL = 'ws://gateway.test/api/ws?token=abc'
+    const gw = new GatewayClient()
+
+    gw.start()
+    const gatewaySocket = FakeWebSocket.instances[0]!
+    const req = gw.request('prompt.submit', { session_id: 'sid-1', text: 'next' })
+
+    gatewaySocket.open()
+    await vi.waitFor(() => expect(gatewaySocket.sent).toHaveLength(1))
+
+    const frame = JSON.parse(gatewaySocket.sent[0] ?? '{}') as { id: string }
+
+    gatewaySocket.message(
+      JSON.stringify({
+        error: {
+          code: -32020,
+          data: { kind: 'session_busy', retryable: true },
+          message: 'RaygentSession already has an active turn'
+        },
+        id: frame.id,
+        jsonrpc: '2.0'
+      })
+    )
+
+    const error = await req.then(
+      () => null,
+      (err: unknown) => err
+    )
+
+    expect(error).toBeInstanceOf(GatewayRpcError)
+    expect((error as Error).message).toBe('RaygentSession already has an active turn')
+    expect(error).toMatchObject({
+      code: -32020,
+      data: { kind: 'session_busy', retryable: true }
+    })
 
     gw.kill()
   })

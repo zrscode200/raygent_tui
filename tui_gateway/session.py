@@ -54,6 +54,11 @@ KernelEventCallback = Callable[[object], None]
 SDKStreamEventCallback = Callable[[object], None]
 CatalogStoreFactory = Callable[[str | Path], SessionCatalogStore]
 
+
+class GatewaySessionBusyError(RuntimeError):
+    """Raised when the gateway's session guard rejects a concurrent turn."""
+
+
 _FALLBACK_PROVIDER_PROFILES: dict[str, dict[str, object]] = {
     "custom": {
         "credential_hint": None,
@@ -526,7 +531,10 @@ class GatewaySessionManager:
         with self._lock:
             record = self._record_for(_non_empty_str(params.get("session_id")))
             if record.running:
-                raise RuntimeError("session already has a running prompt")
+                raise GatewaySessionBusyError(
+                    "RaygentSession already has an active turn; wait for the "
+                    "current run to finish before submitting another prompt."
+                )
             if record.checkpoint_restore_running:
                 raise RuntimeError("session has a checkpoint restore in progress")
             _append_transcript_message(record, "user", text)
@@ -3346,6 +3354,7 @@ def _raygent_version() -> str | None:
 
 __all__ = [
     "GatewaySessionInfo",
+    "GatewaySessionBusyError",
     "GatewaySessionManager",
     "GatewaySessionRecord",
     "KernelEventCallback",

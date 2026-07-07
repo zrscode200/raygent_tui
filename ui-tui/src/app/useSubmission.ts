@@ -8,10 +8,9 @@ import type {
   InputDetectDropResponse,
   PromptSubmitResponse,
   SessionCreateParams,
-  SessionSteerResponse,
   ShellExecResponse
 } from '../gatewayTypes.js'
-import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
+import { asRpcResult, isSessionBusyError, rpcErrorMessage } from '../lib/rpc.js'
 import { hasInterpolation, INTERPOLATION_RE } from '../protocol/interpolation.js'
 import { PASTE_SNIPPET_RE } from '../protocol/paste.js'
 import type { Msg } from '../types.js'
@@ -22,9 +21,6 @@ import { turnController } from './turnController.js'
 import { getUiState, patchUiState } from './uiStore.js'
 
 const DOUBLE_ENTER_MS = 450
-const SESSION_BUSY_RE = /session busy|waiting for model response/i
-
-const isSessionBusyError = (e: unknown) => e instanceof Error && SESSION_BUSY_RE.test(e.message)
 const SESSION_START_ERROR_LIMIT = 240
 
 const boundedSessionStartError = (err: unknown) => {
@@ -164,7 +160,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
         turnController.bufRef = ''
         turnController.interrupted = false
 
-        gw.request<PromptSubmitResponse>('prompt.submit', { session_id: sid, text: submitText }).catch((e: Error) => {
+        gw.request<PromptSubmitResponse>('prompt.submit', { session_id: sid, text: submitText }).catch((e: unknown) => {
           if (isSessionBusyError(e)) {
             composerActions.enqueue(submitText)
             patchUiState({ busy: true, status: 'queued for next turn' })
@@ -172,7 +168,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
             return sys(`queued: "${submitText.slice(0, 50)}${submitText.length > 50 ? '…' : ''}"`)
           }
 
-          sys(`error: ${e.message}`)
+          sys(`error: ${rpcErrorMessage(e)}`)
           patchUiState({ busy: false, status: 'ready' })
         })
       }
@@ -274,9 +270,8 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
   // Honors `display.busy_input_mode` from config.yaml (CLI parity):
   //   - 'queue'     (legacy): append to queueRef; drains on busy → false
-  //   - 'steer'     : inject into the current turn via session.steer; falls
-  //                   back to queue when steer is rejected (no agent / no
-  //                   tool window).
+  //   - 'steer'     : currently queues with an explicit unsupported notice
+  //                   until Raygent exposes a steer/prompt-admission API.
   //   - 'interrupt' (default): queue the text + interrupt with `keepBusy`; the
   //                   busy→false settle edge drains it once (desktop parity).
   //                   No optimistic send → no duplicate bubble / race note.
@@ -306,18 +301,8 @@ export function useSubmission(opts: UseSubmissionOptions) {
         return composerActions.enqueue(full)
       }
 
-      if (mode === 'steer' && live.sid) {
-        gw.request<SessionSteerResponse>('session.steer', { session_id: live.sid, text: full })
-          .then(raw => {
-            const r = asRpcResult<SessionSteerResponse>(raw)
-
-            if (r?.status !== 'queued') {
-              fallback('steer rejected — message queued for next turn')
-            }
-          })
-          .catch(() => fallback('steer failed — message queued for next turn'))
-
-        return
+      if (mode === 'steer') {
+        return fallback('steer is not supported by this gateway yet — message queued for next turn')
       }
 
       // 'interrupt': queue + interrupt(keepBusy); the settle edge drains it once.

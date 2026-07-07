@@ -28,7 +28,7 @@ from tui_gateway.rendering_events import (
     stream_event_to_ui_events,
 )
 from tui_gateway.permissions import GatewayPermissionBridge
-from tui_gateway.session import GatewaySessionManager
+from tui_gateway.session import GatewaySessionBusyError, GatewaySessionManager
 from tui_gateway.workspace_capabilities import (
     WorkspaceCapabilities,
     WorkspaceSkillSummary,
@@ -36,10 +36,22 @@ from tui_gateway.workspace_capabilities import (
     resolve_workspace_capabilities,
 )
 
+try:  # pragma: no cover - import guard for source checkout skew
+    from raygent_harness.sdk import RaygentSessionBusyError
+except Exception:  # pragma: no cover - environment guard
+    RaygentSessionBusyError = None  # type: ignore[assignment]
+
+try:  # pragma: no cover - import guard for source checkout skew
+    from raygent_harness.core.query_engine import SessionBusyError as RaygentKernelSessionBusyError
+except Exception:  # pragma: no cover - environment guard
+    RaygentKernelSessionBusyError = None  # type: ignore[assignment]
+
 GATEWAY_NAME = "raygent"
 PROTOCOL_VERSION = "0"
 GatewayEventSink = Callable[[dict[str, Any]], None]
 GatewayResponseSink = Callable[[dict[str, Any]], object]
+SESSION_BUSY_ERROR_CODE = -32020
+SESSION_BUSY_ERROR_KIND = "session_busy"
 CORE_CHAT_CAPABILITIES = [
     "session.lifecycle",
     "assistant.message_events",
@@ -55,6 +67,7 @@ CORE_CHAT_CAPABILITIES = [
 _LONG_HANDLER_METHODS = frozenset({"session.prompt", "prompt.submit"})
 _MAX_PATH_COMPLETIONS = 30
 _MAX_SLASH_COMPLETIONS = 30
+_MAX_ERROR_MESSAGE_CHARS = 500
 _MAX_DROP_NOTE_CHARS = 1000
 _MAX_PASTE_COLLAPSE_BYTES = 4 * 1024 * 1024
 _SUPPORTED_IMAGE_MEDIA = {
@@ -64,6 +77,15 @@ _SUPPORTED_IMAGE_MEDIA = {
     ".png": "image/png",
     ".webp": "image/webp",
 }
+_SESSION_BUSY_ERROR_TYPES = tuple(
+    exc_type
+    for exc_type in (
+        GatewaySessionBusyError,
+        RaygentSessionBusyError,
+        RaygentKernelSessionBusyError,
+    )
+    if exc_type is not None
+)
 
 
 def _rpc_pool_workers() -> int:
@@ -106,8 +128,34 @@ def _result(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "result": result, "id": req_id}
 
 
-def _error(req_id: Any, code: int, message: str) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "error": {"code": code, "message": message}, "id": req_id}
+def _error(
+    req_id: Any,
+    code: int,
+    message: str,
+    *,
+    data: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = dict(data)
+    return {"jsonrpc": "2.0", "error": error, "id": req_id}
+
+
+def _bounded_error_message(message: object, *, fallback: str = "request failed") -> str:
+    text = str(message or fallback).replace("\x00", "").strip() or fallback
+    return text if len(text) <= _MAX_ERROR_MESSAGE_CHARS else f"{text[: _MAX_ERROR_MESSAGE_CHARS - 1]}…"
+
+
+def _session_busy_error(req_id: Any, exc: BaseException) -> dict[str, Any]:
+    return _error(
+        req_id,
+        SESSION_BUSY_ERROR_CODE,
+        _bounded_error_message(str(exc), fallback="session busy"),
+        data={
+            "kind": SESSION_BUSY_ERROR_KIND,
+            "retryable": True,
+        },
+    )
 
 
 def _completion_cwd(params: Mapping[str, Any]) -> str:
@@ -545,6 +593,8 @@ class GatewayServer:
             return None if is_notification else _error(req_id, -32602, str(exc))
         except LookupError as exc:
             return None if is_notification else _error(req_id, -32004, str(exc))
+        except _SESSION_BUSY_ERROR_TYPES as exc:
+            return None if is_notification else _session_busy_error(req_id, exc)
         except Exception as exc:
             return None if is_notification else _error(req_id, -32000, str(exc))
 
@@ -684,6 +734,7 @@ class GatewayServer:
 
         if method in {"session.prompt", "prompt.submit"}:
             self._emit("status.update", {"kind": "busy", "text": "running"})
+            busy_rejected = False
             try:
                 response = self._session_manager.prompt(
                     params,
@@ -699,11 +750,16 @@ class GatewayServer:
                         session_id=str(response.get("session_id") or ""),
                     )
                 return response
+            except _SESSION_BUSY_ERROR_TYPES as exc:
+                busy_rejected = True
+                self._emit("error", {"message": str(exc)})
+                raise
             except Exception as exc:
                 self._emit("error", {"message": str(exc)})
                 raise
             finally:
-                self._emit("status.update", {"kind": "idle", "text": "ready"})
+                if not busy_rejected:
+                    self._emit("status.update", {"kind": "idle", "text": "ready"})
 
         if method in {"session.abort", "session.interrupt"}:
             return self._session_manager.abort(params)

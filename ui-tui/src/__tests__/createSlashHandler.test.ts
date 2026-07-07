@@ -1328,6 +1328,20 @@ describe('createSlashHandler', () => {
     expect(syncQueue).toHaveBeenCalledTimes(1)
     expect(ctx.transcript.sys).toHaveBeenCalledWith('cleared 2 queued message(s)')
   })
+
+  it('queues /steer honestly while busy without calling an unsupported gateway method', () => {
+    patchUiState({ busy: true, sid: 'sid-abc' })
+    const rpc = vi.fn(() => Promise.resolve({}))
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/steer inspect this next')).toBe(true)
+    expect(ctx.composer.enqueue).toHaveBeenCalledWith('inspect this next')
+    expect(rpc).not.toHaveBeenCalled()
+    expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
+    expect(ctx.transcript.sys).toHaveBeenCalledWith(
+      'steer is not supported by this gateway yet — queued for next turn: "inspect this next"'
+    )
+  })
 })
 
 const buildCtx = (overrides: Partial<Ctx> = {}): Ctx => ({

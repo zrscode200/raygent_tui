@@ -23,6 +23,18 @@ const WS_OPEN = 1
 const WS_CLOSING = 2
 const WS_CLOSED = 3
 
+export class GatewayRpcError extends Error {
+  readonly code: number | undefined
+  readonly data: unknown
+
+  constructor(message: string, opts: { code?: number | undefined; data?: unknown } = {}) {
+    super(message)
+    this.name = 'GatewayRpcError'
+    this.code = opts.code
+    this.data = opts.data
+  }
+}
+
 const getWebSocketCtor = (): typeof WebSocket =>
   typeof WebSocket === 'undefined' ? (UndiciWebSocket as unknown as typeof WebSocket) : WebSocket
 
@@ -568,9 +580,13 @@ export class GatewayClient extends EventEmitter {
   }
 
   private toError(raw: unknown): Error {
-    const err = raw as { message?: unknown } | null | undefined
+    const err = raw as { code?: unknown; data?: unknown; message?: unknown } | null | undefined
+    const code = typeof err?.code === 'number' ? err.code : undefined
 
-    return new Error(typeof err?.message === 'string' ? err.message : 'request failed')
+    return new GatewayRpcError(typeof err?.message === 'string' ? err.message : 'request failed', {
+      code,
+      data: err?.data
+    })
   }
 
   private settle(p: Pending, err: Error | null, result: unknown) {

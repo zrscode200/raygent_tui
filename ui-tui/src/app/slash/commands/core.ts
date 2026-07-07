@@ -10,7 +10,6 @@ import type {
   RollbackRestoreResponse,
   SessionSaveResponse,
   SessionStatusResponse,
-  SessionSteerResponse,
   SessionTitleResponse,
   SessionUndoResponse
 } from '../../../gatewayTypes.js'
@@ -639,7 +638,7 @@ export const coreCommands: SlashCommand[] = [
   },
 
   {
-    help: 'inject a message after the next tool call (no interrupt)',
+    help: 'queue a steer request until Raygent supports mid-run steering',
     name: 'steer',
     run: (arg, ctx) => {
       const payload = arg?.trim() ?? ''
@@ -648,10 +647,10 @@ export const coreCommands: SlashCommand[] = [
         return ctx.transcript.sys('usage: /steer <prompt>')
       }
 
-      // If the agent isn't running, fall back to the queue so the user's
-      // message isn't lost — identical semantics to the gateway handler.
+      // Raygent does not expose a steer/prompt-admission API yet. Keep the
+      // operator's text, but make the unsupported status visible.
+      ctx.composer.enqueue(payload)
       if (!ctx.ui.busy || !ctx.sid) {
-        ctx.composer.enqueue(payload)
         ctx.transcript.sys(
           `no active turn — queued for next: "${payload.slice(0, 50)}${payload.length > 50 ? '…' : ''}"`
         )
@@ -659,20 +658,9 @@ export const coreCommands: SlashCommand[] = [
         return
       }
 
-      ctx.gateway
-        .rpc<SessionSteerResponse>('session.steer', { session_id: ctx.sid, text: payload })
-        .then(
-          ctx.guarded<SessionSteerResponse>(r => {
-            if (r?.status === 'queued') {
-              ctx.transcript.sys(
-                `steer queued — arrives after next tool call: "${payload.slice(0, 50)}${payload.length > 50 ? '…' : ''}"`
-              )
-            } else {
-              ctx.transcript.sys('steer rejected')
-            }
-          })
-        )
-        .catch(ctx.guardedErr)
+      ctx.transcript.sys(
+        `steer is not supported by this gateway yet — queued for next turn: "${payload.slice(0, 50)}${payload.length > 50 ? '…' : ''}"`
+      )
     }
   },
 
