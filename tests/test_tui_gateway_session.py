@@ -775,6 +775,93 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(info["runtime_profile"]["preset"], "chat")
         self.assertTrue(info["workspace_profile"]["config_present"])
 
+    def test_session_create_merges_structured_workspace_preset_spec_defaults(self) -> None:
+        captured: dict[str, Any] = {}
+        provider_specs: list[object | None] = []
+        bridge = object()
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        def fake_provider_resolver(spec: object | None) -> StaticGatewayProvider:
+            provider_specs.append(spec)
+            return StaticGatewayProvider()
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_workspace_profile(
+                root,
+                """
+                [session]
+                provider_profile = "deepseek"
+                model = "deepseek-v4-pro"
+
+                [preset]
+                base = "full_agent"
+                overlays = ["session_index"]
+                prompt_fragment = "Persist useful local facts."
+                disable_prompt_fragment = true
+                enable_session_index = false
+                enable_runtime_events = false
+                enable_compaction = false
+
+                [preset.acknowledgements]
+                full_agent = true
+                filesystem_mutation = true
+                shell = true
+                agents = true
+                mcp = true
+                worktree = true
+                """,
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(
+                    create_raygent=fake_create_raygent,
+                    permission_handler=bridge,
+                    provider_resolver=fake_provider_resolver,
+                ),
+            )
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "session_id": "workspace-preset-spec",
+                    },
+                }
+            )
+
+        self.assertEqual(captured["model"], "deepseek-v4-pro")
+        self.assertEqual(captured["preset"], "full_agent")
+        self.assertEqual(captured["overlays"], ("session_index",))
+        self.assertIs(captured["permission_handler"], bridge)
+        self.assertEqual(
+            provider_specs,
+            ["raygent_tui.providers.deepseek:build_provider"],
+        )
+        preset_options = captured["preset_options"]
+        acknowledgements = getattr(preset_options, "acknowledgements")
+        for key in _full_agent_acknowledgements()["acknowledgements"]:
+            self.assertTrue(getattr(acknowledgements, key))
+        self.assertEqual(getattr(preset_options, "prompt_fragment"), "Persist useful local facts.")
+        self.assertTrue(getattr(preset_options, "disable_prompt_fragment"))
+        self.assertFalse(getattr(preset_options, "enable_session_index"))
+        self.assertFalse(getattr(preset_options, "enable_runtime_events"))
+        self.assertFalse(getattr(preset_options, "enable_compaction"))
+        info = response["result"]["info"]
+        self.assertEqual(info["runtime_profile"]["preset"], "full_agent")
+        self.assertNotIn("Persist useful local facts", json.dumps(info["workspace_profile"]))
+        self.assertTrue(
+            info["workspace_profile"]["session_defaults"]["preset_options"]["prompt_fragment_present"]
+        )
+
     def test_session_create_explicit_params_win_over_workspace_profile_defaults(self) -> None:
         captured: dict[str, Any] = {}
 
@@ -822,6 +909,121 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(captured["preset"], "chat")
         self.assertEqual(captured["overlays"], ())
         self.assertEqual(response["result"]["info"]["runtime_profile"]["preset"], "chat")
+
+    def test_session_create_explicit_preset_wins_over_workspace_preset_spec_default(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_workspace_profile(
+                root,
+                """
+                [session]
+                model = "profile-model"
+
+                [preset]
+                base = "full_agent"
+
+                [preset.acknowledgements]
+                full_agent = true
+                filesystem_mutation = true
+                shell = true
+                agents = true
+                mcp = true
+                worktree = true
+                """,
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(
+                    create_raygent=fake_create_raygent,
+                    provider_resolver=lambda spec: StaticGatewayProvider(),
+                ),
+            )
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "preset": "chat",
+                        "session_id": "explicit-preset-wins",
+                    },
+                }
+            )
+
+        self.assertEqual(captured["model"], "profile-model")
+        self.assertEqual(captured["preset"], "chat")
+        self.assertEqual(captured["overlays"], ())
+        self.assertEqual(response["result"]["info"]["runtime_profile"]["preset"], "chat")
+
+    def test_workspace_full_agent_preset_spec_requires_permission_handler_before_provider(self) -> None:
+        calls = 0
+        provider_calls = 0
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            nonlocal calls
+            calls += 1
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        def fake_provider_resolver(spec: object | None) -> StaticGatewayProvider:
+            nonlocal provider_calls
+            provider_calls += 1
+            return StaticGatewayProvider(response_text="should not resolve")
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_workspace_profile(
+                root,
+                """
+                [session]
+                provider_profile = "deepseek"
+
+                [preset]
+                base = "full_agent"
+
+                [preset.acknowledgements]
+                full_agent = true
+                filesystem_mutation = true
+                shell = true
+                agents = true
+                mcp = true
+                worktree = true
+                """,
+            )
+            response = GatewayServer(
+                session_manager=GatewaySessionManager(
+                    create_raygent=fake_create_raygent,
+                    provider_resolver=fake_provider_resolver,
+                ),
+            ).dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "session_id": "workspace-full-agent-no-handler",
+                    },
+                }
+            )
+
+        self.assertEqual(calls, 0)
+        self.assertEqual(provider_calls, 0)
+        self.assertEqual(response["error"]["code"], -32602)
+        self.assertIn("requires a permission handler", response["error"]["message"])
 
     def test_session_create_explicit_runtime_wins_over_workspace_preset_default(self) -> None:
         captured: dict[str, Any] = {}

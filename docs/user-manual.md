@@ -151,12 +151,21 @@ Supported profile keys:
 - `[workspace].name`: display label only.
 - `[session].provider_profile`: `deepseek`, `openai`, `anthropic`, or `custom`.
 - `[session].model`: model id string, such as `deepseek-v4-pro`.
-- `[session].preset`: `minimal`, `chat`, `durable_session`, or `developer`.
-  `full_agent` requires explicit acknowledgements and is available through the
-  picker or typed session-create commands, not as a non-interactive workspace
-  default yet.
+- `[session].preset`: compatibility shorthand for `minimal`, `chat`,
+  `durable_session`, or `developer`.
 - `[session].overlays`: safe overlays such as `task_output` or `session_index`,
   only when `preset` is set.
+- `[preset].base`: structured Raygent preset-spec base. Use this top-level
+  table instead of `[session].preset` when the workspace default needs the
+  kernel preset-spec contract, including acknowledged `full_agent`.
+- `[preset].overlays`: structured preset overlays.
+- `[preset].prompt_fragment` and `[preset].disable_prompt_fragment`:
+  creation-time Raygent preset prompt controls. Prompt text is not exposed in
+  public workspace-profile payloads.
+- `[preset].enable_session_index`, `[preset].enable_runtime_events`, and
+  `[preset].enable_compaction`: booleans for Raygent preset options.
+- `[preset.acknowledgements]`: acknowledgement booleans such as `full_agent`,
+  `filesystem_mutation`, `shell`, `agents`, `mcp`, and `worktree`.
 - `[runtime].tools`: `none`, `file`, or `project`.
 - `[runtime].context`: `none`, `environment`, or `project`.
 - `[runtime].permission_mode`: `default`, `acceptEdits`, `dontAsk`, or `plan`.
@@ -168,10 +177,39 @@ Supported profile keys:
 - `[agents].enabled`: boolean opt-in for workspace-local agent metadata.
 - `[agents].directories`: relative directories such as `.raygent/agents`.
 
-Use either `[session].preset` or `[runtime]` defaults, not both.
+Use one runtime-default path: `[session].preset`, structured `[preset]`, or
+manual `[runtime]`. `[preset]` may combine with `[session].provider_profile`
+and `[session].model`, but not with `[session].preset`, `[session].overlays`,
+or `[runtime]`.
 Legacy stored preset values `long_running_task` and `full_developer` are mapped
 at read time to `durable_session` and acknowledged `developer`, respectively,
 with visible workspace-profile warnings.
+
+Structured workspace preset example:
+
+```toml
+[session]
+provider_profile = "deepseek"
+model = "deepseek-v4-pro"
+
+[preset]
+base = "full_agent"
+overlays = ["session_index"]
+enable_runtime_events = false
+
+[preset.acknowledgements]
+full_agent = true
+filesystem_mutation = true
+shell = true
+agents = true
+mcp = true
+worktree = true
+```
+
+Workspace profiles do not support `memory_dir`; pass `--memory-dir` explicitly
+when creating a full-agent session. Personal preset authoring and storage are
+still staged work; the profile uses the same Raygent spec shape but does not
+add a preset-management UI.
 
 Do not put API keys, tokens, passwords, provider payloads, tool inputs/results,
 or other secrets in `.raygent/project.toml`. Invalid profiles block session

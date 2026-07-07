@@ -249,14 +249,44 @@ enabled = true
 directories = [".raygent/agents"]
 ```
 
-Supported session preset defaults are `minimal`, `chat`, `durable_session`,
-and `developer`. `full_agent` requires explicit acknowledgements and is
-available through the picker or typed session-create commands, not as a
-non-interactive workspace default yet. Legacy stored values `long_running_task`
-and `full_developer` are mapped at read time to `durable_session` and
-acknowledged `developer`, respectively. Do not put API keys, tokens,
-passwords, provider payloads, raw tool bodies, or secret-like values in the
-profile file.
+`[session].preset` is the compatibility shorthand for simple preset defaults:
+`minimal`, `chat`, `durable_session`, and `developer`. Legacy stored values
+`long_running_task` and `full_developer` are mapped at read time to
+`durable_session` and acknowledged `developer`, respectively.
+
+For structured Raygent preset specs, use a top-level `[preset]` table. This
+table is validated through the Raygent kernel's preset-spec helper and can be
+used for acknowledged `full_agent` workspace defaults:
+
+```toml
+[session]
+provider_profile = "deepseek"
+model = "deepseek-v4-pro"
+
+[preset]
+base = "full_agent"
+overlays = ["session_index"]
+enable_runtime_events = false
+
+[preset.acknowledgements]
+full_agent = true
+filesystem_mutation = true
+shell = true
+agents = true
+mcp = true
+worktree = true
+```
+
+Supported `[preset]` fields are `base`, `overlays`, `prompt_fragment`,
+`disable_prompt_fragment`, `enable_session_index`, `enable_runtime_events`,
+`enable_compaction`, and `[preset.acknowledgements]`. Prompt fragments are
+passed only as creation-time Raygent preset options; public workspace-profile
+payloads expose only a presence flag, not the raw prompt text. Workspace
+profiles do not support `memory_dir`; pass `--memory-dir` explicitly when
+creating a full-agent session. A profile cannot combine `[preset]` with
+`[session].preset`, `[session].overlays`, or manual `[runtime]` defaults. Do
+not put API keys, tokens, passwords, provider payloads, raw tool bodies, or
+secret-like values in the profile file.
 
 The profile may also use a manual `[runtime]` default instead of a
 `[session].preset`, with supported values matching the gateway runtime profile

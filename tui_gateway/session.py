@@ -309,6 +309,11 @@ class GatewayPresetProfile:
     overlays: tuple[str, ...] = ()
     safety_acknowledgements: Mapping[str, bool] = field(default_factory=dict)
     memory_dir: str | None = None
+    prompt_fragment: str | None = None
+    disable_prompt_fragment: bool = False
+    enable_session_index: bool = True
+    enable_runtime_events: bool = True
+    enable_compaction: bool = True
     legacy_preset: str | None = None
     mapping_notes: tuple[str, ...] = ()
 
@@ -374,10 +379,23 @@ class GatewayPresetProfile:
 class _ParsedPresetOptions:
     acknowledgements: dict[str, bool] = field(default_factory=dict)
     memory_dir: str | None = None
+    prompt_fragment: str | None = None
+    disable_prompt_fragment: bool = False
+    enable_session_index: bool = True
+    enable_runtime_events: bool = True
+    enable_compaction: bool = True
 
     @property
     def enabled(self) -> bool:
-        return bool(self.acknowledgements) or self.memory_dir is not None
+        return (
+            bool(self.acknowledgements)
+            or self.memory_dir is not None
+            or self.prompt_fragment is not None
+            or self.disable_prompt_fragment
+            or not self.enable_session_index
+            or not self.enable_runtime_events
+            or not self.enable_compaction
+        )
 
 
 class StaticGatewayProvider:
@@ -3801,6 +3819,11 @@ def _preset_profile_from_params(params: Mapping[str, Any]) -> GatewayPresetProfi
         overlays=overlays,
         safety_acknowledgements=safety_acknowledgements,
         memory_dir=parsed_options.memory_dir,
+        prompt_fragment=parsed_options.prompt_fragment,
+        disable_prompt_fragment=parsed_options.disable_prompt_fragment,
+        enable_session_index=parsed_options.enable_session_index,
+        enable_runtime_events=parsed_options.enable_runtime_events,
+        enable_compaction=parsed_options.enable_compaction,
         legacy_preset=(
             preset_migration.legacy_preset
             if preset_migration is not None
@@ -3847,7 +3870,15 @@ def _preset_options_from_params(value: object) -> _ParsedPresetOptions:
         if not isinstance(raw_acknowledgements, Mapping):
             raise ValueError("Raygent preset_options.acknowledgements must be an object")
         nested_keys = {str(key) for key in raw_acknowledgements}
-    allowed = _ACKNOWLEDGEMENT_KEYS | _LEGACY_ACK_KEYS | {"acknowledgements", "memory_dir"}
+    allowed = _ACKNOWLEDGEMENT_KEYS | _LEGACY_ACK_KEYS | {
+        "acknowledgements",
+        "disable_prompt_fragment",
+        "enable_compaction",
+        "enable_runtime_events",
+        "enable_session_index",
+        "memory_dir",
+        "prompt_fragment",
+    }
     unknown = sorted(str(key) for key in value if key not in allowed)
     unknown.extend(sorted(key for key in nested_keys if key not in _ACKNOWLEDGEMENT_KEYS))
     if unknown:
@@ -3857,7 +3888,7 @@ def _preset_options_from_params(value: object) -> _ParsedPresetOptions:
         )
 
     for key, raw in value.items():
-        if key in {"acknowledgements", "memory_dir"}:
+        if key in {"acknowledgements", "memory_dir", "prompt_fragment"}:
             continue
         if key in allowed and not isinstance(raw, bool):
             raise ValueError(f"Raygent preset_options.{key} must be a boolean")
@@ -3866,6 +3897,12 @@ def _preset_options_from_params(value: object) -> _ParsedPresetOptions:
         memory_dir = _non_empty_str(value.get("memory_dir"))
         if memory_dir is None:
             raise ValueError("Raygent preset_options.memory_dir must be a non-empty string")
+    prompt_fragment = None
+    if "prompt_fragment" in value:
+        raw_prompt_fragment = value.get("prompt_fragment")
+        if not isinstance(raw_prompt_fragment, str):
+            raise ValueError("Raygent preset_options.prompt_fragment must be a string")
+        prompt_fragment = raw_prompt_fragment
     if isinstance(raw_acknowledgements, Mapping):
         for key, raw in raw_acknowledgements.items():
             if not isinstance(raw, bool):
@@ -3875,6 +3912,11 @@ def _preset_options_from_params(value: object) -> _ParsedPresetOptions:
     return _ParsedPresetOptions(
         acknowledgements=coerce_acknowledgements(value),
         memory_dir=memory_dir,
+        prompt_fragment=prompt_fragment,
+        disable_prompt_fragment=value.get("disable_prompt_fragment") is True,
+        enable_session_index=value.get("enable_session_index", True) is not False,
+        enable_runtime_events=value.get("enable_runtime_events", True) is not False,
+        enable_compaction=value.get("enable_compaction", True) is not False,
     )
 
 
@@ -3981,10 +4023,13 @@ def _raygent_preset_options(
     kwargs: dict[str, object] = {
         "project_root": cwd,
         "acknowledgements": acknowledgements_type(**acknowledgement_values),
-        "enable_compaction": True,
-        "enable_runtime_events": True,
-        "enable_session_index": True,
+        "disable_prompt_fragment": preset_profile.disable_prompt_fragment,
+        "enable_compaction": preset_profile.enable_compaction,
+        "enable_runtime_events": preset_profile.enable_runtime_events,
+        "enable_session_index": preset_profile.enable_session_index,
     }
+    if preset_profile.prompt_fragment is not None:
+        kwargs["prompt_fragment"] = preset_profile.prompt_fragment
     if preset_profile.memory_dir is not None:
         memory_dir = Path(preset_profile.memory_dir).expanduser()
         if not memory_dir.is_absolute():

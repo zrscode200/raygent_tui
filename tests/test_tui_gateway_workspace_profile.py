@@ -63,7 +63,7 @@ class WorkspaceProfileTests(unittest.TestCase):
         self.assertEqual(profile.instruction_files, ("AGENTS.md",))
         self.assertEqual(profile.payload()["config_relpath"], ".raygent/project.toml")
 
-    def test_full_agent_profile_default_is_invalid_until_preset_specs_exist(self) -> None:
+    def test_full_agent_session_shorthand_stays_invalid_without_preset_spec(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             _write_profile(
@@ -79,6 +79,133 @@ class WorkspaceProfileTests(unittest.TestCase):
         self.assertEqual(profile.session_defaults, {})
         self.assertIn(
             "session.preset must be one of: chat, developer, durable_session, minimal",
+            profile.errors,
+        )
+
+    def test_structured_preset_spec_resolves_full_agent_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [session]
+                provider_profile = "deepseek"
+                model = "deepseek-v4-pro"
+
+                [preset]
+                base = "full_agent"
+                overlays = ["session_index"]
+                prompt_fragment = "Persist useful local facts."
+                disable_prompt_fragment = true
+                enable_session_index = false
+                enable_runtime_events = false
+                enable_compaction = false
+
+                [preset.acknowledgements]
+                full_agent = true
+                filesystem_mutation = true
+                shell = true
+                agents = true
+                mcp = true
+                worktree = true
+                """,
+            )
+            profile = resolve_workspace_profile(root)
+
+        self.assertTrue(profile.valid, profile.errors)
+        self.assertEqual(profile.session_defaults["provider_profile"], "deepseek")
+        self.assertEqual(profile.session_defaults["model"], "deepseek-v4-pro")
+        self.assertEqual(profile.session_defaults["preset"], "full_agent")
+        self.assertEqual(profile.session_defaults["overlays"], ["session_index"])
+        preset_options = profile.session_defaults["preset_options"]
+        self.assertEqual(
+            preset_options["acknowledgements"],
+            {
+                "agents": True,
+                "filesystem_mutation": True,
+                "full_agent": True,
+                "mcp": True,
+                "shell": True,
+                "worktree": True,
+            },
+        )
+        self.assertEqual(preset_options["prompt_fragment"], "Persist useful local facts.")
+        self.assertTrue(preset_options["disable_prompt_fragment"])
+        self.assertFalse(preset_options["enable_session_index"])
+        self.assertFalse(preset_options["enable_runtime_events"])
+        self.assertFalse(preset_options["enable_compaction"])
+
+        public_defaults = profile.payload()["session_defaults"]
+        public_options = public_defaults["preset_options"]
+        self.assertTrue(public_options["prompt_fragment_present"])
+        self.assertNotIn("prompt_fragment", public_options)
+        self.assertNotIn("Persist useful local facts", str(profile.payload()))
+
+    def test_structured_preset_spec_surfaces_kernel_validation_issues(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [preset]
+                base = "minimal"
+                overlays = ["bash"]
+                """,
+            )
+            profile = resolve_workspace_profile(root)
+
+        self.assertFalse(profile.valid)
+        self.assertEqual(profile.session_defaults, {})
+        self.assertIn(
+            "preset spec: bash requires acknowledgements.shell=True",
+            profile.errors,
+        )
+
+    def test_empty_structured_preset_spec_surfaces_kernel_validation_issue(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [preset]
+                """,
+            )
+            profile = resolve_workspace_profile(root)
+
+        self.assertFalse(profile.valid)
+        self.assertEqual(profile.session_defaults, {})
+        self.assertIn("preset spec: base must be a preset name", profile.errors)
+
+    def test_structured_preset_spec_rejects_runtime_and_session_preset_conflicts(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [session]
+                preset = "chat"
+                overlays = ["session_index"]
+
+                [preset]
+                base = "minimal"
+
+                [runtime]
+                tools = "file"
+                """,
+            )
+            profile = resolve_workspace_profile(root)
+
+        self.assertFalse(profile.valid)
+        self.assertIn(
+            "workspace profile cannot combine [preset] with session.preset",
+            profile.errors,
+        )
+        self.assertIn(
+            "workspace profile cannot combine [preset] with session.overlays",
+            profile.errors,
+        )
+        self.assertIn(
+            "workspace profile cannot combine [preset] with manual runtime defaults",
             profile.errors,
         )
 

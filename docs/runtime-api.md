@@ -116,14 +116,24 @@ Workspace profile metadata:
 - profile payloads do not include raw API keys, provider payloads, tool
   inputs/results, transcript bodies, task-output bodies, or absolute workspace
   path facts;
-- supported profile defaults are bounded to provider profile, model,
-  `minimal`/`chat`/`durable_session`/`developer` preset plus safe overlays, or
-  the same manual runtime profile fields accepted by `session.create`;
-  `full_agent` requires explicit acknowledgements and is not a
-  non-interactive workspace default yet;
+- supported profile defaults are bounded to provider profile, model, simple
+  `[session].preset` shorthand for `minimal`/`chat`/`durable_session`/
+  `developer`, structured kernel-validated `[preset]` specs, or the same
+  manual runtime profile fields accepted by `session.create`;
+- structured `[preset]` specs may include `base`, `overlays`,
+  `prompt_fragment`, `disable_prompt_fragment`, `enable_session_index`,
+  `enable_runtime_events`, `enable_compaction`, and
+  `[preset.acknowledgements]`; acknowledged `full_agent` defaults are valid
+  only through this structured path and still require the gateway permission
+  bridge before Raygent construction;
+- public `workspace_profile` payloads redact structured preset prompt bodies
+  and expose only bounded presence metadata;
+- workspace profiles do not support preset `memory_dir`; that remains an
+  explicit session-create option;
 - legacy `long_running_task` and `full_developer` profile values are mapped at
   read time to `durable_session` and acknowledged `developer`, respectively;
-- preset defaults and manual runtime defaults cannot be combined in one profile.
+- `[session].preset`, structured `[preset]`, and manual `[runtime]` defaults
+  cannot be combined in one profile.
 
 Workspace capability metadata:
 
@@ -381,7 +391,11 @@ mutation or shell authority requires the permission bridge before Raygent
 construction. `full_agent` additionally requires
 `acknowledgements.full_agent=True` plus the developer acknowledgements and a
 permission bridge; optional `preset_options.memory_dir` is passed to
-`RaygentPresetOptions.memory_dir`.
+`RaygentPresetOptions.memory_dir`. Structured workspace `[preset]` defaults
+are normalized and validated through Raygent's preset-spec helper, then mapped
+to the same `preset`, `overlays`, and `RaygentPresetOptions` creation fields.
+Workspace `[preset]` may pass prompt-fragment controls and the
+session-index/runtime-events/compaction booleans, but not `memory_dir`.
 
 For compatibility, `session.create` still accepts a bounded `runtime_profile`
 object for manual typed sessions. Supported fields are `tools` (`none`, `file`,

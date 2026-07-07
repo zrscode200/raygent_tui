@@ -23,9 +23,21 @@ from tui_gateway.preset_migration import (
 
 PROFILE_RELATIVE_PATH = Path(".raygent") / "project.toml"
 
-_TOP_LEVEL_SECTIONS = frozenset({"agents", "runtime", "session", "skills", "workspace"})
+_TOP_LEVEL_SECTIONS = frozenset({"agents", "preset", "runtime", "session", "skills", "workspace"})
 _WORKSPACE_KEYS = frozenset({"name"})
 _SESSION_KEYS = frozenset({"model", "overlays", "preset", "provider_profile"})
+_PRESET_SPEC_KEYS = frozenset(
+    {
+        "acknowledgements",
+        "base",
+        "disable_prompt_fragment",
+        "enable_compaction",
+        "enable_runtime_events",
+        "enable_session_index",
+        "overlays",
+        "prompt_fragment",
+    }
+)
 _CAPABILITY_KEYS = frozenset({"directories", "enabled"})
 _RUNTIME_KEYS = frozenset(
     {
@@ -85,7 +97,7 @@ class WorkspaceProfile:
         if self.name:
             payload["name"] = self.name
         if self.session_defaults:
-            payload["session_defaults"] = dict(self.session_defaults)
+            payload["session_defaults"] = _public_session_defaults(self.session_defaults)
         if self.capability_defaults:
             payload["capability_defaults"] = dict(self.capability_defaults)
         if self.errors:
@@ -115,7 +127,7 @@ def resolve_workspace_profile(cwd: str | Path) -> WorkspaceProfile:
         except (OSError, tomllib.TOMLDecodeError) as exc:
             errors.append(f"could not read workspace profile: {_bounded(str(exc))}")
         else:
-            parsed = _parse_profile(raw)
+            parsed = _parse_profile(raw, root=root)
             name = parsed.name
             session_defaults = parsed.session_defaults
             capability_defaults = parsed.capability_defaults
@@ -145,7 +157,7 @@ class _ParsedProfile:
     errors: tuple[str, ...]
 
 
-def _parse_profile(raw: Mapping[str, object]) -> _ParsedProfile:
+def _parse_profile(raw: Mapping[str, object], *, root: Path) -> _ParsedProfile:
     errors: list[str] = []
     warnings: list[str] = []
     session_defaults: dict[str, object] = {}
@@ -164,6 +176,9 @@ def _parse_profile(raw: Mapping[str, object]) -> _ParsedProfile:
 
     workspace = _table(raw.get("workspace"), "workspace", errors)
     session = _table(raw.get("session"), "session", errors)
+    raw_preset_spec = raw.get("preset")
+    preset_spec = _table(raw_preset_spec, "preset", errors)
+    has_preset_spec = "preset" in raw and isinstance(raw_preset_spec, Mapping)
     runtime = _table(raw.get("runtime"), "runtime", errors)
     skills = _table(raw.get("skills"), "skills", errors)
     agents = _table(raw.get("agents"), "agents", errors)
@@ -172,6 +187,7 @@ def _parse_profile(raw: Mapping[str, object]) -> _ParsedProfile:
 
     errors.extend(_unsupported_keys("workspace", workspace, _WORKSPACE_KEYS))
     errors.extend(_unsupported_keys("session", session, _SESSION_KEYS))
+    errors.extend(_unsupported_keys("preset", preset_spec, _PRESET_SPEC_KEYS))
     errors.extend(_unsupported_keys("runtime", runtime, _RUNTIME_KEYS))
     errors.extend(_unsupported_keys("skills", skills, _CAPABILITY_KEYS))
     errors.extend(_unsupported_keys("agents", agents, _CAPABILITY_KEYS))
@@ -198,12 +214,26 @@ def _parse_profile(raw: Mapping[str, object]) -> _ParsedProfile:
         warnings,
     )
     runtime_profile = _runtime_profile(runtime, errors, warnings)
+    preset_spec_defaults = _preset_spec_defaults(
+        preset_spec,
+        present=has_preset_spec,
+        root=root,
+        errors=errors,
+    )
 
     if provider_profile is not None:
         session_defaults["provider_profile"] = provider_profile
     if model is not None:
         session_defaults["model"] = model
-    if preset is not None:
+    if has_preset_spec:
+        if "preset" in session:
+            errors.append("workspace profile cannot combine [preset] with session.preset")
+        if "overlays" in session:
+            errors.append("workspace profile cannot combine [preset] with session.overlays")
+        if runtime_profile:
+            errors.append("workspace profile cannot combine [preset] with manual runtime defaults")
+        session_defaults.update(preset_spec_defaults)
+    elif preset is not None:
         session_defaults["preset"] = preset
         if preset_legacy == "full_developer":
             session_defaults["preset_options"] = acknowledgement_payload(
@@ -235,6 +265,77 @@ def _parse_profile(raw: Mapping[str, object]) -> _ParsedProfile:
         warnings=tuple(warnings),
         errors=tuple(errors),
     )
+
+
+def _preset_spec_defaults(
+    spec: Mapping[str, object],
+    *,
+    present: bool,
+    root: Path,
+    errors: list[str],
+) -> dict[str, object]:
+    if not present:
+        return {}
+    try:
+        sdk_module = __import__(
+            "raygent_harness.sdk",
+            fromlist=[
+                "RaygentPresetCompatibilityError",
+                "RaygentPresetOptions",
+                "normalize_raygent_preset_spec",
+                "validate_raygent_preset_spec",
+            ],
+        )
+    except Exception as exc:
+        errors.append(f"preset spec validation is unavailable: {_bounded(str(exc))}")
+        return {}
+
+    normalize_spec = getattr(sdk_module, "normalize_raygent_preset_spec", None)
+    validate_spec = getattr(sdk_module, "validate_raygent_preset_spec", None)
+    options_type = getattr(sdk_module, "RaygentPresetOptions", None)
+    compatibility_error = getattr(sdk_module, "RaygentPresetCompatibilityError", ValueError)
+    if not callable(normalize_spec) or not callable(validate_spec) or not callable(options_type):
+        errors.append("preset spec validation is unavailable: raygent_harness.sdk preset helpers missing")
+        return {}
+
+    try:
+        normalized = normalize_spec(spec)
+        validate_spec(normalized, options=options_type(project_root=root))
+    except Exception as exc:
+        if isinstance(compatibility_error, type) and isinstance(exc, compatibility_error):
+            issues = getattr(exc, "issues", None)
+            if isinstance(issues, tuple) and issues:
+                errors.extend(f"preset spec: {_bounded(str(issue))}" for issue in issues[:6])
+            else:
+                errors.append(f"preset spec: {_bounded(str(exc))}")
+            return {}
+        errors.append(f"preset spec: {_bounded(str(exc))}")
+        return {}
+
+    defaults: dict[str, object] = {"preset": str(getattr(normalized, "base"))}
+    overlays = tuple(str(overlay) for overlay in getattr(normalized, "overlays", ()))
+    if overlays:
+        defaults["overlays"] = list(overlays)
+
+    preset_options: dict[str, object] = {}
+    acknowledgements = getattr(normalized, "acknowledgements", None)
+    enabled_acknowledgements = acknowledgements.enabled() if acknowledgements is not None else ()
+    if enabled_acknowledgements:
+        preset_options.update(acknowledgement_payload({str(name): True for name in enabled_acknowledgements}))
+    prompt_fragment = getattr(normalized, "prompt_fragment", None)
+    if prompt_fragment is not None:
+        preset_options["prompt_fragment"] = str(prompt_fragment)
+    if getattr(normalized, "disable_prompt_fragment", False):
+        preset_options["disable_prompt_fragment"] = True
+    if getattr(normalized, "enable_session_index", True) is False:
+        preset_options["enable_session_index"] = False
+    if getattr(normalized, "enable_runtime_events", True) is False:
+        preset_options["enable_runtime_events"] = False
+    if getattr(normalized, "enable_compaction", True) is False:
+        preset_options["enable_compaction"] = False
+    if preset_options:
+        defaults["preset_options"] = preset_options
+    return defaults
 
 
 def _workspace_root(cwd: Path) -> Path:
@@ -491,6 +592,28 @@ def _secret_findings(value: object, path: str = "profile") -> tuple[str, ...]:
     elif isinstance(value, str) and _SECRET_VALUE_RE.search(value):
         findings.append(f"{path} looks like a secret value")
     return tuple(findings)
+
+
+def _public_session_defaults(defaults: Mapping[str, object]) -> dict[str, object]:
+    public = dict(defaults)
+    preset_options = defaults.get("preset_options")
+    if isinstance(preset_options, Mapping):
+        safe_options: dict[str, object] = {}
+        for key, value in preset_options.items():
+            key_text = str(key)
+            if key_text == "prompt_fragment":
+                safe_options["prompt_fragment_present"] = True
+            elif key_text == "memory_dir":
+                safe_options["memory_dir_present"] = True
+            elif isinstance(value, Mapping):
+                safe_options[key_text] = dict(value)
+            else:
+                safe_options[key_text] = value
+        if safe_options:
+            public["preset_options"] = safe_options
+        else:
+            public.pop("preset_options", None)
+    return public
 
 
 def _bounded(value: str, limit: int = 180) -> str:
