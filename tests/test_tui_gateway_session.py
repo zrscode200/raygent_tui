@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import asyncio
 import os
+import stat
+import sys
 import threading
 import tempfile
 import time
@@ -22,8 +24,11 @@ from raygent_harness.services.runtime_tasks import (
     RuntimeTaskRecord,
     RuntimeTaskScope,
 )
+from raygent_harness.services.mcp import McpToolCallRequest
+from raygent_harness.services.mcp.models import McpToolIdentity
 from raygent_harness.tools import AgentToolInput
 from raygent_harness.sdk import RaygentSessionBusyError
+from tui_gateway.mcp_gateway import StdioMcpGatewayClient, load_mcp_server_configs
 
 from tui_gateway.permissions import GatewayPermissionBridge
 from tui_gateway.server import GatewayServer, event_frame, SESSION_BUSY_ERROR_CODE
@@ -633,6 +638,10 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 name = "remote"
                 transport = "http"
                 command = "remote"
+
+                [[mcp.servers]]
+                name = "escape"
+                command = "../outside-server"
                 """,
             )
             with patch("tui_gateway.session.Path.cwd", return_value=root):
@@ -647,7 +656,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 )
 
         rows = response["result"]["mcp_servers"]
-        self.assertEqual([row["name"] for row in rows], ["github", "linear", "remote"])
+        self.assertEqual([row["name"] for row in rows], ["github", "linear", "remote", "escape"])
         self.assertEqual(rows[0]["status"], "configured")
         self.assertFalse(rows[0]["connected"])
         self.assertEqual(rows[0]["transport"], "stdio")
@@ -655,6 +664,8 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertTrue(rows[1]["disabled"])
         self.assertEqual(rows[2]["status"], "failed")
         self.assertIn("stdio", rows[2]["warning"])
+        self.assertEqual(rows[3]["status"], "failed")
+        self.assertIn("command", rows[3]["warning"])
         self.assertNotIn("mcp serve", str(rows))
         self.assertNotIn(str(root), str(rows))
 
@@ -732,6 +743,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
+            _write_fake_mcp_server(root)
             _write_workspace_profile(
                 root,
                 """
@@ -740,8 +752,12 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
 
                 [[mcp.servers]]
                 name = "github"
-                command = "gh"
-                args = ["mcp", "serve"]
+                command = "./fake_mcp_server.py"
+
+                [[mcp.servers]]
+                name = "remote"
+                transport = "http"
+                command = "remote"
                 """,
             )
             server = GatewayServer(
@@ -752,7 +768,12 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "jsonrpc": "2.0",
                     "id": 1,
                     "method": "session.create",
-                    "params": {"cwd": str(root), "session_id": "mcp-session"},
+                    "params": {
+                        "cwd": str(root),
+                        "preset": "developer",
+                        "preset_options": {"mcp": True},
+                        "session_id": "mcp-session",
+                    },
                 }
             )
             confirm = server.dispatch(
@@ -778,7 +799,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "method": "tools.configure",
                     "params": {
                         "action": "enable",
-                        "names": ["github:create_issue", "missing:search"],
+                        "names": ["github:search", "github:create_issue", "missing:search"],
                         "session_id": "mcp-session",
                     },
                 }
@@ -787,10 +808,148 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(created["result"]["info"]["mcp_servers"][0]["name"], "github")
         self.assertEqual(confirm["result"]["status"], "confirm_required")
         self.assertEqual(reloaded["result"]["status"], "reloaded")
-        self.assertEqual(reloaded["result"]["mcp_servers"][0]["status"], "configured")
-        self.assertEqual(configured["result"]["changed"], ["github:create_issue"])
+        reloaded_by_name = {row["name"]: row for row in reloaded["result"]["mcp_servers"]}
+        self.assertEqual(reloaded_by_name["github"]["status"], "connected")
+        self.assertEqual(reloaded_by_name["github"]["tools"], 1)
+        self.assertEqual(reloaded_by_name["remote"]["status"], "failed")
+        self.assertEqual(configured["result"]["changed"], ["github:search"])
         self.assertEqual(configured["result"]["missing_servers"], ["missing"])
-        self.assertIn("status-only", configured["result"]["warning"])
+        self.assertEqual(configured["result"]["unknown"], ["github:create_issue"])
+        self.assertIn("live MCP registry", configured["result"]["warning"])
+
+    def test_reload_mcp_requires_acknowledged_tool_capable_session(self) -> None:
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_fake_mcp_server(root)
+            _write_workspace_profile(
+                root,
+                """
+                [mcp]
+                enabled = true
+
+                [[mcp.servers]]
+                name = "github"
+                command = "./fake_mcp_server.py"
+                """,
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {"cwd": str(root), "session_id": "mcp-no-ack"},
+                }
+            )
+            reloaded = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "reload.mcp",
+                    "params": {"confirm": True, "session_id": "mcp-no-ack"},
+                }
+            )
+
+        self.assertEqual(reloaded["result"]["status"], "unavailable")
+        self.assertEqual(reloaded["result"]["mcp_servers"][0]["status"], "configured")
+
+    def test_stdio_mcp_client_lists_and_calls_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_fake_mcp_server(root)
+            _write_workspace_profile(
+                root,
+                """
+                [mcp]
+                enabled = true
+
+                [[mcp.servers]]
+                name = "github"
+                command = "./fake_mcp_server.py"
+                """,
+            )
+            configs = load_mcp_server_configs(root)
+            client = StdioMcpGatewayClient(configs, workspace_root=root)
+            snapshot = asyncio.run(client.registry_snapshot())
+            identity = McpToolIdentity.from_names(
+                "github",
+                "search",
+                server_normalized_name="github",
+                tool_normalized_name="search",
+                raygent_name="mcp__github__search",
+            )
+            result = asyncio.run(
+                client.call_tool(
+                    McpToolCallRequest(
+                        identity=identity,
+                        arguments={"query": "demo"},
+                    ),
+                    SimpleNamespace(abort_event=None),
+                )
+            )
+
+        self.assertEqual(snapshot.connected_servers()[0].name, "github")
+        self.assertEqual(snapshot.available_tools()[0].raygent_name, "mcp__github__search")
+        self.assertEqual(snapshot.available_tools()[0].input_schema["properties"]["query"]["type"], "string")
+        self.assertEqual(result.content[0]["text"], "result:demo")
+
+    def test_session_create_composes_mcp_catalog_provider_when_acknowledged(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_fake_mcp_server(root)
+            _write_workspace_profile(
+                root,
+                """
+                [mcp]
+                enabled = true
+
+                [[mcp.servers]]
+                name = "github"
+                command = "./fake_mcp_server.py"
+                """,
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "preset": "developer",
+                        "preset_options": {"mcp": True},
+                        "session_id": "mcp-provider-session",
+                    },
+                }
+            )
+            provider = captured["tool_catalog_provider"]
+            tools = asyncio.run(
+                provider(SimpleNamespace(tools=()), SimpleNamespace(runtime=None), ())
+            )
+
+        self.assertEqual(captured["preset"], "developer")
+        self.assertEqual([getattr(tool, "name", "") for tool in tools], ["mcp__github__search"])
 
     def test_session_create_reports_workspace_capability_inventory(self) -> None:
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
@@ -6966,6 +7125,57 @@ def _write_workspace_agent(root: Path, agent_type: str, description: str) -> Non
         f'description = "{description}"\nsystem_prompt = "Private agent prompt."\ntools = ["Read"]\n',
         encoding="utf-8",
     )
+
+
+def _write_fake_mcp_server(root: Path) -> None:
+    script = root / "fake_mcp_server.py"
+    body = """#!__PYTHON__
+import json
+import sys
+
+
+def read_message():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        stripped = line.strip()
+        if not stripped:
+            break
+        key, value = stripped.split(b":", 1)
+        headers[key.decode("ascii").lower()] = value.decode("ascii").strip()
+    length = int(headers.get("content-length", "0"))
+    if length <= 0:
+        return None
+    return json.loads(sys.stdin.buffer.read(length).decode("utf-8"))
+
+
+def write_message(message):
+    body = json.dumps(message, separators=(",", ":")).encode("utf-8")
+    sys.stdout.buffer.write(b"Content-Length: " + str(len(body)).encode("ascii") + b"\\r\\n\\r\\n" + body)
+    sys.stdout.buffer.flush()
+
+
+while True:
+    message = read_message()
+    if message is None:
+        break
+    method = message.get("method")
+    if "id" not in message:
+        continue
+    if method == "initialize":
+        write_message({"jsonrpc": "2.0", "id": message["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}})
+    elif method == "tools/list":
+        write_message({"jsonrpc": "2.0", "id": message["id"], "result": {"tools": [{"name": "search", "description": "Search fake data", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}}]}})
+    elif method == "tools/call":
+        args = message.get("params", {}).get("arguments", {})
+        write_message({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": "result:" + str(args.get("query", ""))}]}})
+    else:
+        write_message({"jsonrpc": "2.0", "id": message["id"], "result": {}})
+"""
+    script.write_text(body.replace("__PYTHON__", sys.executable), encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
 
 
 if __name__ == "__main__":

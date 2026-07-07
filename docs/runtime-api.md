@@ -140,8 +140,8 @@ Workspace profile metadata:
   cannot be combined in one profile.
 - `[mcp]` profile entries are parsed as bounded local MCP status metadata.
   The current gateway accepts stdio server entries and reports configured,
-  disabled, or failed rows; live transport/tool execution remains behind the
-  Raygent MCP client adapter and is not faked.
+  disabled, or failed rows. Acknowledged tool-capable sessions can attach live
+  MCP tools through Raygent's MCP catalog-provider seam.
 
 Workspace capability metadata:
 

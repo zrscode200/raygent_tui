@@ -187,8 +187,9 @@ Supported profile keys:
 - `[mcp].enabled`: boolean opt-in for workspace MCP status parsing.
 - `[[mcp.servers]]`: bounded local MCP server metadata. The current gateway
   accepts `name`, `enabled`, `transport = "stdio"`, `command`, and string
-  `args`; it exposes configured/disabled/failed status rows but does not yet
-  claim a live connected server until transport is attached.
+  `args`; it exposes configured/disabled/failed status rows, and acknowledged
+  tool-capable sessions can attach live MCP tools through Raygent's MCP
+  catalog-provider seam.
 
 Use one runtime-default path: `[session].preset`, structured `[preset]`, or
 manual `[runtime]`. `[preset]` may combine with `[session].provider_profile`

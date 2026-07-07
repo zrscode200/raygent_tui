@@ -265,8 +265,8 @@ args = ["mcp", "serve"]
 `long_running_task` and `full_developer` are mapped at read time to
 `durable_session` and acknowledged `developer`, respectively.
 Workspace MCP server entries are status-parsed first: the current gateway
-reports configured/disabled/failed stdio rows and keeps live connection/tool
-execution behind the Raygent MCP client adapter work.
+reports configured/disabled/failed stdio rows, and acknowledged tool-capable
+sessions can attach live MCP tools through Raygent's MCP catalog-provider seam.
 
 For structured Raygent preset specs, use a top-level `[preset]` table. This
 table is validated through the Raygent kernel's preset-spec helper and can be

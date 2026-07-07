@@ -43,7 +43,14 @@ from tui_gateway.preset_migration import (
     migrate_overlays,
     migrate_preset_name,
 )
-from tui_gateway.mcp_gateway import known_mcp_server_names, resolve_mcp_gateway_status
+from tui_gateway.mcp_gateway import (
+    build_mcp_gateway_client,
+    known_mcp_server_names,
+    mcp_registry_names,
+    mcp_status_payload_from_snapshot,
+    merge_mcp_status_rows,
+    resolve_mcp_gateway_status,
+)
 from tui_gateway.workspace_capabilities import (
     build_workspace_agent_runtime,
     build_workspace_skill_runtime,
@@ -1443,7 +1450,22 @@ class GatewaySessionManager:
             record = self._record_for(_non_empty_str(params.get("session_id")))
         cwd = record.info.cwd or str(Path.cwd())
         workspace_profile = resolve_workspace_profile(cwd)
-        rows = resolve_mcp_gateway_status(cwd, profile=workspace_profile)
+        static_rows = resolve_mcp_gateway_status(cwd, profile=workspace_profile)
+        if not _record_mcp_live_enabled(record):
+            return {
+                "mcp_servers": static_rows,
+                "message": "MCP live reload requires an acknowledged tool-capable MCP session",
+                "status": "unavailable",
+            }
+        client = build_mcp_gateway_client(cwd, profile=workspace_profile)
+        rows = static_rows
+        if client is not None:
+            rows = merge_mcp_status_rows(
+                static_rows,
+                mcp_status_payload_from_snapshot(
+                    _run_blocking(client.registry_snapshot())
+                ),
+            )
         record.info = GatewaySessionInfo(
             session_id=record.info.session_id,
             model=record.info.model,
@@ -1476,12 +1498,27 @@ class GatewaySessionManager:
         with self._lock:
             record = self._record_for(_non_empty_str(params.get("session_id")))
         known_servers = known_mcp_server_names(record.info.cwd or Path.cwd())
+        known_tools: set[str] = set()
+        if _record_mcp_live_enabled(record):
+            workspace_profile = resolve_workspace_profile(record.info.cwd or Path.cwd())
+            client = build_mcp_gateway_client(
+                record.info.cwd or Path.cwd(),
+                profile=workspace_profile,
+            )
+            if client is not None:
+                registry_servers, known_tools = mcp_registry_names(
+                    _run_blocking(client.registry_snapshot())
+                )
+                known_servers.update(registry_servers)
         changed: list[str] = []
         missing: list[str] = []
+        unknown: list[str] = []
         for name in names:
-            server = _mcp_server_name_from_tool_config(name)
+            server, tool = _mcp_tool_config_parts(name)
             if server is None or server not in known_servers:
                 missing.append(server or name)
+            elif tool is not None and name not in known_tools:
+                unknown.append(name)
             else:
                 changed.append(name)
         response: dict[str, Any] = {
@@ -1489,10 +1526,11 @@ class GatewaySessionManager:
             "missing_servers": list(dict.fromkeys(missing)),
             "reset": False,
             "session_id": record.session_id,
+            "unknown": list(dict.fromkeys(unknown)),
         }
         if changed:
             response["warning"] = (
-                "MCP tool enablement is status-only until live MCP transport is connected"
+                "MCP tool availability is derived from the live MCP registry"
             )
         return response
 
@@ -2491,14 +2529,27 @@ def _runtime_task_is_active(value: object) -> bool:
     return status in {"pending", "running"}
 
 
-def _mcp_server_name_from_tool_config(value: str) -> str | None:
+def _record_mcp_live_enabled(record: GatewaySessionRecord) -> bool:
+    runtime_profile = record.info.runtime_profile or {}
+    capabilities = runtime_profile.get("preset_capabilities")
+    tools = runtime_profile.get("tools")
+    return (
+        isinstance(capabilities, list)
+        and "mcp_ready" in capabilities
+        and tools != "none"
+    )
+
+
+def _mcp_tool_config_parts(value: str) -> tuple[str | None, str | None]:
     if value.startswith("mcp__"):
         parts = value.split("__")
-        return parts[1] if len(parts) >= 2 and parts[1] else None
+        server = parts[1] if len(parts) >= 2 and parts[1] else None
+        tool = parts[2] if len(parts) >= 3 and parts[2] else None
+        return server, tool
     if ":" in value:
         server, _tool = value.split(":", 1)
-        return server.strip() or None
-    return value.strip() or None
+        return server.strip() or None, _tool.strip() or None
+    return value.strip() or None, None
 
 
 def _stop_subagent_task(record: GatewaySessionRecord, subagent_id: str) -> dict[str, Any]:
@@ -4553,7 +4604,12 @@ def _workspace_skill_factory_options(
 
     skill_runtime = build_workspace_skill_runtime(cwd, profile=workspace_profile)
     agent_runtime = build_workspace_agent_runtime(cwd, profile=workspace_profile)
-    if skill_runtime is None and agent_runtime is None:
+    mcp_client = (
+        build_mcp_gateway_client(cwd, profile=workspace_profile)
+        if _preset_acknowledged(preset_profile, "mcp")
+        else None
+    )
+    if skill_runtime is None and agent_runtime is None and mcp_client is None:
         return {}
 
     try:
@@ -4570,6 +4626,11 @@ def _workspace_skill_factory_options(
         "create_skill_catalog_provider",
         None,
     )
+    create_mcp_tools_catalog_provider = getattr(
+        tools_module,
+        "create_mcp_tools_catalog_provider",
+        None,
+    )
     if not callable(agent_options_type):
         raise ValueError(
             "raygent_harness does not expose runtime workspace agent options"
@@ -4578,6 +4639,8 @@ def _workspace_skill_factory_options(
         raise ValueError(
             "raygent_harness does not expose runtime workspace skill support"
         )
+    if mcp_client is not None and not callable(create_mcp_tools_catalog_provider):
+        raise ValueError("raygent_harness does not expose runtime MCP tool support")
 
     provider = None
     if skill_runtime is not None:
@@ -4592,6 +4655,11 @@ def _workspace_skill_factory_options(
             agent_runtime.agent_definitions,
             upstream=provider,
         )
+    if mcp_client is not None:
+        provider = create_mcp_tools_catalog_provider(
+            client=mcp_client,
+            upstream=provider,
+        )
 
     options: dict[str, object] = {
         "agent_options": agent_options_type(
@@ -4601,6 +4669,10 @@ def _workspace_skill_factory_options(
     if provider is not None:
         options["tool_catalog_provider"] = provider
     return options
+
+
+def _preset_acknowledged(preset_profile: GatewayPresetProfile, name: str) -> bool:
+    return bool(preset_profile.safety_acknowledgements.get(name))
 
 
 def _create_deferred_workspace_agent_catalog_provider(
