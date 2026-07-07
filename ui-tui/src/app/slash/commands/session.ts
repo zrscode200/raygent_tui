@@ -205,6 +205,9 @@ const usageHasCostOrBudgetFacts = (usage: SessionUsageResponse) =>
   usage.budget_max_usd != null ||
   usage.budget_exceeded === true
 
+const usageHasSessionOperationFacts = (usage: SessionUsageResponse) =>
+  usage.context_max != null || usage.context_used != null || usage.compressions != null
+
 const presetAgentCreateParams = (arg: string, ctx: SlashRunCtx): SessionCreateParams => {
   const params = promptSessionCreateParamsFromModelArg(presetAgentParserArg(arg))
 
@@ -825,7 +828,7 @@ export const sessionCommands: SlashCommand[] = [
           })
         }
 
-        if (!r?.calls && (!r || !usageHasCostOrBudgetFacts(r))) {
+        if (!r?.calls && (!r || (!usageHasCostOrBudgetFacts(r) && !usageHasSessionOperationFacts(r)))) {
           ctx.transcript.sys('no API calls yet')
           return
         }

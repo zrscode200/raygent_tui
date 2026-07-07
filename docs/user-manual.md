@@ -394,13 +394,21 @@ Useful slash commands:
 /preset_agent
 /details
 /logs
-/transcript
+/history
+/compress
+/save
+/usage
 /queue list
 /queue drop <n>
 /queue clear
 /editor
 /redraw
 ```
+
+`/history` pages the current visible chat. `/save` exports the current Raygent
+transcript to Markdown through the gateway. `/compress` asks Raygent to compact
+the session when compaction is available; if the current Raygent session cannot
+compact, it returns an explicit no-op instead of inventing a summary.
 
 Workspace skills, when enabled by the current workspace profile, appear in
 `/help` as additional slash commands named after the skill, such as

@@ -95,9 +95,24 @@ class FakeRaygentSession:
         result_sequence: list[object] | None = None,
         result_subtype: str = "success",
         result_usage: object | None = None,
+        ctx: object | None = None,
+        deps: object | None = None,
+        engine: object | None = None,
+        transcript_scope: object | None = None,
+        transcript_store: object | None = None,
     ) -> None:
         self.session_id = session_id
         self.config = FakeConfig(model=model, cwd=cwd, budget=budget)
+        if ctx is not None:
+            self.ctx = ctx
+        if deps is not None:
+            self.deps = deps
+        if engine is not None:
+            self.engine = engine
+        if transcript_scope is not None:
+            self.transcript_scope = transcript_scope
+        if transcript_store is not None:
+            self.transcript_store = transcript_store
         self.assistant_text = assistant_text
         self.callback_messages = callback_messages or []
         self.kernel_events = kernel_events or []
@@ -161,6 +176,59 @@ class FakeRaygentSession:
         if self.close_failure is not None:
             raise self.close_failure
         self.closed = True
+
+
+class FakeAbortEvent:
+    def is_set(self) -> bool:
+        return False
+
+
+class FakeManualCompactEngine:
+    def __init__(
+        self,
+        messages: list[dict[str, Any]],
+        usage: FakeUsageTotals | None = None,
+    ) -> None:
+        self._messages = list(messages)
+        self._compact_boundaries: tuple[object, ...] = ()
+        self._total_usage = usage or FakeUsageTotals()
+        self.recorded_boundaries: list[object] = []
+        self.recorded_messages: list[object] = []
+        self.flushed = False
+
+    def _track_usage(self, delta: object) -> None:
+        current = self._total_usage
+        current_cost = current.cost_usd or 0.0
+        delta_cost = getattr(delta, "cost_usd", None) or 0.0
+        self._total_usage = FakeUsageTotals(
+            input_tokens=current.input_tokens + (getattr(delta, "input_tokens", 0) or 0),
+            output_tokens=current.output_tokens + (getattr(delta, "output_tokens", 0) or 0),
+            cache_creation_input_tokens=current.cache_creation_input_tokens
+            + (getattr(delta, "cache_creation_input_tokens", 0) or 0),
+            cache_read_input_tokens=current.cache_read_input_tokens
+            + (getattr(delta, "cache_read_input_tokens", 0) or 0),
+            cost_usd=current_cost + delta_cost,
+            cost_status=getattr(delta, "cost_status", None) or current.cost_status,
+            cost_source=getattr(delta, "cost_source", None) or current.cost_source,
+        )
+
+    async def _record_compact_boundary(self, event: object) -> None:
+        self.recorded_boundaries.append(event)
+
+    async def _record_transcript_message(self, message: object) -> None:
+        self.recorded_messages.append(message)
+
+    async def _flush_transcript_store(self) -> None:
+        self.flushed = True
+
+
+class FakeTranscriptStore:
+    def __init__(self, entries: tuple[object, ...], warnings: tuple[str, ...] = ()) -> None:
+        self.entries = entries
+        self.warnings = warnings
+
+    async def read_result(self, _scope: object) -> object:
+        return SimpleNamespace(entries=self.entries, warnings=self.warnings)
 
 
 def _developer_acknowledgements() -> dict[str, dict[str, bool]]:
@@ -2160,6 +2228,384 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(len(usage_events), 2)
         self.assertTrue(usage_events[0]["params"]["payload"]["budget_exceeded"])
         self.assertFalse(usage_events[1]["params"]["payload"]["budget_exceeded"])
+
+    def test_kernel_budget_event_updates_context_meter_usage(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = FakeRaygentSession(
+            session_id="context-session",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            kernel_events=[
+                FakeKernelEvent(
+                    type="model.request.started",
+                    session_id="context-session",
+                    data={
+                        "budget": {
+                            "context_window": 128_000,
+                            "input_token_count": 64_000,
+                        }
+                    },
+                )
+            ],
+            result_usage=FakeUsageTotals(input_tokens=10, output_tokens=5),
+        )
+        server = GatewayServer(
+            event_sink=frames.append,
+            session_manager=GatewaySessionManager(create_raygent=lambda **_kwargs: session),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "context-session", "model": "demo-model"},
+            }
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": "context-session", "text": "hello"},
+            }
+        )
+
+        usage = response["result"]["usage"]
+        self.assertEqual(usage["context_used"], 64_000)
+        self.assertEqual(usage["context_max"], 128_000)
+        self.assertEqual(usage["context_percent"], 50)
+        usage_events = [
+            frame for frame in frames if frame.get("method") == "event" and frame["params"]["type"] == "usage.update"
+        ]
+        self.assertGreaterEqual(len(usage_events), 2)
+        self.assertEqual(usage_events[0]["params"]["payload"]["context_percent"], 50)
+        self.assertEqual(usage_events[-1]["params"]["payload"]["context_used"], 64_000)
+
+        usage_rpc = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session.usage",
+                "params": {"session_id": "context-session"},
+            }
+        )
+        self.assertEqual(usage_rpc["result"]["context_max"], 128_000)
+
+    def test_kernel_budget_event_ignores_content_opt_in_payload(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = FakeRaygentSession(
+            session_id="unsafe-context-session",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            kernel_events=[
+                FakeKernelEvent(
+                    type="model.request.started",
+                    session_id="unsafe-context-session",
+                    content_policy="content_opt_in",
+                    data={
+                        "budget": {
+                            "context_window": 128_000,
+                            "input_token_count": 64_000,
+                        }
+                    },
+                )
+            ],
+        )
+        server = GatewayServer(
+            event_sink=frames.append,
+            session_manager=GatewaySessionManager(create_raygent=lambda **_kwargs: session),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "unsafe-context-session", "model": "demo-model"},
+            }
+        )
+
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": "unsafe-context-session", "text": "hello"},
+            }
+        )
+
+        self.assertFalse(
+            [
+                frame
+                for frame in frames
+                if frame.get("method") == "event" and frame["params"]["type"] == "usage.update"
+            ]
+        )
+
+    def test_session_compress_applies_raygent_compaction_result(self) -> None:
+        async def compact(messages: list[object], state: object, config: object, ctx: object) -> object:
+            self.assertEqual(len(messages), 3)
+            self.assertEqual(len(getattr(state, "messages")), 3)
+            self.assertEqual(getattr(config, "model"), "demo-model")
+            self.assertIsInstance(getattr(ctx, "abort_event"), FakeAbortEvent)
+            return SimpleNamespace(
+                boundary=SimpleNamespace(
+                    kind="autocompact",
+                    message_index=2,
+                    summary="older context summarized",
+                ),
+                compaction_usage=FakeUsageTotals(
+                    input_tokens=5,
+                    output_tokens=3,
+                    cost_status="actual",
+                    cost_source="provider_usage",
+                    cost_usd=0.01,
+                ),
+                hook_results=[],
+                messages_to_keep=[{"role": "assistant", "content": "recent answer"}],
+                post_compact_token_count=20,
+                pre_compact_token_count=100,
+                summary_messages=[{"role": "user", "content": "summary of earlier context"}],
+                true_post_compact_token_count=18,
+                user_display_message="session transcript compressed",
+            )
+
+        engine = FakeManualCompactEngine(
+            [
+                {"role": "user", "content": "old question"},
+                {"role": "assistant", "content": "old answer"},
+                {"role": "user", "content": "recent question"},
+            ],
+            usage=FakeUsageTotals(input_tokens=100, output_tokens=40, cost_usd=0.2),
+        )
+        session = FakeRaygentSession(
+            session_id="compress-session",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            ctx=SimpleNamespace(abort_event=FakeAbortEvent()),
+            deps=SimpleNamespace(reactive_compact=compact),
+            engine=engine,
+        )
+        server = GatewayServer(
+            event_sink=lambda _frame: None,
+            session_manager=GatewaySessionManager(create_raygent=lambda **_kwargs: session),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "compress-session", "model": "demo-model"},
+            }
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session.compress",
+                "params": {"session_id": "compress-session", "focus_topic": "planning"},
+            }
+        )
+
+        result = response["result"]
+        self.assertEqual(result["before_messages"], 3)
+        self.assertEqual(result["after_messages"], 2)
+        self.assertEqual(result["removed"], 1)
+        self.assertEqual(result["before_tokens"], 100)
+        self.assertEqual(result["after_tokens"], 18)
+        self.assertFalse(result["summary"]["noop"])
+        self.assertIn("focus topic", result["summary"]["note"])
+        self.assertEqual(result["usage"]["compressions"], 1)
+        self.assertEqual(result["usage"]["input"], 105)
+        self.assertEqual(result["usage"]["output"], 43)
+        self.assertEqual(result["usage"]["calls"], 1)
+        self.assertEqual(
+            engine._messages,
+            [
+                {"role": "user", "content": "summary of earlier context"},
+                {"role": "assistant", "content": "recent answer"},
+            ],
+        )
+        self.assertEqual(
+            result["messages"],
+            [
+                {"role": "user", "text": "summary of earlier context"},
+                {"role": "assistant", "text": "recent answer"},
+            ],
+        )
+        self.assertEqual(len(engine._compact_boundaries), 1)
+        self.assertEqual(len(engine.recorded_boundaries), 1)
+        self.assertEqual(engine.recorded_messages, engine._messages)
+        self.assertTrue(engine.flushed)
+
+        activated = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session.activate",
+                "params": {"session_id": "compress-session"},
+            }
+        )
+        self.assertEqual(activated["result"]["messages"], result["messages"])
+        self.assertEqual(activated["result"]["info"]["usage"]["compressions"], 1)
+
+    def test_session_compress_returns_honest_noop_when_unavailable(self) -> None:
+        session = FakeRaygentSession(
+            session_id="compress-noop",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+        )
+        server = GatewayServer(
+            event_sink=lambda _frame: None,
+            session_manager=GatewaySessionManager(create_raygent=lambda **_kwargs: session),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "compress-noop", "model": "demo-model"},
+            }
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session.compress",
+                "params": {"session_id": "compress-noop"},
+            }
+        )
+
+        self.assertTrue(response["result"]["summary"]["noop"])
+        self.assertIn("not available", response["result"]["summary"]["headline"])
+
+    def test_session_compress_busy_returns_typed_busy_error(self) -> None:
+        manager = GatewaySessionManager(
+            create_raygent=lambda **_kwargs: FakeRaygentSession(
+                session_id="compress-busy",
+                model="demo-model",
+                cwd="/tmp/raygent-tui",
+            )
+        )
+        record = manager.create_session({"session_id": "compress-busy", "model": "demo-model"})
+        record.running = True
+        server = GatewayServer(event_sink=lambda _frame: None, session_manager=manager)
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.compress",
+                "params": {"session_id": "compress-busy"},
+            }
+        )
+
+        self.assertEqual(response["error"]["code"], SESSION_BUSY_ERROR_CODE)
+        self.assertEqual(response["error"]["data"]["kind"], "session_busy")
+
+        record.running = False
+        record.checkpoint_restore_running = True
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session.compress",
+                "params": {"session_id": "compress-busy"},
+            }
+        )
+
+        self.assertEqual(response["error"]["code"], SESSION_BUSY_ERROR_CODE)
+        self.assertEqual(response["error"]["data"]["kind"], "session_busy")
+
+    def test_session_save_exports_markdown_from_transcript_store_with_redaction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = FakeTranscriptStore(
+                (
+                    SimpleNamespace(
+                        message={
+                            "role": "user",
+                            "content": "open /tmp/private-plan.md",
+                        }
+                    ),
+                    SimpleNamespace(
+                        message={
+                            "role": "assistant",
+                            "content": [
+                                {"type": "text", "text": "visible answer"},
+                                {"type": "tool_use", "input": {"token": "SECRET"}},
+                            ],
+                        }
+                    ),
+                    SimpleNamespace(
+                        message={
+                            "role": "user",
+                            "content": "header Authorization: Bearer abcdefghijklmnop",
+                        }
+                    ),
+                    SimpleNamespace(
+                        message={
+                            "role": "assistant",
+                            "content": "keys sk-proj-1234567890abcdef ghp_1234567890abcdef",
+                        }
+                    ),
+                    SimpleNamespace(
+                        message={
+                            "role": "tool",
+                            "content": "SECRET_TOOL_PAYLOAD",
+                            "name": "read_file",
+                        }
+                    ),
+                )
+            )
+            session = FakeRaygentSession(
+                session_id="export-session",
+                model="demo-model",
+                cwd=tmpdir,
+                transcript_scope=object(),
+                transcript_store=store,
+            )
+            server = GatewayServer(
+                event_sink=lambda _frame: None,
+                session_manager=GatewaySessionManager(create_raygent=lambda **_kwargs: session),
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {"session_id": "export-session", "model": "demo-model"},
+                }
+            )
+
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.save",
+                    "params": {"session_id": "export-session", "format": "markdown"},
+                }
+            )
+
+            result = response["result"]
+            path = Path(result["file"])
+            self.assertEqual(result["format"], "markdown")
+            self.assertEqual(result["message_count"], 5)
+            self.assertEqual(result["source"], "raygent_transcript")
+            self.assertTrue(path.exists())
+            content = path.read_text(encoding="utf-8")
+            self.assertIn("# Raygent Transcript Export", content)
+            self.assertIn("open [path]", content)
+            self.assertIn("visible answer", content)
+            self.assertIn("[redacted transcript message]", content)
+            self.assertIn("Tool result recorded: `read_file`", content)
+            self.assertNotIn("/tmp/private-plan.md", content)
+            self.assertNotIn("Authorization", content)
+            self.assertNotIn("Bearer abcdefghijklmnop", content)
+            self.assertNotIn("sk-proj-1234567890abcdef", content)
+            self.assertNotIn("ghp_1234567890abcdef", content)
+            self.assertNotIn("SECRET_TOOL_PAYLOAD", content)
 
     def test_prompt_forwards_stream_events_as_live_ui_frames(self) -> None:
         frames: list[dict[str, Any]] = []

@@ -160,6 +160,16 @@ _LOCAL_PATH_RE = re.compile(r"(?:~|/Users/|/private/|/tmp/|/var/|[A-Za-z]:\\)[^\
 _SECRET_MARKERS = frozenset(
     {"api_key", "apikey", "credential", "password", "secret", "token"}
 )
+_SECRET_VALUE_RE = re.compile(
+    r"(?i)(?:"
+    r"\bsk-(?:proj-)?[A-Za-z0-9_-]{8,}\b"
+    r"|\bgh[pousr]_[A-Za-z0-9_]{8,}\b"
+    r"|\bgithub_pat_[A-Za-z0-9_]{16,}\b"
+    r"|\b(?:authorization\s*:\s*)?bearer\s+[A-Za-z0-9._~+/=-]{8,}\b"
+    r"|\bAKIA[0-9A-Z]{12,}\b"
+    r"|\bAIza[0-9A-Za-z_-]{20,}\b"
+    r")"
+)
 
 
 @dataclass(frozen=True)
@@ -216,9 +226,11 @@ class GatewaySessionRecord:
     catalog_enabled: bool = False
     checkpoint_service: object | None = None
     checkpoint_restore_running: bool = False
+    session_operation_running: bool = False
     usage: dict[str, Any] | None = None
     usage_call_count: int = 0
     last_result_subtype: str | None = None
+    compressions: int = 0
 
 
 @dataclass(frozen=True)
@@ -534,6 +546,11 @@ class GatewaySessionManager:
                 raise GatewaySessionBusyError(
                     "RaygentSession already has an active turn; wait for the "
                     "current run to finish before submitting another prompt."
+                )
+            if record.session_operation_running:
+                raise GatewaySessionBusyError(
+                    "RaygentSession has an active session operation; wait for "
+                    "it to finish before submitting another prompt."
                 )
             if record.checkpoint_restore_running:
                 raise RuntimeError("session has a checkpoint restore in progress")
@@ -865,6 +882,173 @@ class GatewaySessionManager:
         with self._lock:
             record = self._record_for(_non_empty_str(params.get("session_id")))
             return _usage_response_payload(record)
+
+    def compress(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        focus_topic = _non_empty_str(params.get("focus_topic"))
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+            if record.running:
+                raise GatewaySessionBusyError(
+                    "RaygentSession already has an active turn; wait for the "
+                    "current run to finish before compacting the session."
+                )
+            if record.session_operation_running:
+                raise GatewaySessionBusyError(
+                    "RaygentSession already has an active session operation."
+                )
+            if record.checkpoint_restore_running:
+                raise GatewaySessionBusyError("session has a checkpoint restore in progress")
+            record.session_operation_running = True
+        try:
+            return self._compress_record(record, focus_topic=focus_topic)
+        finally:
+            with self._lock:
+                record.session_operation_running = False
+                record.last_active_at = time.time()
+
+    def save(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        export_format = (_non_empty_str(params.get("format")) or "markdown").lower()
+        if export_format not in {"markdown", "md"}:
+            raise ValueError("only markdown transcript export is supported")
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        return _export_record_markdown(record)
+
+    def record_context_usage_event(
+        self, event: object
+    ) -> tuple[str, dict[str, Any]] | None:
+        update = _context_usage_payload_from_kernel_event(event)
+        if update is None:
+            return None
+        session_id = _non_empty_str(_field_value(event, "session_id"))
+        if session_id is None:
+            return None
+        with self._lock:
+            record = self._sessions.get(session_id)
+            if record is None:
+                return None
+            usage = _apply_record_usage_update(record, update)
+            return record.session_id, usage
+
+    def _compress_record(
+        self,
+        record: GatewaySessionRecord,
+        *,
+        focus_topic: str | None,
+    ) -> dict[str, Any]:
+        engine = getattr(record.session, "engine", None)
+        deps = getattr(record.session, "deps", None)
+        config = getattr(record.session, "config", None)
+        ctx = getattr(record.session, "ctx", None)
+        compactor = getattr(deps, "reactive_compact", None)
+        messages = list(getattr(engine, "_messages", ()) or ())
+        before_messages = len(messages)
+        if engine is None or deps is None or config is None or ctx is None or not callable(compactor):
+            return _compress_noop_response(
+                record,
+                "manual compaction is not available for this Raygent session",
+                note="Raygent did not expose the advanced compaction handles this session.",
+                before_messages=before_messages,
+                focus_topic=focus_topic,
+            )
+        if before_messages < 2:
+            return _compress_noop_response(
+                record,
+                "nothing to compress yet",
+                before_messages=before_messages,
+                focus_topic=focus_topic,
+            )
+
+        try:
+            result = _run_blocking(
+                compactor(
+                    list(messages),
+                    _manual_compaction_state(engine, messages),
+                    config,
+                    ctx,
+                )
+            )
+        except Exception as exc:
+            return _compress_noop_response(
+                record,
+                "manual compaction did not run",
+                note=_safe_transcript_text(str(exc)) or type(exc).__name__,
+                before_messages=before_messages,
+                focus_topic=focus_topic,
+            )
+        if result is None:
+            return _compress_noop_response(
+                record,
+                "manual compaction is unavailable",
+                note="Raygent did not return a compaction result; compaction may be disabled for this session.",
+                before_messages=before_messages,
+                focus_topic=focus_topic,
+            )
+
+        post_messages = _post_compact_messages(result)
+        if not post_messages:
+            return _compress_noop_response(
+                record,
+                "manual compaction produced no retained messages",
+                before_messages=before_messages,
+                focus_topic=focus_topic,
+            )
+
+        _apply_manual_compaction_to_engine(engine, result, post_messages)
+        rows = [
+            row
+            for row in (_visible_transcript_row(message) for message in post_messages)
+            if row is not None
+        ]
+        with self._lock:
+            record.messages = rows[-_MAX_LIVE_TRANSCRIPT_MESSAGES:]
+            record.message_count_base = 0
+            record.message_count = len(record.messages)
+            if record.messages:
+                record.preview = _session_preview(record)
+            record.compressions += 1
+            usage = _usage_payload_after_compaction(record, engine, result)
+            record.last_active_at = time.time()
+            info = _activation_payload(record)["info"]
+
+        before_tokens = _optional_int(_field_value(result, "pre_compact_token_count"))
+        after_tokens = (
+            _optional_int(_field_value(result, "true_post_compact_token_count"))
+            or _optional_int(_field_value(result, "post_compact_token_count"))
+        )
+        token_line = None
+        if before_tokens is not None and after_tokens is not None:
+            token_line = f"{before_tokens:,} -> {after_tokens:,} tokens"
+        note = (
+            "focus topic is recorded as operator context only; Raygent's current "
+            "manual compactor does not accept a focus-topic parameter."
+            if focus_topic
+            else None
+        )
+        headline = (
+            _non_empty_str(_field_value(result, "user_display_message"))
+            or _non_empty_str(_field_value(_field_value(result, "boundary"), "summary"))
+            or "session transcript compressed"
+        )
+        return {
+            "after_messages": len(post_messages),
+            "after_tokens": after_tokens,
+            "before_messages": before_messages,
+            "before_tokens": before_tokens,
+            "info": info,
+            "messages": [dict(row) for row in record.messages],
+            "removed": max(before_messages - len(post_messages), 0),
+            "session_id": record.session_id,
+            "summary": {
+                "headline": headline,
+                "noop": False,
+                "note": note,
+                "token_line": token_line,
+            },
+            "usage": usage,
+        }
 
     def rollback_list(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
@@ -1283,6 +1467,7 @@ def _update_record_usage(
         payload["cost_source"] = cost_source
     if record.last_result_subtype is not None:
         payload["last_result_subtype"] = record.last_result_subtype
+    _carry_record_usage_fields(record, payload)
     _add_budget_config_payload(payload, record)
 
     record.usage = payload
@@ -1311,8 +1496,351 @@ def _usage_response_payload(record: GatewaySessionRecord) -> dict[str, Any]:
         payload["budget_exceeded"] = record.last_result_subtype == "error_max_budget_usd"
     else:
         payload.setdefault("budget_exceeded", False)
+    _carry_record_usage_fields(record, payload)
     _add_budget_config_payload(payload, record)
     return payload
+
+
+def _apply_record_usage_update(
+    record: GatewaySessionRecord,
+    update: Mapping[str, Any],
+) -> dict[str, Any]:
+    payload = _usage_response_payload(record)
+    for key, value in update.items():
+        if value is not None:
+            payload[key] = value
+    _carry_record_usage_fields(record, payload)
+    _add_budget_config_payload(payload, record)
+    record.usage = payload
+    record.info = replace(record.info, usage=payload)
+    return dict(payload)
+
+
+def _carry_record_usage_fields(
+    record: GatewaySessionRecord,
+    payload: dict[str, Any],
+) -> None:
+    current = record.usage or {}
+    for key in ("context_max", "context_percent", "context_used"):
+        if key in current and key not in payload:
+            payload[key] = current[key]
+    if record.compressions > 0:
+        payload["compressions"] = record.compressions
+
+
+def _context_usage_payload_from_kernel_event(event: object) -> dict[str, int] | None:
+    if _field_value(event, "type") != "model.request.started":
+        return None
+    policy = _non_empty_str(_field_value(event, "content_policy")) or "metadata_only"
+    if policy not in {"metadata_only", "redacted"}:
+        return None
+    data = _field_value(event, "data")
+    if not isinstance(data, Mapping):
+        return None
+    budget = data.get("budget")
+    if not isinstance(budget, Mapping):
+        return None
+    context_max = _optional_int(budget.get("context_window"))
+    context_used = _optional_int(budget.get("input_token_count"))
+    if context_max is None or context_max <= 0 or context_used is None or context_used < 0:
+        return None
+    return {
+        "context_max": context_max,
+        "context_percent": round((context_used / context_max) * 100),
+        "context_used": context_used,
+    }
+
+
+def _compress_noop_response(
+    record: GatewaySessionRecord,
+    headline: str,
+    *,
+    before_messages: int,
+    focus_topic: str | None = None,
+    note: str | None = None,
+) -> dict[str, Any]:
+    usage = _usage_response_payload(record)
+    if focus_topic and note is None:
+        note = "focus topic was not used because no compaction ran."
+    return {
+        "after_messages": before_messages,
+        "before_messages": before_messages,
+        "info": _activation_payload(record)["info"],
+        "messages": [dict(row) for row in record.messages],
+        "removed": 0,
+        "session_id": record.session_id,
+        "summary": {
+            "headline": headline,
+            "noop": True,
+            "note": note,
+            "token_line": None,
+        },
+        "usage": usage,
+    }
+
+
+def _manual_compaction_state(engine: object, messages: list[object]) -> object:
+    try:
+        state_module = importlib.import_module("raygent_harness.core.state")
+        state_type = getattr(state_module, "State")
+        return state_type(
+            messages=list(messages),
+            usage=getattr(engine, "_total_usage", None),
+            compact_boundaries=tuple(getattr(engine, "_compact_boundaries", ()) or ()),
+        )
+    except Exception:
+        return SimpleNamespace(
+            messages=list(messages),
+            error_watermark=SimpleNamespace(tried_reduce_context=False),
+            compact_boundaries=tuple(getattr(engine, "_compact_boundaries", ()) or ()),
+        )
+
+
+def _post_compact_messages(result: object) -> list[object]:
+    try:
+        compact_models = importlib.import_module("raygent_harness.services.compact.models")
+        build_post_compact_messages = getattr(compact_models, "build_post_compact_messages")
+        return list(build_post_compact_messages(result))
+    except Exception:
+        return [
+            *list(_field_value(result, "summary_messages") or ()),
+            *list(_field_value(result, "messages_to_keep") or ()),
+            *list(_field_value(result, "attachments") or ()),
+            *list(_field_value(result, "hook_results") or ()),
+        ]
+
+
+def _apply_manual_compaction_to_engine(
+    engine: object,
+    result: object,
+    post_messages: list[object],
+) -> None:
+    boundary_event = _field_value(result, "boundary")
+    if boundary_event is not None:
+        compact_boundary = _compact_boundary_from_result(boundary_event)
+        if compact_boundary is not None:
+            existing = tuple(getattr(engine, "_compact_boundaries", ()) or ())
+            setattr(engine, "_compact_boundaries", (*existing, compact_boundary))
+        record_boundary = getattr(engine, "_record_compact_boundary", None)
+        if callable(record_boundary):
+            _run_blocking(record_boundary(boundary_event))
+
+    setattr(engine, "_messages", list(post_messages))
+    track_usage = getattr(engine, "_track_usage", None)
+    compaction_usage = _field_value(result, "compaction_usage")
+    if callable(track_usage) and compaction_usage is not None:
+        track_usage(compaction_usage)
+
+    record_message = getattr(engine, "_record_transcript_message", None)
+    if callable(record_message):
+        for message in post_messages:
+            _run_blocking(record_message(message))
+    flush = getattr(engine, "_flush_transcript_store", None)
+    if callable(flush):
+        _run_blocking(flush())
+
+
+def _compact_boundary_from_result(boundary_event: object) -> object | None:
+    try:
+        state_module = importlib.import_module("raygent_harness.core.state")
+        compact_boundary_type = getattr(state_module, "CompactBoundary")
+        return compact_boundary_type(
+            message_index=_optional_int(_field_value(boundary_event, "message_index")) or 0,
+            kind=_non_empty_str(_field_value(boundary_event, "kind")) or "autocompact",
+            summary=_non_empty_str(_field_value(boundary_event, "summary")) or "",
+        )
+    except Exception:
+        return None
+
+
+def _usage_payload_after_compaction(
+    record: GatewaySessionRecord,
+    engine: object,
+    result: object,
+) -> dict[str, Any]:
+    compaction_usage = _field_value(result, "compaction_usage")
+    if compaction_usage is not None:
+        record.usage_call_count += 1
+    total_usage = getattr(engine, "_total_usage", None) or compaction_usage
+    if total_usage is None:
+        return _apply_record_usage_update(record, {})
+    payload = _usage_payload_from_totals(record, total_usage)
+    _carry_record_usage_fields(record, payload)
+    _add_budget_config_payload(payload, record)
+    record.usage = payload
+    record.info = replace(record.info, usage=payload)
+    return dict(payload)
+
+
+def _usage_payload_from_totals(
+    record: GatewaySessionRecord,
+    usage: object,
+) -> dict[str, Any]:
+    input_tokens = max(0, _optional_int(_field_value(usage, "input_tokens")) or 0)
+    output_tokens = max(0, _optional_int(_field_value(usage, "output_tokens")) or 0)
+    cache_write_tokens = max(
+        0,
+        _optional_int(_field_value(usage, "cache_creation_input_tokens")) or 0,
+    )
+    cache_read_tokens = max(
+        0,
+        _optional_int(_field_value(usage, "cache_read_input_tokens")) or 0,
+    )
+    payload: dict[str, Any] = {
+        "budget_exceeded": record.last_result_subtype == "error_max_budget_usd",
+        "cache_read": cache_read_tokens,
+        "cache_write": cache_write_tokens,
+        "calls": record.usage_call_count,
+        "input": input_tokens,
+        "model": record.info.model,
+        "output": output_tokens,
+        "total": input_tokens + output_tokens + cache_write_tokens + cache_read_tokens,
+    }
+    cost_usd = _optional_float(_field_value(usage, "cost_usd"))
+    cost_status = _non_empty_str(_field_value(usage, "cost_status"))
+    cost_source = _non_empty_str(_field_value(usage, "cost_source"))
+    if cost_usd is not None:
+        payload["cost_usd"] = cost_usd
+    if cost_status is not None:
+        payload["cost_status"] = cost_status
+    if cost_source is not None:
+        payload["cost_source"] = cost_source
+    if record.last_result_subtype is not None:
+        payload["last_result_subtype"] = record.last_result_subtype
+    return payload
+
+
+def _export_record_markdown(record: GatewaySessionRecord) -> dict[str, Any]:
+    rows, warnings, source = _export_transcript_rows(record)
+    path = _default_markdown_export_path(record)
+    body = _render_markdown_export(record, rows, warnings=warnings, source=source)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    return {
+        "file": str(path),
+        "format": "markdown",
+        "message_count": len(rows),
+        "source": source,
+        "warnings": warnings,
+    }
+
+
+def _export_transcript_rows(
+    record: GatewaySessionRecord,
+) -> tuple[list[dict[str, str]], list[str], str]:
+    warnings: list[str] = []
+    store = getattr(record.session, "transcript_store", None)
+    scope = getattr(record.session, "transcript_scope", None)
+    if store is not None and scope is not None:
+        try:
+            if callable(getattr(store, "read_result", None)):
+                result = _run_blocking(store.read_result(scope))
+                entries = tuple(getattr(result, "entries", ()) or ())
+                warnings.extend(
+                    _safe_export_warning(item)
+                    for item in tuple(getattr(result, "warnings", ()) or ())
+                    if _safe_export_warning(item)
+                )
+            else:
+                entries = tuple(_run_blocking(store.read_entries(scope)))
+            rows = _rows_from_transcript_entries(entries)
+            if rows:
+                return rows, warnings, "raygent_transcript"
+        except Exception as exc:
+            warning = _safe_export_warning(f"transcript store export failed: {exc}")
+            if warning:
+                warnings.append(warning)
+    rows = [_safe_live_export_row(row) for row in record.messages]
+    return [row for row in rows if row is not None], warnings, "live_record"
+
+
+def _rows_from_transcript_entries(entries: tuple[object, ...]) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for entry in entries:
+        row = _visible_transcript_row(_field_value(entry, "message"))
+        if row is not None:
+            rows.append(row)
+    return rows
+
+
+def _safe_live_export_row(row: Mapping[str, Any]) -> dict[str, str] | None:
+    role = _non_empty_str(row.get("role"))
+    if role not in {"assistant", "system", "tool", "user"}:
+        return None
+    if role == "tool":
+        return {
+            "context": "tool result recorded",
+            "name": _non_empty_str(row.get("name")) or "tool",
+            "role": "tool",
+        }
+    text = _safe_transcript_text(str(row.get("text") or ""))
+    if not text:
+        return None
+    return {"role": role, "text": text}
+
+
+def _default_markdown_export_path(record: GatewaySessionRecord) -> Path:
+    cwd = Path(record.info.cwd or ".").expanduser()
+    name = _safe_filename_component(record.session_id)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return cwd / ".raygent" / "tui" / "exports" / f"{name}-{stamp}.md"
+
+
+def _render_markdown_export(
+    record: GatewaySessionRecord,
+    rows: list[dict[str, str]],
+    *,
+    warnings: list[str],
+    source: str,
+) -> str:
+    exported_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    lines = [
+        "# Raygent Transcript Export",
+        "",
+        f"- Session: `{_markdown_inline(record.session_id)}`",
+        f"- Model: `{_markdown_inline(record.info.model)}`",
+        f"- Source: `{_markdown_inline(source)}`",
+        f"- Exported: {exported_at}",
+    ]
+    if record.info.cwd:
+        lines.append(f"- Workspace: `{_markdown_inline(_safe_transcript_text(record.info.cwd))}`")
+    lines.extend(["", "## Conversation", ""])
+    if not rows:
+        lines.extend(["No transcript messages available.", ""])
+    for index, row in enumerate(rows, start=1):
+        role = row.get("role", "system")
+        label = {
+            "assistant": "Raygent",
+            "system": "System",
+            "tool": "Tool",
+            "user": "User",
+        }.get(role, "Message")
+        lines.extend([f"### {index}. {label}", ""])
+        if role == "tool":
+            tool_name = _markdown_inline(row.get("name") or "tool")
+            text = f"Tool result recorded: `{tool_name}`"
+        else:
+            text = row.get("text") or ""
+        lines.extend([text, ""])
+    if warnings:
+        lines.extend(["## Warnings", ""])
+        for warning in warnings:
+            lines.append(f"- {warning}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _safe_filename_component(value: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip(".-")
+    return safe or f"session-{uuid.uuid4().hex[:8]}"
+
+
+def _markdown_inline(value: str) -> str:
+    return value.replace("`", "'")
+
+
+def _safe_export_warning(value: object) -> str:
+    return _safe_transcript_text(str(value))[:300]
 
 
 def _add_budget_config_payload(
@@ -2225,12 +2753,18 @@ def _safe_transcript_text(value: str) -> str:
     if not text:
         return ""
     text = _LOCAL_PATH_RE.sub("[path]", text)
-    lowered = text.casefold()
-    if any(marker in lowered for marker in _SECRET_MARKERS):
+    if _contains_secret_like_text(text):
         return "[redacted transcript message]"
     if len(text) > _MAX_HYDRATED_MESSAGE_CHARS:
         return text[: _MAX_HYDRATED_MESSAGE_CHARS - 1].rstrip() + "…"
     return text
+
+
+def _contains_secret_like_text(value: str) -> bool:
+    lowered = value.casefold()
+    return any(marker in lowered for marker in _SECRET_MARKERS) or bool(
+        _SECRET_VALUE_RE.search(value)
+    )
 
 
 def _recovery_unavailable_message(plan: SessionRecoveryPlan) -> str:
@@ -2255,8 +2789,7 @@ def _catalog_warning_text(value: str) -> str:
     text = " ".join(str(value).split())
     if _LOCAL_PATH_RE.search(text):
         text = _LOCAL_PATH_RE.sub("[path]", text)
-    lowered = text.casefold()
-    if any(marker in lowered for marker in _SECRET_MARKERS):
+    if _contains_secret_like_text(text):
         return "session catalog warning redacted"
     return text[:300]
 
@@ -2446,8 +2979,7 @@ def _bounded_descriptor(descriptor: Mapping[str, Any]) -> dict[str, Any]:
 
 def _safe_descriptor_text(value: str) -> str:
     text = " ".join(value.split())
-    lowered = text.casefold()
-    if any(marker in lowered for marker in _SECRET_MARKERS):
+    if _contains_secret_like_text(text):
         return "preset requires additional configuration"
     if _LOCAL_PATH_RE.search(text):
         return "preset requires additional local configuration"

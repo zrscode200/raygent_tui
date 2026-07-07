@@ -61,10 +61,12 @@ CORE_CHAT_CAPABILITIES = [
     "permission.saved_rules",
     "checkpoint.rollback",
     "session.usage",
+    "session.compaction",
+    "session.export_markdown",
     "completion.slash",
     "input.drop_detection",
 ]
-_LONG_HANDLER_METHODS = frozenset({"session.prompt", "prompt.submit"})
+_LONG_HANDLER_METHODS = frozenset({"session.compress", "session.prompt", "prompt.submit"})
 _MAX_PATH_COMPLETIONS = 30
 _MAX_SLASH_COMPLETIONS = 30
 _MAX_ERROR_MESSAGE_CHARS = 500
@@ -699,6 +701,12 @@ class GatewayServer:
         if method == "session.usage":
             return self._session_manager.usage(params)
 
+        if method == "session.compress":
+            return self._session_manager.compress(params)
+
+        if method == "session.save":
+            return self._session_manager.save(params)
+
         if method == "model.options":
             return self._session_manager.model_options(params)
 
@@ -786,6 +794,10 @@ class GatewayServer:
             self._emit(event.type, event.payload, session_id=event.session_id)
 
     def _handle_kernel_event(self, event: object) -> None:
+        context_usage = self._session_manager.record_context_usage_event(event)
+        if context_usage is not None:
+            session_id, payload = context_usage
+            self._emit("usage.update", payload, session_id=session_id)
         for mapped in kernel_event_to_ui_events(event):
             self._emit(mapped.type, mapped.payload, session_id=mapped.session_id)
 

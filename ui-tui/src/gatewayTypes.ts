@@ -372,6 +372,10 @@ export interface SessionTitleResponse {
 
 export interface SessionSaveResponse {
   file?: string
+  format?: string
+  message_count?: number
+  source?: string
+  warnings?: string[]
 }
 
 export interface SessionUndoResponse {

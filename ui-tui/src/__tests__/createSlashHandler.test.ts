@@ -170,6 +170,10 @@ describe('createSlashHandler', () => {
         cache_read: 30,
         cache_write: 10,
         calls: 2,
+        compressions: 1,
+        context_max: 128000,
+        context_percent: 50,
+        context_used: 64000,
         cost_source: 'provider_usage',
         cost_status: 'actual',
         cost_usd: 0.1234,
@@ -197,9 +201,15 @@ describe('createSlashHandler', () => {
     expect(rows).toContainEqual(['Budget max turns', '12'])
     expect(rows).toContainEqual(['Budget max spend', '$2.5000'])
     expect(rows).toContainEqual(['Budget state', 'exceeded'])
+    expect(sections).toContainEqual({ text: 'Context: 64,000 / 128,000 (50%)' })
+    expect(sections).toContainEqual({ text: 'Compressions: 1' })
     expect(getUiState().usage).toMatchObject({
       budget_exceeded: true,
       calls: 2,
+      compressions: 1,
+      context_max: 128000,
+      context_percent: 50,
+      context_used: 64000,
       cost_source: 'provider_usage',
       cost_status: 'actual',
       cost_usd: 0.1234,
@@ -233,6 +243,34 @@ describe('createSlashHandler', () => {
     const rows = ctx.transcript.panel.mock.calls[0]![1][0].rows
     expect(rows).toContainEqual(['Cost', 'unknown'])
     expect(rows).toContainEqual(['Budget max turns', '100'])
+    expect(ctx.transcript.sys).not.toHaveBeenCalledWith('no API calls yet')
+  })
+
+  it('renders /usage context facts even before calls are counted', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        calls: 0,
+        context_max: 200000,
+        context_percent: 25,
+        context_used: 50000,
+        input: 0,
+        model: 'demo-model',
+        output: 0,
+        total: 0
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/usage')).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.panel).toHaveBeenCalled()
+    })
+
+    expect(ctx.transcript.panel.mock.calls[0]![1]).toContainEqual({
+      text: 'Context: 50,000 / 200,000 (25%)'
+    })
     expect(ctx.transcript.sys).not.toHaveBeenCalledWith('no API calls yet')
   })
 
@@ -639,6 +677,43 @@ describe('createSlashHandler', () => {
       expect(ctx.transcript.sys).toHaveBeenCalledWith('branched → branch title')
     })
     expect(ctx.transcript.setHistoryItems).not.toHaveBeenCalled()
+  })
+
+  it('/compress applies returned transcript rows, session info, and usage', async () => {
+    patchUiState({ sid: 'sid-parent', usage: { calls: 1, input: 10, output: 5, total: 15 } })
+    const info = { model: 'demo-model', session_id: 'sid-parent' }
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        info,
+        messages: [
+          { role: 'user', text: 'summary of earlier context' },
+          { role: 'assistant', text: 'recent answer' }
+        ],
+        removed: 4,
+        summary: {
+          headline: 'session transcript compressed',
+          note: 'focus topic is operator context only',
+          token_line: '10,000 -> 2,000 tokens'
+        },
+        usage: { calls: 2, compressions: 1, input: 100, output: 40, total: 140 }
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/compress plan handoff')).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('session.compress', {
+      focus_topic: 'plan handoff',
+      session_id: 'sid-parent'
+    })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.setHistoryItems).toHaveBeenCalled()
+    })
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('✓ session transcript compressed')
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('  10,000 -> 2,000 tokens')
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('  focus topic is operator context only')
+    expect(getUiState().info).toEqual(info)
+    expect(getUiState().usage).toMatchObject({ calls: 2, compressions: 1, total: 140 })
   })
 
   // Regressions from Copilot review on #19835: /voice output + frontend
@@ -1205,34 +1280,26 @@ describe('createSlashHandler', () => {
     expect(ctx.transcript.sys).toHaveBeenCalledWith('no conversation yet')
   })
 
-  it('/save forwards to session.save RPC and reports the returned file', async () => {
+  it('/save forwards to Markdown session.save RPC and reports the returned file', async () => {
     patchUiState({ sid: 'sid-abc' })
 
-    const rpc = vi.fn(() => Promise.resolve({ file: '/tmp/raygent_conversation_test.json' }))
+    const rpc = vi.fn(() => Promise.resolve({ file: '/tmp/raygent_transcript_test.md', format: 'markdown' }))
 
     const ctx = buildCtx({
-      gateway: { ...buildGateway(), rpc },
-      local: {
-        ...buildLocal(),
-        getHistoryItems: vi.fn(() => [
-          { role: 'system', text: 'intro' },
-          { role: 'user', text: 'hello' },
-          { role: 'assistant', text: 'hi there' }
-        ])
-      }
+      gateway: { ...buildGateway(), rpc }
     })
 
     createSlashHandler(ctx)('/save')
 
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
-    expect(rpc).toHaveBeenCalledWith('session.save', { session_id: 'sid-abc' })
+    expect(rpc).toHaveBeenCalledWith('session.save', { format: 'markdown', session_id: 'sid-abc' })
 
     await vi.waitFor(() => {
-      expect(ctx.transcript.sys).toHaveBeenCalledWith('conversation saved to: /tmp/raygent_conversation_test.json')
+      expect(ctx.transcript.sys).toHaveBeenCalledWith('transcript exported to: /tmp/raygent_transcript_test.md')
     })
   })
 
-  it('/save reports empty state without calling the RPC or slash worker', () => {
+  it('/save without an active session tells the user instead of hitting the RPC', () => {
     const rpc = vi.fn(() => Promise.resolve({}))
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
@@ -1240,10 +1307,10 @@ describe('createSlashHandler', () => {
 
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
     expect(rpc).not.toHaveBeenCalled()
-    expect(ctx.transcript.sys).toHaveBeenCalledWith('no conversation yet')
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('no active session — nothing to save')
   })
 
-  it('/save without an active session tells the user instead of hitting the RPC', () => {
+  it('/save without an active session still does not inspect visible history as export truth', () => {
     // sid stays null (default) but there IS visible conversation
     const rpc = vi.fn(() => Promise.resolve({}))
 

@@ -183,6 +183,16 @@ Session lifecycle:
 - `session.delete`, which refuses live sessions and removes non-live TUI catalog
   rows;
 - `session.title`;
+- `session.usage`, returning Raygent usage/cost/budget facts plus context-meter
+  fields when the gateway has received safe model-request budget metadata;
+- `session.compress`, applying Raygent-owned `CompactionResult` data to an idle
+  live session when Raygent's advanced compaction handles are available. Busy
+  sessions return the typed busy error; unavailable compaction returns an
+  explicit no-op response;
+- `session.save`, exporting the current Raygent transcript to Markdown. The
+  gateway reads Raygent transcript-store rows when available, falls back to
+  bounded live rows, redacts local paths and secret-like content, and does not
+  include raw tool/provider payloads;
 - `session.interrupt`;
 - `session.abort`.
 
