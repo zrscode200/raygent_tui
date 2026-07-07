@@ -6289,6 +6289,120 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertGreaterEqual(match_row["search_match_count"], 1)
         self.assertIn("needle", match_row["search_matches"][0]["snippet"])
 
+    def test_session_activity_pages_bounded_runtime_events(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_runtime_events(
+                root,
+                "activity-session",
+                (
+                    _runtime_event(
+                        1,
+                        "activity-session",
+                        "runtime-1",
+                        "model.stream_started",
+                        payload={
+                            "effective_model": "model-a",
+                            "provider_payload": {"secret": "TOKEN=not-for-ui"},
+                        },
+                    ),
+                    _runtime_event(
+                        2,
+                        "activity-session",
+                        "runtime-1",
+                        "tool.started",
+                        payload={
+                            "path": "/tmp/not-for-display",
+                            "tool_input": {"command": "cat /tmp/secret"},
+                            "tool_name": "Bash",
+                            "tool_use_id": "toolu_1",
+                        },
+                    ),
+                    _runtime_event(
+                        3,
+                        "activity-session",
+                        "runtime-1",
+                        "terminal",
+                        payload={
+                            "reason": "completed",
+                            "usage": {
+                                "cost_status": "actual",
+                                "cost_usd": 0.25,
+                                "input_tokens": 10,
+                                "output_tokens": 3,
+                            },
+                        },
+                    ),
+                ),
+            )
+            server = GatewayServer()
+
+            first = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.activity",
+                    "params": {
+                        "cwd": str(root),
+                        "limit": 2,
+                        "session_id": "activity-session",
+                    },
+                }
+            )
+            second = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.activity",
+                    "params": {
+                        "after_sequence": first["result"]["last_sequence"],
+                        "cwd": str(root),
+                        "limit": 2,
+                        "session_id": "activity-session",
+                    },
+                }
+            )
+
+        rows = first["result"]["events"]
+        self.assertEqual([row["sequence"] for row in rows], [1, 2])
+        self.assertTrue(first["result"]["truncated"])
+        self.assertEqual(first["result"]["last_sequence"], 2)
+        self.assertEqual(rows[0]["payload"]["effective_model"], "model-a")
+        self.assertNotIn("provider_payload", rows[0]["payload"])
+        self.assertEqual(rows[1]["payload"]["tool_name"], "Bash")
+        self.assertEqual(rows[1]["payload"]["tool_use_id"], "toolu_1")
+        self.assertNotIn("tool_input", rows[1]["payload"])
+        self.assertNotIn("path", rows[1]["payload"])
+        self.assertNotIn("/tmp/not-for-display", json.dumps(first["result"]))
+
+        [terminal] = second["result"]["events"]
+        self.assertFalse(second["result"]["truncated"])
+        self.assertEqual(terminal["kind"], "terminal")
+        self.assertEqual(terminal["payload"]["reason"], "completed")
+        self.assertEqual(terminal["payload"]["usage"]["input_tokens"], 10)
+        self.assertEqual(terminal["payload"]["usage"]["output_tokens"], 3)
+
+    def test_session_activity_reports_bounded_warning_for_malformed_events(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            path = root / ".raygent" / "runtime-events" / "broken-session.jsonl"
+            path.parent.mkdir(parents=True)
+            path.write_text("{not-json token=secret}\n", encoding="utf-8")
+            server = GatewayServer()
+
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.activity",
+                    "params": {"cwd": str(root), "session_id": "broken-session"},
+                }
+            )
+
+        self.assertEqual(response["result"]["events"], [])
+        self.assertIn("session activity unavailable", response["result"]["warning"])
+        self.assertNotIn("token=secret", response["result"]["warning"])
+
     def test_session_list_marks_index_only_main_rows_read_only(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)

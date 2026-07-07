@@ -144,6 +144,14 @@ transcript-hydration arc:
   availability, and Raygent tool lifecycle events are live today.
 - Compact-boundary and metadata-only kernel activity render as turn Activity
   detail, not main-chat transcript log spam.
+- `session.activity` and `/activity [session-id]` provide a bounded durable
+  "what happened" view over Raygent-owned runtime-event rows without exposing
+  raw provider payloads, tool inputs/results, local paths, env, or secrets.
+- `/skin` lists local theme choices and `/terminal-setup` remains the local
+  keymap surface for IDE terminal multiline and undo/redo bindings.
+- Long-running tool hints remain in-app Activity messages. OS/system completion
+  notifications are intentionally staged until there is an explicit operator
+  permission path for external notification delivery.
 - The rendering mapper displays only explicit `type: "text"` assistant content
   blocks; typeless blocks stay hidden by default.
 - The UI event contract accepts `tool.progress` with optional `tool_id` and

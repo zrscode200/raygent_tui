@@ -197,6 +197,8 @@ Session lifecycle:
 - `session.active_list`;
 - `session.activate`;
 - `session.list`, returning workspace catalog rows for the selected cwd;
+- `session.activity`, returning bounded, cursor-pageable Raygent runtime-event
+  rows for a selected session from `.raygent/runtime-events`;
 - `session.most_recent`, reflecting only current live gateway state;
 - `session.resume`, which activates an already-live session or explicitly
   recovers an eligible catalog-only row into a new replay-backed Raygent
@@ -293,6 +295,13 @@ Current staged support is:
 Compact-boundary events use `kind: "compressing"` and metadata-only kernel
 events use `kind: "activity"`. The Ink client routes those rows into turn
 Activity rather than main-chat transcript `sys(...)` lines.
+
+`session.activity` is the durable activity view. It reads Raygent-owned
+runtime-event storage by `session_id` plus optional `agent_id` and
+`runtime_session_id`, supports `after_sequence` and `limit`, and returns
+redacted activity rows rather than raw event JSON. It must not expose provider
+payloads, hidden reasoning, tool inputs/results, file contents, raw env, raw
+local paths, or secret-like values.
 
 The Ink client still contains handlers for richer Hermes-seeded events such as
 reasoning text, approvals, clarify prompts, and background tasks.

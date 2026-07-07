@@ -469,12 +469,15 @@ Useful slash commands:
 /compress
 /save
 /usage
+/activity [session-id]
 /artifacts
 /artifact <id> [--offset n] [--bytes n]
 /queue list
 /queue drop <n>
 /queue clear
 /editor
+/skin [default|light|dark]
+/terminal-setup [auto|vscode|cursor|windsurf]
 /redraw
 ```
 
@@ -486,6 +489,15 @@ compact, it returns an explicit no-op instead of inventing a summary.
 artifacts for the active session. `/artifact <id>` opens one listed artifact;
 task output reads are bounded and pageable, and checkpoint artifacts reuse the
 same read-only diff preview path as `/rollback diff`.
+`/activity [session-id]` opens a bounded durable activity page over
+Raygent-owned runtime-event rows. It is for "what happened" inspection after or
+outside a turn; live streaming status still appears in the turn Activity lane.
+`/skin` lists local skin choices and `/skin <name>` applies one through the
+gateway display config path. `/terminal-setup` is the keymap surface for IDE
+terminal multiline and undo/redo bindings.
+Long-running tool hints stay inside the Activity lane. OS/system completion
+notifications are not enabled by default and remain staged until there is an
+explicit operator permission path for external notification delivery.
 
 Workspace skills, when enabled by the current workspace profile, appear in
 `/help` as additional slash commands named after the skill, such as

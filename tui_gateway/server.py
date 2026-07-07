@@ -687,6 +687,9 @@ class GatewayServer:
         if method == "session.list":
             return self._session_manager.list_sessions(params)
 
+        if method == "session.activity":
+            return self._session_manager.activity(params)
+
         if method == "session.most_recent":
             return self._session_manager.most_recent(params)
 

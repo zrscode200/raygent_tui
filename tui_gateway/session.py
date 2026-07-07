@@ -114,6 +114,47 @@ _MAX_ARTIFACT_OUTPUT_CHARS = 20_000
 _MAX_SPAWN_TREE_SNAPSHOTS = 100
 _MAX_SPAWN_TREE_SUBAGENTS = 200
 _MAX_SPAWN_TREE_TEXT = 2_000
+_MAX_ACTIVITY_ROWS = 200
+_DEFAULT_ACTIVITY_ROWS = 80
+_MAX_ACTIVITY_LABEL_CHARS = 160
+_MAX_ACTIVITY_PAYLOAD_TEXT = 240
+_SENSITIVE_ACTIVITY_KEY_PARTS = (
+    "api_key",
+    "body",
+    "content",
+    "credential",
+    "env",
+    "input",
+    "output",
+    "payload",
+    "provider",
+    "result",
+    "secret",
+    "token",
+)
+_SAFE_ACTIVITY_PAYLOAD_KEYS = {
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "completed_tool_count",
+    "cost_source",
+    "cost_status",
+    "cost_usd",
+    "effective_model",
+    "error_type",
+    "existing_settlement_count",
+    "input_tokens",
+    "interrupted_work_count",
+    "message_count",
+    "model",
+    "output_tokens",
+    "permission_behavior",
+    "reason",
+    "request_id",
+    "status",
+    "tool_name",
+    "tool_use_id",
+    "usage",
+}
 _OPTIONAL_PROVIDER_DEPENDENCIES = {
     "anthropic": "anthropic",
     "deepseek": "anthropic",
@@ -871,6 +912,30 @@ class GatewaySessionManager:
         if query is not None:
             response["query"] = query
         return response
+
+    def activity(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        cwd = _non_empty_str(params.get("cwd")) or str(Path.cwd())
+        session_id = _non_empty_str(params.get("session_id"))
+        if not session_id:
+            with self._lock:
+                session_id = self._active_session_id
+        if not session_id:
+            raise ValueError("session_id is required")
+        agent_id = _non_empty_str(params.get("agent_id"))
+        runtime_session_id = _non_empty_str(params.get("runtime_session_id"))
+        after_sequence = _activity_after_sequence(params.get("after_sequence"))
+        limit = _activity_limit_from_params(params.get("limit"))
+        return _run_blocking(
+            _read_session_activity(
+                cwd,
+                session_id=session_id,
+                agent_id=agent_id,
+                runtime_session_id=runtime_session_id,
+                after_sequence=after_sequence,
+                limit=limit,
+            )
+        )
 
     def most_recent(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         _ = params
@@ -3290,6 +3355,185 @@ async def _read_session_index(
         )
     except Exception as exc:
         return _SessionIndexRead(warnings=(_session_index_warning(exc),), searched=query is not None)
+
+
+async def _read_session_activity(
+    workspace_root: str | Path,
+    *,
+    session_id: str,
+    agent_id: str | None,
+    runtime_session_id: str | None,
+    after_sequence: int | None,
+    limit: int,
+) -> dict[str, Any]:
+    root = Path(workspace_root).expanduser().resolve()
+    try:
+        from raygent_harness.services.runtime_events import (
+            JsonlRuntimeEventStore,
+            RuntimeEventScope,
+        )
+    except Exception as exc:
+        return {
+            "events": [],
+            "session_id": session_id,
+            "truncated": False,
+            "warning": _activity_warning(exc),
+        }
+
+    store = JsonlRuntimeEventStore(root / ".raygent" / "runtime-events")
+    scope = RuntimeEventScope(
+        session_id=session_id,
+        agent_id=agent_id,
+        runtime_session_id=runtime_session_id,
+    )
+    try:
+        read_limit = min(limit + 1, _MAX_ACTIVITY_ROWS + 1)
+        result = await store.read_result(
+            scope,
+            after_sequence=after_sequence,
+            limit=read_limit,
+        )
+    except Exception as exc:
+        return {
+            "events": [],
+            "session_id": session_id,
+            "truncated": False,
+            "warning": _activity_warning(exc),
+        }
+
+    raw_entries = tuple(result.entries)
+    truncated = len(raw_entries) > limit
+    entries = raw_entries[:limit]
+    events = [_runtime_activity_payload(entry) for entry in entries]
+    response: dict[str, Any] = {
+        "after_sequence": after_sequence,
+        "agent_id": agent_id or "",
+        "events": events,
+        "last_sequence": events[-1]["sequence"] if events else after_sequence,
+        "limit": limit,
+        "runtime_session_id": runtime_session_id or "",
+        "scanned": _optional_int(getattr(result, "total_lines_scanned", None)) or 0,
+        "session_id": session_id,
+        "truncated": truncated,
+    }
+    return response
+
+
+def _runtime_activity_payload(entry: object) -> dict[str, Any]:
+    kind = _non_empty_str(getattr(entry, "kind", None)) or "runtime.event"
+    payload = _safe_activity_payload(getattr(entry, "payload", None))
+    row: dict[str, Any] = {
+        "agent_id": _non_empty_str(getattr(entry, "agent_id", None)) or "",
+        "created_at": _optional_float(getattr(entry, "created_at", None)),
+        "event_id": _non_empty_str(getattr(entry, "event_id", None)) or "",
+        "iteration": _optional_int(getattr(entry, "iteration", None)),
+        "kind": kind,
+        "label": _runtime_activity_label(kind, payload),
+        "parent_event_id": _non_empty_str(getattr(entry, "parent_event_id", None)) or "",
+        "runtime_session_id": _non_empty_str(getattr(entry, "runtime_session_id", None)) or "",
+        "sequence": _optional_int(getattr(entry, "sequence", None)) or 0,
+        "session_id": _non_empty_str(getattr(entry, "session_id", None)) or "",
+        "turn_id": _non_empty_str(getattr(entry, "turn_id", None)) or "",
+        "turn_index": _optional_int(getattr(entry, "turn_index", None)),
+    }
+    if payload:
+        row["payload"] = payload
+    return row
+
+
+def _runtime_activity_label(kind: str, payload: Mapping[str, Any]) -> str:
+    base = kind.replace("_", ".").replace("-", ".")
+    parts = [part for part in base.split(".") if part]
+    label = " ".join(parts[-3:]).replace("_", " ") or "runtime event"
+    detail = (
+        _non_empty_str(payload.get("tool_name"))
+        or _non_empty_str(payload.get("reason"))
+        or _non_empty_str(payload.get("status"))
+        or _non_empty_str(payload.get("effective_model"))
+    )
+    if detail:
+        label = f"{label}: {detail}"
+    return _bounded_preview(label, max_chars=_MAX_ACTIVITY_LABEL_CHARS)
+
+
+def _safe_activity_payload(value: object, *, depth: int = 0) -> dict[str, Any]:
+    if not isinstance(value, Mapping) or depth > 2:
+        return {}
+    safe: dict[str, Any] = {}
+    for raw_key, raw_value in value.items():
+        key = str(raw_key)
+        if _activity_key_is_sensitive(key):
+            continue
+        if key not in _SAFE_ACTIVITY_PAYLOAD_KEYS and not isinstance(
+            raw_value,
+            (bool, int, float),
+        ):
+            continue
+        normalized = _safe_activity_value(raw_value, depth=depth)
+        if normalized is not None:
+            safe[key[:80]] = normalized
+    return safe
+
+
+def _safe_activity_value(value: object, *, depth: int) -> object | None:
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value
+    if isinstance(value, str):
+        return _safe_activity_text(value)
+    if isinstance(value, Mapping):
+        nested = _safe_activity_payload(value, depth=depth + 1)
+        return nested or None
+    if isinstance(value, (list, tuple)) and depth < 2:
+        items: list[object] = []
+        for item in value[:8]:
+            normalized = _safe_activity_value(item, depth=depth + 1)
+            if normalized is not None:
+                items.append(normalized)
+        return items or None
+    return None
+
+
+def _safe_activity_text(value: str) -> str:
+    text = " ".join(value.split())
+    if not text:
+        return ""
+    if _LOCAL_PATH_RE.search(text):
+        text = _LOCAL_PATH_RE.sub("[path]", text)
+    if _contains_secret_like_text(text):
+        return "[redacted]"
+    return _bounded_preview(text, max_chars=_MAX_ACTIVITY_PAYLOAD_TEXT)
+
+
+def _activity_key_is_sensitive(key: str) -> bool:
+    if key in _SAFE_ACTIVITY_PAYLOAD_KEYS:
+        return False
+    lowered = key.lower()
+    return any(part in lowered for part in _SENSITIVE_ACTIVITY_KEY_PARTS)
+
+
+def _activity_warning(exc: BaseException) -> str:
+    return _catalog_warning_text(
+        f"session activity unavailable: {type(exc).__name__}: {exc}"
+    )
+
+
+def _activity_after_sequence(value: object) -> int | None:
+    parsed = _optional_int(value)
+    if parsed is None:
+        return None
+    return max(0, parsed)
+
+
+def _activity_limit_from_params(value: object) -> int:
+    if isinstance(value, bool):
+        return _DEFAULT_ACTIVITY_ROWS
+    if isinstance(value, int):
+        return max(0, min(value, _MAX_ACTIVITY_ROWS))
+    return _DEFAULT_ACTIVITY_ROWS
 
 
 def _session_index_warning(exc: BaseException) -> str:

@@ -7,6 +7,7 @@ import type {
   ConfigSetResponse,
   ImageAttachResponse,
   SessionBranchResponse,
+  SessionActivityResponse,
   SessionCompressResponse,
   SessionCreateParams,
   SessionUsageResponse,
@@ -15,6 +16,7 @@ import type {
 import { formatVoiceRecordKey, parseVoiceRecordKey } from '../../../lib/platform.js'
 import { rpcErrorMessage } from '../../../lib/rpc.js'
 import { fmtK } from '../../../lib/text.js'
+import { DARK_THEME, DEFAULT_THEME, LIGHT_THEME } from '../../../theme.js'
 import type { Msg, PanelSection } from '../../../types.js'
 import { DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES, type IndicatorStyle } from '../../interfaces.js'
 import { openModelPickerOverlay, openSessionsOverlay, patchOverlayState } from '../../overlayStore.js'
@@ -51,8 +53,69 @@ const TUI_CREATE_BOOL_FLAGS = new Set([
 ])
 const CUSTOM_PROVIDER_PROFILE = 'custom'
 const REPLAYABLE_PROVIDER_PROFILES = new Set(['anthropic', 'deepseek', 'openai'])
+const SKIN_CHOICES = ['default', 'light', 'dark']
+
+const themeForSkinChoice = (skin: string) => {
+  if (skin === 'light') {
+    return LIGHT_THEME
+  }
+
+  if (skin === 'dark') {
+    return DARK_THEME
+  }
+
+  return DEFAULT_THEME
+}
 
 const stripTuiSessionFlag = (trimmed: string) => trimmed.replace(TUI_SESSION_STRIP_RE, ' ').replace(/\s+/g, ' ').trim()
+
+const formatActivityValue = (value: unknown): string => {
+  if (value === null || value === undefined || value === '') {
+    return ''
+  }
+
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+
+  if (Array.isArray(value)) {
+    return value.map(formatActivityValue).filter(Boolean).join(',')
+  }
+
+  if (typeof value === 'object') {
+    return Object.entries(value as Record<string, unknown>)
+      .map(([key, item]) => {
+        const formatted = formatActivityValue(item)
+
+        return formatted ? `${key}=${formatted}` : ''
+      })
+      .filter(Boolean)
+      .join(' ')
+  }
+
+  return ''
+}
+
+const formatActivityRows = (response: SessionActivityResponse): string => {
+  const rows = response.events ?? []
+  const lines = rows.map(event => {
+    const payload = formatActivityValue(event.payload)
+    const prefix = String(event.sequence).padStart(4, ' ')
+    const label = event.label || event.kind
+
+    return payload ? `${prefix} ${label}  ${payload}` : `${prefix} ${label}`
+  })
+
+  if (response.warning) {
+    lines.push(`warning: ${response.warning}`)
+  }
+
+  if (response.truncated) {
+    lines.push(`more after sequence ${response.last_sequence ?? rows.at(-1)?.sequence ?? 0}`)
+  }
+
+  return lines.length ? lines.join('\n') : 'no activity events'
+}
 
 const stripTuiCreateOnlyFlags = (trimmed: string) => {
   const parts = stripTuiSessionFlag(trimmed).split(/\s+/).filter(Boolean)
@@ -403,6 +466,27 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
+    help: 'show durable Raygent runtime activity for this or another session',
+    name: 'activity',
+    usage: '/activity [session-id]',
+    run: (arg, ctx) => {
+      const sessionId = arg.trim() || ctx.sid
+
+      if (!sessionId) {
+        return ctx.transcript.sys('activity: no active session')
+      }
+
+      ctx.gateway
+        .rpc<SessionActivityResponse>('session.activity', {
+          limit: 80,
+          session_id: sessionId
+        })
+        .then(ctx.guarded<SessionActivityResponse>(r => ctx.transcript.page(formatActivityRows(r), `Activity ${sessionId}`)))
+        .catch(ctx.guardedErr)
+    }
+  },
+
+  {
     help: 'attach an image',
     name: 'image',
     run: (arg, ctx) => {
@@ -608,15 +692,32 @@ export const sessionCommands: SlashCommand[] = [
     help: 'switch theme skin (fires skin.changed)',
     name: 'skin',
     run: (arg, ctx) => {
-      if (!arg) {
+      const requested = arg.trim().toLowerCase()
+
+      if (!requested || requested === 'list') {
         return ctx.gateway
           .rpc<ConfigGetValueResponse>('config.get', { key: 'skin' })
-          .then(ctx.guarded<ConfigGetValueResponse>(r => ctx.transcript.sys(`skin: ${r.value || 'default'}`)))
+          .then(
+            ctx.guarded<ConfigGetValueResponse>(r =>
+              ctx.transcript.sys(`skin: ${r.value || 'default'}  choices: ${SKIN_CHOICES.join(', ')}`)
+            )
+          )
+      }
+
+      if (!SKIN_CHOICES.includes(requested)) {
+        return ctx.transcript.sys(`usage: /skin [${SKIN_CHOICES.join('|')}]`)
       }
 
       ctx.gateway
-        .rpc<ConfigSetResponse>('config.set', { key: 'skin', value: arg })
-        .then(ctx.guarded<ConfigSetResponse>(r => r.value && ctx.transcript.sys(`skin → ${r.value}`)))
+        .rpc<ConfigSetResponse>('config.set', { key: 'skin', value: requested })
+        .then(
+          ctx.guarded<ConfigSetResponse>(r => {
+            const value = r.value || requested
+
+            patchUiState({ theme: themeForSkinChoice(value) })
+            ctx.transcript.sys(`skin → ${value}`)
+          })
+        )
     }
   },
 

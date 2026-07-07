@@ -6,6 +6,7 @@ import { clearSessionDraftCreateParams, getSessionDraftCreateParams } from '../a
 import { DASHBOARD_EXIT_DISABLED_MESSAGE, DASHBOARD_UPDATE_DISABLED_MESSAGE } from '../app/slash/commands/core.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { TUI_SESSION_MODEL_FLAG } from '../domain/slash.js'
+import { LIGHT_THEME } from '../theme.js'
 
 // DASHBOARD_TUI_MODE resolves once at module load from RAYGENT_TUI_DASHBOARD,
 // so toggling process.env in a test body can't move it. Mock just that one
@@ -69,6 +70,77 @@ describe('createSlashHandler', () => {
 
     expect(createSlashHandler(ctx)('/session')).toBe(true)
     expect(getOverlayState().sessions).toBe(true)
+  })
+
+  it('opens durable session activity in the pager', async () => {
+    const rpc = vi.fn((method: string) => {
+      if (method === 'session.activity') {
+        return Promise.resolve({
+          events: [
+            {
+              kind: 'terminal',
+              label: 'terminal: completed',
+              payload: { reason: 'completed', usage: { input_tokens: 10, output_tokens: 3 } },
+              sequence: 2
+            }
+          ],
+          last_sequence: 2,
+          session_id: 'sid-old',
+          truncated: true
+        })
+      }
+
+      return Promise.resolve({})
+    })
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/activity sid-old')).toBe(true)
+    await vi.waitFor(() => expect(ctx.transcript.page).toHaveBeenCalled())
+
+    expect(rpc).toHaveBeenCalledWith('session.activity', { limit: 80, session_id: 'sid-old' })
+    expect(ctx.transcript.page).toHaveBeenCalledWith(
+      expect.stringContaining('terminal: completed'),
+      'Activity sid-old'
+    )
+    expect(ctx.transcript.page).toHaveBeenCalledWith(
+      expect.stringContaining('more after sequence 2'),
+      'Activity sid-old'
+    )
+  })
+
+  it('lists local skin choices without applying a skin', async () => {
+    const rpc = vi.fn((method: string) => {
+      if (method === 'config.get') {
+        return Promise.resolve({ value: 'default' })
+      }
+
+      return Promise.resolve({})
+    })
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/skin list')).toBe(true)
+    await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalled())
+
+    expect(rpc).toHaveBeenCalledWith('config.get', { key: 'skin' })
+    expect(rpc).not.toHaveBeenCalledWith('config.set', expect.anything())
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('skin: default  choices: default, light, dark')
+  })
+
+  it('applies a local skin choice after gateway config accepts it', async () => {
+    const rpc = vi.fn((method: string) => {
+      if (method === 'config.set') {
+        return Promise.resolve({ value: 'light' })
+      }
+
+      return Promise.resolve({})
+    })
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/skin light')).toBe(true)
+    await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalledWith('skin → light'))
+
+    expect(rpc).toHaveBeenCalledWith('config.set', { key: 'skin', value: 'light' })
+    expect(getUiState().theme).toBe(LIGHT_THEME)
   })
 
   it('handles /redraw locally without slash worker fallback', () => {

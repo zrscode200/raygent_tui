@@ -386,6 +386,35 @@ export interface SessionListResponse {
   warning?: string
 }
 
+export interface SessionActivityEvent {
+  agent_id?: string
+  created_at?: null | number
+  event_id?: string
+  iteration?: null | number
+  kind: string
+  label: string
+  parent_event_id?: string
+  payload?: Record<string, unknown>
+  runtime_session_id?: string
+  sequence: number
+  session_id?: string
+  turn_id?: string
+  turn_index?: null | number
+}
+
+export interface SessionActivityResponse {
+  after_sequence?: null | number
+  agent_id?: string
+  events?: SessionActivityEvent[]
+  last_sequence?: null | number
+  limit?: number
+  runtime_session_id?: string
+  scanned?: number
+  session_id?: string
+  truncated?: boolean
+  warning?: string
+}
+
 export interface SessionDeleteResponse {
   deleted: string
 }
