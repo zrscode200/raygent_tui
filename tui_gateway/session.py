@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from tui_gateway.session_catalog import (
+    MAX_CATALOG_ITEMS,
     SessionCatalogRecord,
     SessionCatalogStore,
     new_catalog_record,
@@ -209,6 +210,7 @@ class GatewaySessionRecord:
     catalog_warnings: tuple[str, ...] = ()
     catalog_enabled: bool = False
     checkpoint_service: object | None = None
+    checkpoint_restore_running: bool = False
     usage: dict[str, Any] | None = None
     usage_call_count: int = 0
     last_result_subtype: str | None = None
@@ -525,6 +527,8 @@ class GatewaySessionManager:
             record = self._record_for(_non_empty_str(params.get("session_id")))
             if record.running:
                 raise RuntimeError("session already has a running prompt")
+            if record.checkpoint_restore_running:
+                raise RuntimeError("session has a checkpoint restore in progress")
             _append_transcript_message(record, "user", text)
             record.running = True
         callbacks = _run_callbacks(on_message, on_kernel_event, on_stream_event)
@@ -647,7 +651,7 @@ class GatewaySessionManager:
         cwd = _non_empty_str(params.get("cwd")) or str(Path.cwd())
         limit = _limit_from_params(params.get("limit"))
         query = _non_empty_str(params.get("query")) or _non_empty_str(params.get("search"))
-        result = self._catalog_store(cwd).list_records(limit=limit)
+        result = self._catalog_store(cwd).list_records(limit=MAX_CATALOG_ITEMS)
         with self._lock:
             live_ids = frozenset(self._sessions)
         index = _run_blocking(
@@ -687,6 +691,7 @@ class GatewaySessionManager:
                 for record in result.records
                 if record.session_id not in indexed_session_ids
             )
+            sessions.sort(key=_session_list_sort_key)
         sessions = sessions[:limit]
         response: dict[str, Any] = {
             "sessions": sessions,
@@ -908,37 +913,49 @@ class GatewaySessionManager:
             raise ValueError("checkpoint hash is required")
         with self._lock:
             record = self._record_for(_non_empty_str(params.get("session_id")))
-            if record.running:
+            if record.running or record.checkpoint_restore_running:
                 return _rollback_running(record.session_id)
-        return self._restore_checkpoint(record, checkpoint_id, params=params)
+            record.checkpoint_restore_running = True
+        try:
+            return self._restore_checkpoint(record, checkpoint_id, params=params)
+        finally:
+            with self._lock:
+                if self._sessions.get(record.session_id) is record:
+                    record.checkpoint_restore_running = False
 
     def rollback_undo(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
         with self._lock:
             record = self._record_for(_non_empty_str(params.get("session_id")))
-            if record.running:
+            if record.running or record.checkpoint_restore_running:
                 return _rollback_running(record.session_id)
-        service = _checkpoint_service(record)
-        if service is None:
-            return {
-                **_rollback_disabled(record.session_id),
-                "success": False,
-                "message": "checkpoints are not enabled for this session",
-            }
-        checkpoints = tuple(_run_blocking(service.list_checkpoints(limit=1)))
-        if not checkpoints:
-            return {
-                "enabled": True,
-                "success": False,
-                "message": "no checkpoints found",
-                "session_id": record.session_id,
-            }
-        return self._restore_checkpoint(
-            record,
-            str(getattr(checkpoints[0], "checkpoint_id", "")),
-            params=params,
-            latest=True,
-        )
+            record.checkpoint_restore_running = True
+        try:
+            service = _checkpoint_service(record)
+            if service is None:
+                return {
+                    **_rollback_disabled(record.session_id),
+                    "success": False,
+                    "message": "checkpoints are not enabled for this session",
+                }
+            checkpoints = tuple(_run_blocking(service.list_checkpoints(limit=1)))
+            if not checkpoints:
+                return {
+                    "enabled": True,
+                    "success": False,
+                    "message": "no checkpoints found",
+                    "session_id": record.session_id,
+                }
+            return self._restore_checkpoint(
+                record,
+                str(getattr(checkpoints[0], "checkpoint_id", "")),
+                params=params,
+                latest=True,
+            )
+        finally:
+            with self._lock:
+                if self._sessions.get(record.session_id) is record:
+                    record.checkpoint_restore_running = False
 
     def _restore_checkpoint(
         self,
@@ -1898,6 +1915,22 @@ def _session_list_item(
         "title": record.title,
         "workspace_profile_hash": record.workspace_profile_hash or "",
     }
+
+
+def _session_list_sort_key(row: Mapping[str, Any]) -> tuple[float, float, str]:
+    return (
+        -_sort_timestamp(row.get("last_active")),
+        -_sort_timestamp(row.get("started_at")),
+        str(row.get("id") or row.get("session_key") or ""),
+    )
+
+
+def _sort_timestamp(value: object) -> float:
+    if isinstance(value, bool):
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    return 0.0
 
 
 def _catalog_runtime_profile_payload(runtime_profile: Mapping[str, Any]) -> dict[str, Any]:

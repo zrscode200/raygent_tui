@@ -1107,6 +1107,91 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(service.preview_calls, [])
         self.assertEqual(service.restore_calls, [])
 
+    def test_rollback_restore_blocks_prompt_until_restore_finishes(self) -> None:
+        case = self
+        preview_started = threading.Event()
+        release_restore = threading.Event()
+
+        class BlockingCheckpointService(FakeCheckpointService):
+            async def preview_restore(
+                self,
+                checkpoint_id: str,
+                *,
+                paths: tuple[str, ...] = (),
+                context: int = 3,
+                delete_created: bool = False,
+            ) -> FakeCheckpointPreview | None:
+                preview_started.set()
+                case.assertTrue(release_restore.wait(2), "restore was not released")
+                return await super().preview_restore(
+                    checkpoint_id,
+                    paths=paths,
+                    context=context,
+                    delete_created=delete_created,
+                )
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        manager = GatewaySessionManager(create_raygent=fake_create_raygent)
+        server = GatewayServer(session_manager=manager)
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "restore-race-session"},
+            }
+        )
+        service = BlockingCheckpointService()
+        record = manager._sessions["restore-race-session"]
+        record.checkpoint_service = service
+        restore_response: list[dict[str, Any] | None] = []
+
+        def run_restore() -> None:
+            restore_response.append(
+                server.dispatch(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "rollback.restore",
+                        "params": {
+                            "hash": "checkpoint-1",
+                            "session_id": "restore-race-session",
+                        },
+                    }
+                )
+            )
+
+        restore_thread = threading.Thread(target=run_restore)
+        restore_thread.start()
+        try:
+            self.assertTrue(preview_started.wait(2), "restore did not start")
+            prompt = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "session.prompt",
+                    "params": {
+                        "prompt": "start while restore mutates files",
+                        "session_id": "restore-race-session",
+                    },
+                }
+            )
+        finally:
+            release_restore.set()
+            restore_thread.join(2)
+
+        self.assertFalse(restore_thread.is_alive())
+        self.assertEqual(prompt["error"]["code"], -32000)
+        self.assertIn("checkpoint restore in progress", prompt["error"]["message"])
+        self.assertEqual(record.session.prompts, [])
+        self.assertTrue(restore_response[0]["result"]["success"])
+
     def test_session_create_accepts_top_level_runtime_profile_fields(self) -> None:
         captured: dict[str, Any] = {}
 
@@ -4233,6 +4318,77 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(row["index_status"], "indexed")
         self.assertEqual(row["status"], "indexed")
         self.assertFalse(row["recoverable"])
+
+    def test_session_list_joins_catalog_before_limit_and_sorts_catalog_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_transcript(
+                root,
+                "indexed-old",
+                (
+                    _message_entry(
+                        "m1",
+                        "indexed-old",
+                        "user",
+                        "needle in older recoverable transcript",
+                        created_at=1.0,
+                    ),
+                ),
+            )
+            catalog = SessionCatalogStore(root)
+            catalog.upsert(
+                new_catalog_record(
+                    session_id="indexed-old",
+                    created_at=0.5,
+                    last_active_at=1.5,
+                    status="closed",
+                    title="Recoverable indexed session",
+                    preview="catalog recovery metadata",
+                    message_count=9,
+                    model="catalog-model",
+                )
+            )
+            catalog.upsert(
+                new_catalog_record(
+                    session_id="catalog-new",
+                    created_at=2.0,
+                    last_active_at=9.0,
+                    status="closed",
+                    title="Recent catalog cache",
+                    preview="not indexed yet",
+                    message_count=1,
+                    model="catalog-only-model",
+                )
+            )
+            server = GatewayServer()
+
+            searched = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 1, "query": "needle"},
+                }
+            )
+            listed = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 1},
+                }
+            )
+
+        [match] = searched["result"]["sessions"]
+        self.assertEqual(match["id"], "indexed-old")
+        self.assertTrue(match["recoverable"])
+        self.assertEqual(match["title"], "Recoverable indexed session")
+        self.assertEqual(match["preview"], "catalog recovery metadata")
+
+        [recent] = listed["result"]["sessions"]
+        self.assertEqual(recent["id"], "catalog-new")
+        self.assertEqual(recent["index_status"], "not_indexed")
+        self.assertEqual(recent["source"], "catalog")
 
     def test_session_list_distinguishes_sidechain_index_rows(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
