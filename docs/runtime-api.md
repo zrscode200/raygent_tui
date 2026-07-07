@@ -117,8 +117,10 @@ Workspace profile metadata:
   inputs/results, transcript bodies, task-output bodies, or absolute workspace
   path facts;
 - supported profile defaults are bounded to provider profile, model,
-  `chat`/`durable_session`/`developer` preset plus safe overlays, or the same manual
-  runtime profile fields accepted by `session.create`;
+  `minimal`/`chat`/`durable_session`/`developer` preset plus safe overlays, or
+  the same manual runtime profile fields accepted by `session.create`;
+  `full_agent` requires explicit acknowledgements and is not a
+  non-interactive workspace default yet;
 - legacy `long_running_task` and `full_developer` profile values are mapped at
   read time to `durable_session` and acknowledged `developer`, respectively;
 - preset defaults and manual runtime defaults cannot be combined in one profile.
@@ -371,11 +373,15 @@ context="none"
 
 The renewed Ink `session.create` path now accepts Raygent-owned preset fields
 for new sessions: `preset`, optional safe `overlays`, and bounded
-`preset_options`. The curated TUI preset subset is `chat`,
-`durable_session`, and `developer`. Preset mode does not pass manual
-`tools` or `context`; Raygent's preset resolver owns those runtime defaults.
-`developer` supports an explicit `RaygentAcknowledgements` ladder; mutation or
-shell authority requires the permission bridge before Raygent construction.
+`preset_options`. The curated TUI preset subset is `minimal`, `chat`,
+`durable_session`, `developer`, and `full_agent`. Preset mode does not pass
+manual `tools` or `context`; Raygent's preset resolver owns those runtime
+defaults. `developer` supports an explicit `RaygentAcknowledgements` ladder;
+mutation or shell authority requires the permission bridge before Raygent
+construction. `full_agent` additionally requires
+`acknowledgements.full_agent=True` plus the developer acknowledgements and a
+permission bridge; optional `preset_options.memory_dir` is passed to
+`RaygentPresetOptions.memory_dir`.
 
 For compatibility, `session.create` still accepts a bounded `runtime_profile`
 object for manual typed sessions. Supported fields are `tools` (`none`, `file`,
@@ -405,7 +411,9 @@ SDK exposes public preset helpers, the gateway reads
 `resolve_raygent_preset(...)`. Rows may include id, label, summary, source,
 tool/context policy, capabilities, required options, safety notes, resolved
 tool names, context profile, Bash enablement, support state, and disabled or
-requirement reason. The gateway keeps rows bounded and must not return raw
+requirement reason. Developer rows may include bounded authority-ladder facts;
+full-agent rows may include the bounded full-agent capability manifest. The
+gateway keeps rows bounded and must not return raw
 `factory_kwargs`, service objects, provider payloads, local paths, transcript
 paths, task-output paths, or secret-like option values.
 
@@ -432,7 +440,9 @@ shell-facing metadata and does not rebuild the attached Raygent session, swap
 provider clients, or change presets. The typed
 `/sessions new <model> --provider <profile> --preset <preset>` path uses the
 same new-session creation contract for operators who want to avoid the overlay
-picker. Manual real-provider/tool smoke is operator-run only; automated
+picker. High-authority full-agent typed sessions must also provide
+`--ack full_agent,filesystem_mutation,shell,agents,mcp,worktree` and may pass
+`--memory-dir <path>`. Manual real-provider/tool smoke is operator-run only; automated
 verification must remain fake/no-network.
 
 `/preset_agent` is the live-session preset switch surface. It does not mutate a

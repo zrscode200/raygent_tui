@@ -47,7 +47,20 @@ const CATALOG_STATUS_LABEL: Record<string, string> = {
   recovery_staged: 'recovery candidate'
 }
 
-const DRAFT_MODEL_VALUE_FLAGS = new Set(['--context', '--overlay', '--overlays', '--permission-mode', '--preset', '--provider', '--tools'])
+const DRAFT_MODEL_VALUE_FLAGS = new Set([
+  '--ack',
+  '--acknowledge',
+  '--acknowledgement',
+  '--context',
+  '--memory-dir',
+  '--overlay',
+  '--overlays',
+  '--permission-mode',
+  '--preset',
+  '--preset-memory-dir',
+  '--provider',
+  '--tools'
+])
 
 const CTRL_OFFSET = 96
 

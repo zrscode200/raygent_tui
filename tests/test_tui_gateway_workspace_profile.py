@@ -63,6 +63,25 @@ class WorkspaceProfileTests(unittest.TestCase):
         self.assertEqual(profile.instruction_files, ("AGENTS.md",))
         self.assertEqual(profile.payload()["config_relpath"], ".raygent/project.toml")
 
+    def test_full_agent_profile_default_is_invalid_until_preset_specs_exist(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [session]
+                preset = "full_agent"
+                """,
+            )
+            profile = resolve_workspace_profile(root)
+
+        self.assertFalse(profile.valid)
+        self.assertEqual(profile.session_defaults, {})
+        self.assertIn(
+            "session.preset must be one of: chat, developer, durable_session, minimal",
+            profile.errors,
+        )
+
     def test_valid_capability_profile_resolves_safe_defaults(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)

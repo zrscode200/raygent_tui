@@ -29,15 +29,18 @@ const TUI_CREATE_VALUE_FLAGS = new Set([
   '--acknowledge',
   '--acknowledgement',
   '--context',
+  '--memory-dir',
   '--overlay',
   '--overlays',
   '--permission-mode',
   '--preset',
+  '--preset-memory-dir',
   '--tools'
 ])
 const TUI_CREATE_BOOL_FLAGS = new Set([
   '--allow-agents',
   '--allow-filesystem-mutation',
+  '--allow-full-agent',
   '--allow-full-developer',
   '--allow-mcp',
   '--allow-shell',

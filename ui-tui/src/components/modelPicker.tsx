@@ -29,6 +29,12 @@ export interface RaygentPresetChoice {
 
 export const RAYGENT_PRESET_CHOICES: RaygentPresetChoice[] = [
   {
+    detail: 'model/provider only · no tools · no persistence',
+    flags: '--preset minimal',
+    id: 'minimal',
+    label: 'Minimal'
+  },
+  {
     detail: 'no tools · no project context · transcripts',
     flags: '--preset chat',
     id: 'chat',
@@ -37,7 +43,7 @@ export const RAYGENT_PRESET_CHOICES: RaygentPresetChoice[] = [
   {
     detail: 'durable transcripts · task artifacts · session index',
     flags: '--preset durable_session',
-    id: 'durable-session',
+    id: 'durable_session',
     label: 'Durable session'
   },
   {
@@ -47,10 +53,23 @@ export const RAYGENT_PRESET_CHOICES: RaygentPresetChoice[] = [
     id: 'developer',
     label: 'Developer',
     requiresAcknowledgement: true
+  },
+  {
+    acknowledgementText: 'Review and acknowledge Raygent full-agent authority before selecting this preset.',
+    detail: 'full local agent ceiling · explicit required wiring',
+    flags:
+      '--preset full_agent --ack full_agent --ack filesystem_mutation --ack shell --ack agents --ack mcp --ack worktree',
+    id: 'full_agent',
+    label: 'Full agent',
+    requiresAcknowledgement: true
   }
 ]
 
 const fallbackPresetFlags = (preset: string) => {
+  if (preset === 'minimal') {
+    return '--preset minimal'
+  }
+
   if (preset === 'chat') {
     return '--preset chat'
   }
@@ -61,6 +80,10 @@ const fallbackPresetFlags = (preset: string) => {
 
   if (preset === 'developer') {
     return '--preset developer --ack filesystem_mutation --ack shell --ack agents --ack mcp --ack worktree'
+  }
+
+  if (preset === 'full_agent') {
+    return '--preset full_agent --ack full_agent --ack filesystem_mutation --ack shell --ack agents --ack mcp --ack worktree'
   }
 
   return ''
@@ -82,6 +105,12 @@ const presetDetailFromDescriptor = (descriptor: RaygentPresetDescriptor) => {
 
   if (capabilities?.length) {
     bits.push(capabilities.slice(0, 3).map(cap => cap.replace(/_/g, ' ')).join(', '))
+  }
+
+  const manifestRequired = descriptor.full_agent_manifest?.requires_wiring?.length
+
+  if (manifestRequired) {
+    bits.push(`${manifestRequired} required wiring`)
   }
 
   return bits.join(' · ') || descriptor.summary || descriptor.id
@@ -115,7 +144,8 @@ export const presetChoiceFromDescriptor = (descriptor: RaygentPresetDescriptor):
     flags,
     id: descriptor.id,
     label: descriptor.label || descriptor.id.replace(/[-_]+/g, ' '),
-    requiresAcknowledgement: descriptor.requires_acknowledgement === true || descriptor.id === 'developer'
+    requiresAcknowledgement:
+      descriptor.requires_acknowledgement === true || descriptor.id === 'developer' || descriptor.id === 'full_agent'
   }
 }
 
@@ -126,7 +156,7 @@ export const presetChoicesFromDescriptors = (descriptors?: readonly RaygentPrese
 }
 
 export const presetRequiresAcknowledgement = (choice?: null | RaygentPresetChoice) =>
-  choice?.requiresAcknowledgement === true || choice?.id === 'developer'
+  choice?.requiresAcknowledgement === true || choice?.id === 'developer' || choice?.id === 'full_agent'
 
 export const presetAcknowledgementText =
   'Review and acknowledge the Raygent authority descriptions for this preset.'
@@ -151,6 +181,10 @@ export const runtimeProfileLabelFromArg = (value: string) => {
   const parts = value.trim().split(/\s+/).filter(Boolean)
   const preset = valueAfterFlag(parts, '--preset')
 
+  if (preset === 'minimal') {
+    return 'preset minimal'
+  }
+
   if (preset === 'chat') {
     return 'preset chat'
   }
@@ -161,6 +195,10 @@ export const runtimeProfileLabelFromArg = (value: string) => {
 
   if (preset === 'developer') {
     return 'preset developer'
+  }
+
+  if (preset === 'full_agent') {
+    return 'preset full agent'
   }
 
   const tools = valueAfterFlag(parts, '--tools') ?? 'none'

@@ -174,6 +174,41 @@ describe('startPromptLiveSession', () => {
     expect(presetActivityLine(params)).toBe('developer · explicit authority acknowledgements')
   })
 
+  it('parses full-agent preset acknowledgements and memory dir', () => {
+    const params = promptSessionCreateParamsFromModelArg(
+      [
+        'deepseek-v4-flash',
+        '--provider',
+        'deepseek',
+        '--preset',
+        'full_agent',
+        '--ack',
+        'full_agent,filesystem_mutation,shell,agents,mcp,worktree',
+        '--memory-dir',
+        '.raygent/memory'
+      ].join(' ')
+    )
+
+    expect(params).toEqual({
+      model: 'deepseek-v4-flash',
+      preset: 'full_agent',
+      preset_options: {
+        acknowledgements: {
+          agents: true,
+          filesystem_mutation: true,
+          full_agent: true,
+          mcp: true,
+          shell: true,
+          worktree: true
+        },
+        memory_dir: '.raygent/memory'
+      },
+      provider_profile: 'deepseek'
+    })
+    expect(presetActivityLine(params)).toBe('full agent · explicit authority acknowledgements')
+    expect(presetActivityLine({ preset: 'minimal' })).toBe('minimal · no tools · no persistence')
+  })
+
   it('maps legacy allow flags into nested Raygent acknowledgements', () => {
     expect(
       promptSessionCreateParamsFromModelArg(

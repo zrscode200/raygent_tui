@@ -22,20 +22,34 @@ describe('model picker helpers', () => {
   })
 
   it('emits Raygent preset selections for new prompt sessions', () => {
-    const durable = RAYGENT_PRESET_CHOICES.find(choice => choice.id === 'durable-session')
+    const minimal = RAYGENT_PRESET_CHOICES.find(choice => choice.id === 'minimal')
+    const durable = RAYGENT_PRESET_CHOICES.find(choice => choice.id === 'durable_session')
     const developer = RAYGENT_PRESET_CHOICES.find(choice => choice.id === 'developer')
+    const fullAgent = RAYGENT_PRESET_CHOICES.find(choice => choice.id === 'full_agent')
 
+    expect(minimal).toBeDefined()
     expect(durable).toBeDefined()
     expect(developer).toBeDefined()
+    expect(fullAgent).toBeDefined()
+    expect(modelPickerSelectionValue('deepseek-v4-flash', 'deepseek', minimal!.flags)).toBe(
+      `deepseek-v4-flash --provider deepseek ${minimal!.flags} ${TUI_SESSION_MODEL_FLAG}`
+    )
     expect(modelPickerSelectionValue('deepseek-v4-flash', 'deepseek', durable!.flags)).toBe(
       `deepseek-v4-flash --provider deepseek ${durable!.flags} ${TUI_SESSION_MODEL_FLAG}`
     )
+    expect(runtimeProfileLabelFromArg(minimal!.flags)).toBe('preset minimal')
     expect(runtimeProfileLabelFromArg(durable!.flags)).toBe('preset durable session')
     expect(modelPickerSelectionValue('deepseek-v4-flash', 'deepseek', developer!.flags)).toContain(
       '--ack shell'
     )
+    expect(modelPickerSelectionValue('deepseek-v4-flash', 'deepseek', fullAgent!.flags)).toContain(
+      '--ack full_agent'
+    )
+    expect(runtimeProfileLabelFromArg(fullAgent!.flags)).toBe('preset full agent')
+    expect(presetRequiresAcknowledgement(minimal)).toBe(false)
     expect(presetRequiresAcknowledgement(durable)).toBe(false)
     expect(presetRequiresAcknowledgement(developer)).toBe(true)
+    expect(presetRequiresAcknowledgement(fullAgent)).toBe(true)
     expect(presetAcknowledgementText).toContain('acknowledge')
   })
 
@@ -73,15 +87,39 @@ describe('model picker helpers', () => {
         requires_acknowledgement: true,
         source: 'raygent',
         supported: true
+      },
+      {
+        create_flags:
+          '--preset full_agent --ack full_agent --ack filesystem_mutation --ack shell --ack agents --ack mcp --ack worktree',
+        acknowledgement_descriptions: {
+          full_agent: 'Confirms the operator understands the full-agent capability ceiling.',
+          shell: 'Allows the preset to include Bash in the configured project tool catalog.'
+        },
+        acknowledgements: ['full_agent', 'shell'],
+        full_agent_manifest: {
+          requires_wiring: ['memory_dir for memdir prompt/recall'],
+          version: '2026-07-07',
+          wired: ['project_tools', 'bash']
+        },
+        id: 'full_agent',
+        label: 'Full agent',
+        requires_acknowledgement: true,
+        resolved_capabilities: ['project_tools', 'bash'],
+        source: 'raygent',
+        supported: true
       }
     ])
 
-    expect(choices).toHaveLength(3)
+    expect(choices).toHaveLength(4)
     expect(choices[0]?.flags).toBe('--preset chat')
     expect(choices[1]?.disabledReason).toContain('not enabled')
     expect(choices[2]?.flags).toContain('--ack shell')
     expect(choices[2]?.acknowledgementText).toContain('Bash')
     expect(presetRequiresAcknowledgement(choices[2])).toBe(true)
+    expect(choices[3]?.flags).toContain('--ack full_agent')
+    expect(choices[3]?.detail).toContain('1 required wiring')
+    expect(choices[3]?.acknowledgementText).toContain('full-agent capability ceiling')
+    expect(presetRequiresAcknowledgement(choices[3])).toBe(true)
   })
 
   it('marks descriptor presets without create flags as disabled', () => {

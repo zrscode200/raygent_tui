@@ -142,6 +142,10 @@ export const runtimeProfileActivityLine = (runtimeProfile?: SessionCreateParams[
 }
 
 export const presetActivityLine = (params: SessionCreateParams) => {
+  if (params.preset === 'minimal') {
+    return 'minimal · no tools · no persistence'
+  }
+
   if (params.preset === 'chat') {
     return 'chat · no tools · no project context'
   }
@@ -155,6 +159,13 @@ export const presetActivityLine = (params: SessionCreateParams) => {
     return hasAcknowledgements
       ? 'developer · explicit authority acknowledgements'
       : 'developer · read-only floor'
+  }
+
+  if (params.preset === 'full_agent') {
+    const hasAcknowledgements = Object.values(params.preset_options?.acknowledgements ?? {}).some(Boolean)
+    return hasAcknowledgements
+      ? 'full agent · explicit authority acknowledgements'
+      : 'full agent · acknowledgement required'
   }
 
   return ''

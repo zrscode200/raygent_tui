@@ -155,6 +155,17 @@ describe('session orchestrator helpers', () => {
     expect(draftModelDisplayLabel('deepseek-v4-flash --provider deepseek --preset durable_session')).toBe(
       'deepseek-v4-flash'
     )
+    expect(
+      draftModelDisplayLabel(
+        [
+          'deepseek-v4-flash',
+          '--provider deepseek',
+          '--preset full_agent',
+          '--ack full_agent,filesystem_mutation,shell,agents,mcp,worktree',
+          '--memory-dir .raygent/memory'
+        ].join(' ')
+      )
+    ).toBe('deepseek-v4-flash')
     expect(draftModelDisplayLabel('')).toBe('current/default')
     expect(draftRuntimeProfileDisplayLabel('--preset durable_session --overlay task_output')).toBe(
       'preset durable session'

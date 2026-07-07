@@ -11,6 +11,10 @@ import type { PanelSection, SessionInfo, WorkspaceCapabilitiesInfo, WorkspacePro
 const LOADER_TICK_MS = 120
 
 export const presetDisplayName = (preset?: string) => {
+  if (preset === 'minimal') {
+    return 'Minimal'
+  }
+
   if (preset === 'chat') {
     return 'Chat'
   }
@@ -21,6 +25,10 @@ export const presetDisplayName = (preset?: string) => {
 
   if (preset === 'developer') {
     return 'Developer'
+  }
+
+  if (preset === 'full_agent') {
+    return 'Full agent'
   }
 
   if (!preset) {

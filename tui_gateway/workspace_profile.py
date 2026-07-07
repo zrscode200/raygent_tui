@@ -38,7 +38,7 @@ _RUNTIME_KEYS = frozenset(
     }
 )
 _PROVIDER_PROFILES = frozenset({"anthropic", "custom", "deepseek", "openai"})
-_PROFILE_PRESETS = CURATED_PRESETS
+_PROFILE_PRESETS = CURATED_PRESETS - {"full_agent"}
 _OVERLAYS = frozenset(
     {"artifacts", "compaction", "events", "session_index", "task_output", "transcripts"}
 )

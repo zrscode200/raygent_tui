@@ -302,6 +302,12 @@ def _developer_acknowledgements() -> dict[str, dict[str, bool]]:
     }
 
 
+def _full_agent_acknowledgements() -> dict[str, dict[str, bool]]:
+    acknowledgements = _developer_acknowledgements()["acknowledgements"].copy()
+    acknowledgements["full_agent"] = True
+    return {"acknowledgements": acknowledgements}
+
+
 class AbortAwareSlowSession(FakeRaygentSession):
     def __init__(
         self,
@@ -1910,6 +1916,48 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             },
         )
 
+    def test_session_create_accepts_minimal_preset(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {
+                    "cwd": "/tmp/raygent-minimal",
+                    "model": "demo-model",
+                    "preset": "minimal",
+                    "session_id": "preset-minimal",
+                },
+            }
+        )
+
+        self.assertEqual(captured["preset"], "minimal")
+        self.assertEqual(captured["overlays"], ())
+        self.assertNotIn("permission_handler", captured)
+        self.assertEqual(
+            response["result"]["info"]["runtime_profile"],
+            {
+                "context": "none",
+                "preset": "minimal",
+                "preset_capabilities": [],
+                "tools": "none",
+            },
+        )
+
     def test_session_create_accepts_durable_session_preset_with_safe_options(self) -> None:
         captured: dict[str, Any] = {}
 
@@ -2062,6 +2110,62 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(missing_handler["error"]["code"], -32602)
         self.assertIn("requires a permission handler", missing_handler["error"]["message"])
 
+    def test_session_create_rejects_full_agent_without_required_inputs(self) -> None:
+        calls = 0
+        provider_calls = 0
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            nonlocal calls
+            calls += 1
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        def fake_provider_resolver(spec: object | None) -> StaticGatewayProvider:
+            nonlocal provider_calls
+            provider_calls += 1
+            return StaticGatewayProvider(response_text="should not resolve")
+
+        missing_ack = GatewayServer(
+            session_manager=GatewaySessionManager(
+                create_raygent=fake_create_raygent,
+                provider_resolver=fake_provider_resolver,
+            ),
+        ).dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"preset": "full_agent", "session_id": "missing-full-agent-ack"},
+            }
+        )
+        missing_handler = GatewayServer(
+            session_manager=GatewaySessionManager(
+                create_raygent=fake_create_raygent,
+                provider_resolver=fake_provider_resolver,
+            ),
+        ).dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session.create",
+                "params": {
+                    "preset": "full_agent",
+                    "preset_options": _full_agent_acknowledgements(),
+                    "session_id": "missing-full-agent-handler",
+                },
+            }
+        )
+
+        self.assertEqual(calls, 0)
+        self.assertEqual(provider_calls, 0)
+        self.assertEqual(missing_ack["error"]["code"], -32602)
+        self.assertIn("full_agent preset requires acknowledgements", missing_ack["error"]["message"])
+        self.assertEqual(missing_handler["error"]["code"], -32602)
+        self.assertIn("requires a permission handler", missing_handler["error"]["message"])
+
     def test_session_create_accepts_guarded_developer_preset(self) -> None:
         captured: dict[str, Any] = {}
         bridge = object()
@@ -2125,6 +2229,62 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "tools": "project",
             },
         )
+
+    def test_session_create_accepts_guarded_full_agent_preset_with_memory_dir(self) -> None:
+        captured: dict[str, Any] = {}
+        bridge = object()
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(
+                create_raygent=fake_create_raygent,
+                permission_handler=bridge,
+            ),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": tmp,
+                        "model": "demo-model",
+                        "preset": "full_agent",
+                        "preset_options": {
+                            **_full_agent_acknowledgements(),
+                            "memory_dir": "memory",
+                        },
+                        "session_id": "preset-full-agent",
+                    },
+                }
+            )
+
+            self.assertEqual(captured["preset"], "full_agent")
+            self.assertIs(captured["permission_handler"], bridge)
+            preset_options = captured["preset_options"]
+            acknowledgements = getattr(preset_options, "acknowledgements")
+            for key in _full_agent_acknowledgements()["acknowledgements"]:
+                self.assertTrue(getattr(acknowledgements, key))
+            self.assertEqual(
+                str(getattr(preset_options, "memory_dir")),
+                str(Path(tmp) / "memory"),
+            )
+            runtime_profile = response["result"]["info"]["runtime_profile"]
+            self.assertEqual(runtime_profile["preset"], "full_agent")
+            self.assertEqual(runtime_profile["tools"], "project")
+            self.assertIn("project_tools", runtime_profile["preset_capabilities"])
+            self.assertIn("bash", runtime_profile["preset_capabilities"])
+            self.assertNotIn("memory", json.dumps(runtime_profile))
+            self.assertNotIn(tmp, json.dumps(runtime_profile))
 
     def test_session_create_attaches_permission_bridge_for_tool_profiles(self) -> None:
         captured: dict[str, Any] = {}
@@ -3971,10 +4131,13 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         )
 
         presets = {preset["id"]: preset for preset in result["result"]["presets"]}
+        self.assertIn("minimal", presets)
         self.assertIn("chat", presets)
         self.assertIn("developer", presets)
         self.assertIn("durable_session", presets)
-        self.assertNotIn("full_agent", presets)
+        self.assertIn("full_agent", presets)
+        self.assertTrue(presets["minimal"]["supported"])
+        self.assertEqual(presets["minimal"]["create_flags"], "--preset minimal")
         self.assertTrue(presets["chat"]["supported"])
         self.assertEqual(presets["chat"]["source"], "raygent")
         self.assertEqual(presets["chat"]["create_flags"], "--preset chat")
@@ -3988,6 +4151,17 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertTrue(presets["developer"]["requires_explicit_permission_options"])
         self.assertIn("project_tools", presets["developer"]["resolved_capabilities"])
         self.assertIn("shell", presets["developer"]["acknowledgement_descriptions"])
+        self.assertTrue(presets["developer"]["developer_authority_ladder"])
+        self.assertTrue(presets["full_agent"]["requires_acknowledgement"])
+        self.assertIn("--ack full_agent", presets["full_agent"]["create_flags"])
+        self.assertIn("full_agent", presets["full_agent"]["acknowledgements"])
+        self.assertIn("full_agent", presets["full_agent"]["acknowledgement_descriptions"])
+        self.assertIn("project_tools", presets["full_agent"]["resolved_capabilities"])
+        self.assertEqual(presets["full_agent"]["full_agent_manifest"]["version"], "2026-07-07")
+        self.assertIn(
+            "memory_dir for memdir prompt/recall",
+            presets["full_agent"]["full_agent_manifest"]["requires_wiring"],
+        )
         rendered = json.dumps(result["result"])
         self.assertNotIn("factory_kwargs", rendered)
         self.assertNotIn("dotenv-secret", rendered)

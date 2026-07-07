@@ -28,8 +28,8 @@ transcript-hydration arc:
   asks to recover/resume a session.
 - The gateway can create a fake-provider-safe Raygent SDK session with safe
   defaults, or a deliberate new-session Raygent preset selected by the
-  operator. The curated preset choices are `chat`, `durable_session`, and
-  `developer`.
+  operator. The curated preset choices are `minimal`, `chat`,
+  `durable_session`, `developer`, and `full_agent`.
 - The UI can create a session, submit prompts with Enter, and render ordered
   user/assistant turns in the main transcript. If no backend session exists
   yet, the first prompt creates exactly one session from the current workspace
@@ -95,16 +95,20 @@ transcript-hydration arc:
   user/assistant conversation has started updates shell metadata only; it does
   not rebuild the attached Raygent session or swap provider clients.
 - The sessions overlay `+new` row selects a Raygent-owned preset after
-  provider/model selection. `chat` is no-tools/no-project-context,
-  `durable_session` carries durable transcript/task-artifact/session-index
-  intent, and `developer` exposes a read-only developer floor with an explicit
-  acknowledgement ladder for mutation, shell, agents, MCP, and worktree
-  readiness before higher authority is constructed.
+  provider/model selection. `minimal` is model/provider only, `chat` is
+  no-tools/no-project-context, `durable_session` carries durable
+  transcript/task-artifact/session-index intent, `developer` exposes a
+  read-only developer floor with an explicit acknowledgement ladder for
+  mutation, shell, agents, MCP, and worktree readiness, and `full_agent`
+  exposes the acknowledged full-agent capability ceiling plus required wiring
+  facts such as optional `memory_dir`.
 - The gateway exposes safe Raygent preset metadata through `model.options` and
   `preset.options`, backed by Raygent public preset list/describe/resolve APIs
-  when available. The current picker exposes only the curated
-  `chat`/`durable_session`/`developer` subset; stored legacy rows are mapped
-  visibly at read time rather than being silently dropped.
+  when available. The picker exposes the curated
+  `minimal`/`chat`/`durable_session`/`developer`/`full_agent` subset, including
+  descriptor-provided acknowledgement text, developer authority ladder facts,
+  and the full-agent capability manifest. Stored legacy rows are mapped visibly
+  at read time rather than being silently dropped.
 - `/preset_agent` opens a preset-only picker, or accepts typed preset names such
   as `/preset_agent chat`. Empty sessions are recreated with create-before-close
   behavior. Sessions that already have user/assistant conversation start a new
@@ -245,11 +249,14 @@ enabled = true
 directories = [".raygent/agents"]
 ```
 
-Supported session preset defaults are `chat`, `durable_session`, and
-`developer`. Legacy stored values `long_running_task` and `full_developer` are
-mapped at read time to `durable_session` and acknowledged `developer`,
-respectively. Do not put API keys, tokens, passwords, provider payloads, raw
-tool bodies, or secret-like values in the profile file.
+Supported session preset defaults are `minimal`, `chat`, `durable_session`,
+and `developer`. `full_agent` requires explicit acknowledgements and is
+available through the picker or typed session-create commands, not as a
+non-interactive workspace default yet. Legacy stored values `long_running_task`
+and `full_developer` are mapped at read time to `durable_session` and
+acknowledged `developer`, respectively. Do not put API keys, tokens,
+passwords, provider payloads, raw tool bodies, or secret-like values in the
+profile file.
 
 The profile may also use a manual `[runtime]` default instead of a
 `[session].preset`, with supported values matching the gateway runtime profile
@@ -263,10 +270,11 @@ Workspace skill directories use Raygent-compatible `SKILL.md` directory-format
 skills. Enabled, user-invocable skills appear as slash commands. Invoking a
 skill command renders bounded prompt text into the current chat; it does not
 run shell commands or provider calls by itself. Tool-capable sessions
-(`tools=file`, `tools=project`, or an explicitly acknowledged `developer`
-runtime) can additionally pass compatible skills to Raygent through the public
-Skill tool provider. No-tool sessions and the `chat`/`durable_session`
-presets keep workspace skills as slash-command prompt helpers only.
+(`tools=file`, `tools=project`, an explicitly acknowledged `developer`
+runtime, or an acknowledged `full_agent` runtime) can additionally pass
+compatible skills to Raygent through the public Skill tool provider. No-tool
+sessions and the `minimal`/`chat`/`durable_session` presets keep workspace
+skills as slash-command prompt helpers only.
 
 Workspace agent files under `[agents].directories` are displayed as
 product-layer metadata. They may declare names, descriptions, safe tool hints,
@@ -311,6 +319,12 @@ The typed equivalent for a new provider-backed session is:
 
 ```text
 /sessions new deepseek-v4-flash --provider deepseek --preset chat
+```
+
+High-authority full-agent sessions must be explicit:
+
+```text
+/sessions new deepseek-v4-flash --provider deepseek --preset full_agent --ack full_agent,filesystem_mutation,shell,agents,mcp,worktree --memory-dir .raygent/memory
 ```
 
 DeepSeek currently advertises both `deepseek-v4-flash` and `deepseek-v4-pro`;

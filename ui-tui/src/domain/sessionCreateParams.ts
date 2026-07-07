@@ -6,17 +6,19 @@ type AcknowledgementName = keyof NonNullable<NonNullable<SessionCreateParams['pr
 const PRESET_OPTION_FLAGS: Record<string, AcknowledgementName> = {
   '--allow-agents': 'agents',
   '--allow-filesystem-mutation': 'filesystem_mutation',
+  '--allow-full-agent': 'full_agent',
   '--allow-mcp': 'mcp',
   '--allow-shell': 'shell',
   '--allow-worktree': 'worktree'
 }
-const ALL_DEVELOPER_ACKNOWLEDGEMENTS: AcknowledgementName[] = [
+const DEVELOPER_ACKNOWLEDGEMENTS: AcknowledgementName[] = [
   'filesystem_mutation',
   'shell',
   'agents',
   'mcp',
   'worktree'
 ]
+const ALL_PRESET_ACKNOWLEDGEMENTS: AcknowledgementName[] = [...DEVELOPER_ACKNOWLEDGEMENTS, 'full_agent']
 
 const isPresetOverlay = (value: string): value is PresetOverlay =>
   value === 'artifacts' ||
@@ -37,11 +39,12 @@ export const promptSessionCreateParamsFromModelArg = (value?: string): SessionCr
   const params: SessionCreateParams = {}
   const runtimeProfile: NonNullable<SessionCreateParams['runtime_profile']> = {}
   const acknowledgements: Record<string, boolean> = {}
+  let memoryDir = ''
   const addAcknowledgement = (value?: string) => {
     for (const raw of value?.split(',') ?? []) {
       const normalized = raw.trim()
 
-      if (ALL_DEVELOPER_ACKNOWLEDGEMENTS.includes(normalized as AcknowledgementName)) {
+      if (ALL_PRESET_ACKNOWLEDGEMENTS.includes(normalized as AcknowledgementName)) {
         acknowledgements[normalized] = true
       }
     }
@@ -210,9 +213,30 @@ export const promptSessionCreateParamsFromModelArg = (value?: string): SessionCr
     }
 
     if (part === '--allow-full-developer') {
-      for (const acknowledgement of ALL_DEVELOPER_ACKNOWLEDGEMENTS) {
+      for (const acknowledgement of DEVELOPER_ACKNOWLEDGEMENTS) {
         acknowledgements[acknowledgement] = true
       }
+      continue
+    }
+
+    if (part === '--memory-dir' || part === '--preset-memory-dir') {
+      const next = parts[i + 1]?.trim()
+
+      if (next) {
+        memoryDir = next
+      }
+
+      i++
+      continue
+    }
+
+    if (part.startsWith('--memory-dir=') || part.startsWith('--preset-memory-dir=')) {
+      const next = part.split('=', 2)[1]?.trim()
+
+      if (next) {
+        memoryDir = next
+      }
+
       continue
     }
 
@@ -229,8 +253,11 @@ export const promptSessionCreateParamsFromModelArg = (value?: string): SessionCr
     params.runtime_profile = runtimeProfile
   }
 
-  if (Object.keys(acknowledgements).length > 0) {
-    params.preset_options = { acknowledgements }
+  if (Object.keys(acknowledgements).length > 0 || memoryDir) {
+    params.preset_options = {
+      ...(Object.keys(acknowledgements).length > 0 ? { acknowledgements } : {}),
+      ...(memoryDir ? { memory_dir: memoryDir } : {})
+    }
   }
 
   return params

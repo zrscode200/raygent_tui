@@ -178,16 +178,36 @@ export type RaygentPresetOverlay =
 
 export interface RaygentPresetOptions {
   acknowledgements?: Partial<Record<RaygentAcknowledgementName, boolean>>
+  memory_dir?: string
 }
 
 export type RaygentAcknowledgementName =
   | 'agents'
   | 'filesystem_mutation'
+  | 'full_agent'
   | 'mcp'
   | 'shell'
   | 'worktree'
 
+export interface RaygentDeveloperAuthorityLevel {
+  acknowledgements?: RaygentAcknowledgementName[]
+  name?: string
+  requires_wiring?: string[]
+  safety_notes?: string[]
+  summary?: string
+  title?: string
+  wired?: string[]
+}
+
+export interface RaygentFullAgentManifest {
+  excluded?: string[]
+  requires_wiring?: string[]
+  version?: string
+  wired?: string[]
+}
+
 export interface RaygentPresetDescriptor {
+  developer_authority_ladder?: RaygentDeveloperAuthorityLevel[]
   capabilities?: string[]
   compatible?: boolean
   context_policy?: string
@@ -205,6 +225,7 @@ export interface RaygentPresetDescriptor {
   resolved_capabilities?: string[]
   resolved_required_options?: string[]
   resolved_safety_notes?: string[]
+  full_agent_manifest?: RaygentFullAgentManifest
   acknowledgement_descriptions?: Partial<Record<RaygentAcknowledgementName, string>>
   acknowledgements?: RaygentAcknowledgementName[]
   recommended?: string[]

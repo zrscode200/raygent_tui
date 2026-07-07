@@ -321,6 +321,42 @@ describe('createSlashHandler', () => {
     expect(ctx.session.newSession).not.toHaveBeenCalled()
   })
 
+  it('strips full-agent create-only flags from scoped /model config values', async () => {
+    patchUiState({ sid: 'sid-abc' })
+
+    const ctx = buildCtx({
+      gateway: {
+        ...buildGateway(),
+        rpc: vi.fn(() => Promise.resolve({ value: 'anthropic/claude-sonnet-4.6' }))
+      },
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [{ role: 'user', text: 'hello' }])
+      }
+    })
+
+    expect(
+      createSlashHandler(ctx)(
+        [
+          '/model anthropic/claude-sonnet-4.6',
+          '--provider openrouter',
+          '--preset full_agent',
+          '--ack full_agent,filesystem_mutation,shell,agents,mcp,worktree',
+          '--memory-dir .raygent/memory',
+          '--allow-full-agent',
+          TUI_SESSION_MODEL_FLAG
+        ].join(' ')
+      )
+    ).toBe(true)
+    expect(ctx.gateway.rpc).toHaveBeenCalledWith('config.set', {
+      confirm_expensive_model: false,
+      key: 'model',
+      session_id: 'sid-abc',
+      value: 'anthropic/claude-sonnet-4.6 --provider openrouter'
+    })
+    expect(ctx.session.newSession).not.toHaveBeenCalled()
+  })
+
   it('reattaches an empty TUI session when /model selects a provider-backed model', () => {
     patchUiState({ sid: 'sid-abc' })
 
@@ -539,6 +575,48 @@ describe('createSlashHandler', () => {
           shell: true,
           worktree: true
         }
+      },
+      provider_profile: 'deepseek'
+    })
+  })
+
+  it('allows acknowledged full-agent /preset_agent flags and memory dir through to session creation', () => {
+    patchUiState({
+      info: {
+        cwd: '/tmp/project',
+        model: 'deepseek-v4-flash',
+        profile_name: 'deepseek',
+        skills: {},
+        tools: {}
+      },
+      sid: 'sid-abc'
+    })
+    const ctx = buildCtx()
+
+    expect(
+      createSlashHandler(ctx)(
+        [
+          '/preset_agent',
+          '--preset full_agent',
+          '--ack full_agent,filesystem_mutation,shell,agents,mcp,worktree',
+          '--memory-dir .raygent/memory'
+        ].join(' ')
+      )
+    ).toBe(true)
+    expect(ctx.session.newSession).toHaveBeenCalledWith('preset session started: full agent', undefined, {
+      cwd: '/tmp/project',
+      model: 'deepseek-v4-flash',
+      preset: 'full_agent',
+      preset_options: {
+        acknowledgements: {
+          agents: true,
+          filesystem_mutation: true,
+          full_agent: true,
+          mcp: true,
+          shell: true,
+          worktree: true
+        },
+        memory_dir: '.raygent/memory'
       },
       provider_profile: 'deepseek'
     })

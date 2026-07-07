@@ -151,7 +151,10 @@ Supported profile keys:
 - `[workspace].name`: display label only.
 - `[session].provider_profile`: `deepseek`, `openai`, `anthropic`, or `custom`.
 - `[session].model`: model id string, such as `deepseek-v4-pro`.
-- `[session].preset`: `chat`, `durable_session`, or `developer`.
+- `[session].preset`: `minimal`, `chat`, `durable_session`, or `developer`.
+  `full_agent` requires explicit acknowledgements and is available through the
+  picker or typed session-create commands, not as a non-interactive workspace
+  default yet.
 - `[session].overlays`: safe overlays such as `task_output` or `session_index`,
   only when `preset` is set.
 - `[runtime].tools`: `none`, `file`, or `project`.
@@ -194,10 +197,11 @@ create a new Raygent session by itself.
 
 For tool-capable Raygent sessions, compatible workspace skills can also be
 attached through Raygent's public `Skill` catalog provider. Tool-capable means
-a manual runtime profile with `tools = "file"` or `tools = "project"`, or an
-explicitly acknowledged `developer` preset. Sessions whose runtime tool
-profile is `none`, plus the `chat` and `durable_session` presets, keep
-workspace skills as slash-command prompt helpers only.
+a manual runtime profile with `tools = "file"` or `tools = "project"`, an
+explicitly acknowledged `developer` preset, or an acknowledged `full_agent`
+preset. Sessions whose runtime tool profile is `none`, plus the `minimal`,
+`chat`, and `durable_session` presets, keep workspace skills as slash-command
+prompt helpers only.
 
 Skills are excluded from runtime attachment when they are disabled, hidden,
 secret-like, non-model-invocable, duplicate, or marked with `context: fork`.
@@ -325,12 +329,17 @@ TUI exposes them as session choices.
 
 Useful presets today:
 
+- `minimal`: model/provider only, no tools or persistence.
 - `chat`: normal chat, no project tools by default.
 - `durable_session`: durable transcript, task-artifact, and session-index
   substrate for longer work.
 - `developer`: developer preset with a read-only floor plus explicit
   acknowledgements for mutation, shell, agents, MCP, and worktree readiness
   before higher authority is constructed.
+- `full_agent`: acknowledged full-agent ceiling with project tools, Bash,
+  agents, MCP, worktree readiness, and required wiring facts. Optional
+  `--memory-dir <path>` supplies the Raygent memory directory for memdir
+  prompt/recall.
 
 Use `/preset_agent` to change the Raygent preset after a session exists:
 
@@ -342,6 +351,12 @@ or:
 
 ```text
 /preset_agent chat
+```
+
+The typed full-agent path must include explicit acknowledgements:
+
+```text
+/sessions new deepseek-v4-flash --provider deepseek --preset full_agent --ack full_agent,filesystem_mutation,shell,agents,mcp,worktree --memory-dir .raygent/memory
 ```
 
 Preset switching does not mutate a live Raygent runtime in place. It creates a

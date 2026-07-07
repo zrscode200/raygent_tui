@@ -33,6 +33,7 @@ from tui_gateway.session_recovery import SessionRecoveryPlan, plan_session_recov
 from tui_gateway.preset_migration import (
     ACKNOWLEDGEMENT_NAMES,
     CURATED_PRESETS,
+    DEVELOPER_ACKNOWLEDGEMENT_NAMES,
     LEGACY_ACKNOWLEDGEMENT_FLAGS,
     LEGACY_FULL_DEVELOPER_FLAG,
     acknowledgement_payload,
@@ -120,11 +121,16 @@ _CONTEXT_PROFILES = frozenset({"environment", "none", "project"})
 _PERMISSION_MODES = frozenset({"acceptEdits", "default", "dontAsk", "plan"})
 _CURATED_PRESETS = CURATED_PRESETS
 _PRESET_CREATE_FLAGS: dict[str, str] = {
+    "minimal": "--preset minimal",
     "chat": "--preset chat",
     "durable_session": "--preset durable_session",
     "developer": (
         "--preset developer --ack filesystem_mutation --ack shell "
         "--ack agents --ack mcp --ack worktree"
+    ),
+    "full_agent": (
+        "--preset full_agent --ack full_agent --ack filesystem_mutation "
+        "--ack shell --ack agents --ack mcp --ack worktree"
     ),
 }
 _SAFE_PRESET_OVERLAYS = frozenset(
@@ -133,6 +139,7 @@ _SAFE_PRESET_OVERLAYS = frozenset(
 _ACKNOWLEDGEMENT_KEYS = frozenset(ACKNOWLEDGEMENT_NAMES)
 _LEGACY_ACK_KEYS = frozenset((*LEGACY_ACKNOWLEDGEMENT_FLAGS, LEGACY_FULL_DEVELOPER_FLAG))
 _PRESET_CAPABILITIES: dict[str, tuple[str, ...]] = {
+    "minimal": (),
     "chat": ("transcripts", "session_index", "compaction"),
     "durable_session": (
         "transcripts",
@@ -149,17 +156,36 @@ _PRESET_CAPABILITIES: dict[str, tuple[str, ...]] = {
         "artifacts",
         "session_index",
     ),
+    "full_agent": (
+        "project_tools",
+        "file_mutation_policy",
+        "project_context",
+        "transcripts",
+        "events",
+        "compaction",
+        "bash",
+        "artifacts",
+        "session_index",
+    ),
 }
 _PRESET_CONTEXT_PROFILE = {
+    "minimal": "none",
     "chat": "none",
     "durable_session": "none",
     "developer": "project",
+    "full_agent": "project",
 }
 _PRESET_TOOL_PROFILE = {
+    "minimal": "none",
     "chat": "none",
     "durable_session": "none",
     "developer": "readonly",
+    "full_agent": "project",
 }
+_FULL_AGENT_ACKNOWLEDGEMENT_NAMES = (
+    "full_agent",
+    *DEVELOPER_ACKNOWLEDGEMENT_NAMES,
+)
 _LOCAL_PATH_RE = re.compile(r"(?:~|/Users/|/private/|/tmp/|/var/|[A-Za-z]:\\)[^\s;:,]+")
 _SECRET_MARKERS = frozenset(
     {"api_key", "apikey", "credential", "password", "secret", "token"}
@@ -282,6 +308,7 @@ class GatewayPresetProfile:
     preset: str | None = None
     overlays: tuple[str, ...] = ()
     safety_acknowledgements: Mapping[str, bool] = field(default_factory=dict)
+    memory_dir: str | None = None
     legacy_preset: str | None = None
     mapping_notes: tuple[str, ...] = ()
 
@@ -291,9 +318,12 @@ class GatewayPresetProfile:
 
     @property
     def requires_permission_handler(self) -> bool:
-        return self.preset == "developer" and (
-            self.safety_acknowledgements.get("filesystem_mutation") is True
-            or self.safety_acknowledgements.get("shell") is True
+        return self.preset == "full_agent" or (
+            self.preset == "developer"
+            and (
+                self.safety_acknowledgements.get("filesystem_mutation") is True
+                or self.safety_acknowledgements.get("shell") is True
+            )
         )
 
     def payload(self) -> dict[str, Any]:
@@ -338,6 +368,16 @@ class GatewayPresetProfile:
         if self.mapping_notes:
             payload["preset_mapping_notes"] = list(self.mapping_notes)
         return payload
+
+
+@dataclass(frozen=True)
+class _ParsedPresetOptions:
+    acknowledgements: dict[str, bool] = field(default_factory=dict)
+    memory_dir: str | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.acknowledgements) or self.memory_dir is not None
 
 
 class StaticGatewayProvider:
@@ -456,7 +496,7 @@ class GatewaySessionManager:
         )
         if preset_profile.requires_permission_handler and self._permission_handler is None:
             raise ValueError(
-                "Raygent preset 'developer' with mutation or shell acknowledgements "
+                f"Raygent preset '{preset_profile.preset}' with tool authority "
                 "requires a permission handler"
             )
         provider = self._provider_resolver(_session_create_provider_spec(params, profile_name))
@@ -3243,6 +3283,16 @@ def _raygent_preset_descriptors() -> list[dict[str, Any]]:
         resolve_preset = getattr(sdk_module, "resolve_raygent_preset")
         preset_options_type = getattr(sdk_module, "RaygentPresetOptions", None)
         acknowledgements_type = getattr(sdk_module, "RaygentAcknowledgements", None)
+        authority_ladder = getattr(
+            sdk_module,
+            "describe_raygent_developer_authority_ladder",
+            None,
+        )
+        full_agent_manifest = getattr(
+            sdk_module,
+            "get_raygent_full_agent_capability_manifest",
+            None,
+        )
     except (AttributeError, ModuleNotFoundError):
         return [_fallback_preset_descriptor(preset) for preset in sorted(_CURATED_PRESETS)]
 
@@ -3271,9 +3321,23 @@ def _raygent_preset_descriptors() -> list[dict[str, Any]]:
         descriptor["create_flags"] = _PRESET_CREATE_FLAGS[preset_id]
         if preset_id == "developer":
             descriptor["requires_acknowledgement"] = True
-            descriptor["acknowledgements"] = list(ACKNOWLEDGEMENT_NAMES)
+            descriptor["acknowledgements"] = list(DEVELOPER_ACKNOWLEDGEMENT_NAMES)
             descriptor["acknowledgement_descriptions"] = _acknowledgement_descriptions(
-                acknowledgements_type
+                acknowledgements_type,
+                names=DEVELOPER_ACKNOWLEDGEMENT_NAMES,
+            )
+            descriptor["developer_authority_ladder"] = _developer_authority_ladder_payload(
+                authority_ladder
+            )
+        if preset_id == "full_agent":
+            descriptor["requires_acknowledgement"] = True
+            descriptor["acknowledgements"] = list(_FULL_AGENT_ACKNOWLEDGEMENT_NAMES)
+            descriptor["acknowledgement_descriptions"] = _acknowledgement_descriptions(
+                acknowledgements_type,
+                names=_FULL_AGENT_ACKNOWLEDGEMENT_NAMES,
+            )
+            descriptor["full_agent_manifest"] = _full_agent_manifest_payload(
+                full_agent_manifest
             )
 
         descriptors.append(_bounded_descriptor(descriptor))
@@ -3356,7 +3420,11 @@ def _descriptor_resolution_facts(resolution: object) -> dict[str, Any]:
     }
 
 
-def _acknowledgement_descriptions(acknowledgements_type: object | None) -> dict[str, str]:
+def _acknowledgement_descriptions(
+    acknowledgements_type: object | None,
+    *,
+    names: tuple[str, ...],
+) -> dict[str, str]:
     if not callable(acknowledgements_type):
         return {}
     try:
@@ -3366,11 +3434,49 @@ def _acknowledgement_descriptions(acknowledgements_type: object | None) -> dict[
     if not isinstance(descriptions, Mapping):
         return {}
     result: dict[str, str] = {}
-    for name in ACKNOWLEDGEMENT_NAMES:
+    for name in names:
         value = descriptions.get(name)
         if isinstance(value, str) and value.strip():
             result[name] = value.strip()
     return result
+
+
+def _developer_authority_ladder_payload(ladder_factory: object | None) -> list[dict[str, Any]]:
+    if not callable(ladder_factory):
+        return []
+    try:
+        levels = tuple(ladder_factory())
+    except Exception:
+        return []
+    rows: list[dict[str, Any]] = []
+    for level in levels[:12]:
+        rows.append(
+            {
+                "acknowledgements": list(getattr(level, "acknowledgements", ()) or ()),
+                "name": str(getattr(level, "name", "") or ""),
+                "requires_wiring": list(getattr(level, "requires_wiring", ()) or ()),
+                "safety_notes": list(getattr(level, "safety_notes", ()) or ()),
+                "summary": str(getattr(level, "summary", "") or ""),
+                "title": str(getattr(level, "title", "") or ""),
+                "wired": list(getattr(level, "wired", ()) or ()),
+            }
+        )
+    return rows
+
+
+def _full_agent_manifest_payload(manifest_factory: object | None) -> dict[str, Any]:
+    if not callable(manifest_factory):
+        return {}
+    try:
+        manifest = manifest_factory()
+    except Exception:
+        return {}
+    return {
+        "excluded": list(getattr(manifest, "excluded", ()) or ()),
+        "requires_wiring": list(getattr(manifest, "requires_wiring", ()) or ()),
+        "version": str(getattr(manifest, "version", "") or ""),
+        "wired": list(getattr(manifest, "wired", ()) or ()),
+    }
 
 
 def _preset_error_reason(exc: BaseException) -> str:
@@ -3387,21 +3493,36 @@ def _bounded_descriptor(descriptor: Mapping[str, Any]) -> dict[str, Any]:
     for key, value in descriptor.items():
         if key == "factory_kwargs":
             continue
-        if isinstance(value, str):
-            safe[key] = _safe_descriptor_text(value)[:500]
-        elif isinstance(value, bool):
-            safe[key] = value
-        elif isinstance(value, (list, tuple)):
-            safe[key] = [_safe_descriptor_text(str(item))[:200] for item in value[:30]]
-        elif isinstance(value, Mapping):
-            safe[key] = {
-                _safe_descriptor_text(str(item_key))[:100]: _safe_descriptor_text(
-                    str(item_value)
-                )[:500]
-                for item_key, item_value in value.items()
-                if isinstance(item_key, str)
-            }
+        bounded = _bounded_descriptor_value(value)
+        if bounded is not None:
+            safe[key] = bounded
     return safe
+
+
+def _bounded_descriptor_value(value: object) -> object | None:
+    if isinstance(value, str):
+        return _safe_descriptor_text(value)[:500]
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    if isinstance(value, (list, tuple)):
+        bounded_items = []
+        for item in value[:30]:
+            bounded = _bounded_descriptor_value(item)
+            if bounded is not None:
+                bounded_items.append(bounded)
+        return bounded_items
+    if isinstance(value, Mapping):
+        bounded_map: dict[str, object] = {}
+        for item_key, item_value in value.items():
+            if not isinstance(item_key, str):
+                continue
+            bounded = _bounded_descriptor_value(item_value)
+            if bounded is not None:
+                bounded_map[_safe_descriptor_text(str(item_key))[:100]] = bounded
+        return bounded_map
+    return None
 
 
 def _safe_descriptor_text(value: str) -> str:
@@ -3629,11 +3750,12 @@ def _preset_profile_from_params(params: Mapping[str, Any]) -> GatewayPresetProfi
     preset_migration = migrate_preset_name(raw_preset) if raw_preset is not None else None
     preset = preset_migration.preset if preset_migration is not None else None
     overlays = _preset_overlays_from_params(params.get("overlays"))
-    safety_acknowledgements = _preset_options_from_params(params.get("preset_options"))
+    parsed_options = _preset_options_from_params(params.get("preset_options"))
+    safety_acknowledgements = parsed_options.acknowledgements
     if preset is None:
         if overlays:
             raise ValueError("Raygent preset overlays require preset")
-        if safety_acknowledgements:
+        if parsed_options.enabled:
             raise ValueError("Raygent preset_options require preset")
         return GatewayPresetProfile()
 
@@ -3648,8 +3770,12 @@ def _preset_profile_from_params(params: Mapping[str, Any]) -> GatewayPresetProfi
         merged = full_developer_acknowledgements()
         merged.update(safety_acknowledgements)
         safety_acknowledgements = merged
-    if safety_acknowledgements and preset != "developer":
-        raise ValueError("Raygent preset acknowledgements are only supported for developer")
+    if safety_acknowledgements and preset not in {"developer", "full_agent"}:
+        raise ValueError(
+            "Raygent preset acknowledgements are only supported for developer and full_agent"
+        )
+    if parsed_options.memory_dir is not None and preset != "full_agent":
+        raise ValueError("Raygent preset_options.memory_dir is only supported for full_agent")
     if (
         preset == "developer"
         and safety_acknowledgements.get("shell") is True
@@ -3658,11 +3784,23 @@ def _preset_profile_from_params(params: Mapping[str, Any]) -> GatewayPresetProfi
         raise ValueError(
             "Raygent developer shell acknowledgement requires filesystem_mutation"
         )
+    if preset == "full_agent":
+        missing = [
+            name
+            for name in _FULL_AGENT_ACKNOWLEDGEMENT_NAMES
+            if safety_acknowledgements.get(name) is not True
+        ]
+        if missing:
+            raise ValueError(
+                "Raygent full_agent preset requires acknowledgements: "
+                + ", ".join(missing)
+            )
 
     return GatewayPresetProfile(
         preset=preset,
         overlays=overlays,
         safety_acknowledgements=safety_acknowledgements,
+        memory_dir=parsed_options.memory_dir,
         legacy_preset=(
             preset_migration.legacy_preset
             if preset_migration is not None
@@ -3698,9 +3836,9 @@ def _preset_overlays_from_params(value: object) -> tuple[str, ...]:
     return tuple(overlays)
 
 
-def _preset_options_from_params(value: object) -> dict[str, bool]:
+def _preset_options_from_params(value: object) -> _ParsedPresetOptions:
     if value is None:
-        return {}
+        return _ParsedPresetOptions()
     if not isinstance(value, Mapping):
         raise ValueError("Raygent preset_options must be an object")
     raw_acknowledgements = value.get("acknowledgements")
@@ -3709,7 +3847,7 @@ def _preset_options_from_params(value: object) -> dict[str, bool]:
         if not isinstance(raw_acknowledgements, Mapping):
             raise ValueError("Raygent preset_options.acknowledgements must be an object")
         nested_keys = {str(key) for key in raw_acknowledgements}
-    allowed = _ACKNOWLEDGEMENT_KEYS | _LEGACY_ACK_KEYS | {"acknowledgements"}
+    allowed = _ACKNOWLEDGEMENT_KEYS | _LEGACY_ACK_KEYS | {"acknowledgements", "memory_dir"}
     unknown = sorted(str(key) for key in value if key not in allowed)
     unknown.extend(sorted(key for key in nested_keys if key not in _ACKNOWLEDGEMENT_KEYS))
     if unknown:
@@ -3719,17 +3857,25 @@ def _preset_options_from_params(value: object) -> dict[str, bool]:
         )
 
     for key, raw in value.items():
-        if key == "acknowledgements":
+        if key in {"acknowledgements", "memory_dir"}:
             continue
         if key in allowed and not isinstance(raw, bool):
             raise ValueError(f"Raygent preset_options.{key} must be a boolean")
+    memory_dir = None
+    if "memory_dir" in value:
+        memory_dir = _non_empty_str(value.get("memory_dir"))
+        if memory_dir is None:
+            raise ValueError("Raygent preset_options.memory_dir must be a non-empty string")
     if isinstance(raw_acknowledgements, Mapping):
         for key, raw in raw_acknowledgements.items():
             if not isinstance(raw, bool):
                 raise ValueError(
                     f"Raygent preset_options.acknowledgements.{key} must be a boolean"
                 )
-    return coerce_acknowledgements(value)
+    return _ParsedPresetOptions(
+        acknowledgements=coerce_acknowledgements(value),
+        memory_dir=memory_dir,
+    )
 
 
 def _validate_runtime_profile_preset_boundary(
@@ -3839,6 +3985,11 @@ def _raygent_preset_options(
         "enable_runtime_events": True,
         "enable_session_index": True,
     }
+    if preset_profile.memory_dir is not None:
+        memory_dir = Path(preset_profile.memory_dir).expanduser()
+        if not memory_dir.is_absolute():
+            memory_dir = Path(cwd).expanduser() / memory_dir
+        kwargs["memory_dir"] = memory_dir
     return options_type(**kwargs)
 
 

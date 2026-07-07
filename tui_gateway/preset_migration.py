@@ -6,17 +6,21 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-CURATED_PRESETS = frozenset({"chat", "developer", "durable_session"})
+CURATED_PRESETS = frozenset({"minimal", "chat", "developer", "durable_session", "full_agent"})
 LEGACY_PRESET_MAP = {
     "long_running_task": "durable_session",
     "full_developer": "developer",
 }
-ACKNOWLEDGEMENT_NAMES = (
+DEVELOPER_ACKNOWLEDGEMENT_NAMES = (
     "filesystem_mutation",
     "shell",
     "agents",
     "mcp",
     "worktree",
+)
+ACKNOWLEDGEMENT_NAMES = (
+    *DEVELOPER_ACKNOWLEDGEMENT_NAMES,
+    "full_agent",
 )
 LEGACY_ACKNOWLEDGEMENT_FLAGS = {
     "allow_filesystem_mutation": "filesystem_mutation",
@@ -48,7 +52,7 @@ class OverlayMigration:
 def full_developer_acknowledgements() -> dict[str, bool]:
     """Return the successor acknowledgement set for legacy full_developer."""
 
-    return {name: True for name in ACKNOWLEDGEMENT_NAMES}
+    return {name: True for name in DEVELOPER_ACKNOWLEDGEMENT_NAMES}
 
 
 def migrate_preset_name(preset: str) -> PresetMigration:
@@ -120,6 +124,7 @@ def acknowledgement_payload(acknowledgements: Mapping[str, bool]) -> dict[str, o
 __all__ = [
     "ACKNOWLEDGEMENT_NAMES",
     "CURATED_PRESETS",
+    "DEVELOPER_ACKNOWLEDGEMENT_NAMES",
     "LEGACY_ACKNOWLEDGEMENT_FLAGS",
     "LEGACY_FULL_DEVELOPER_FLAG",
     "LEGACY_OVERLAY_MAP",
