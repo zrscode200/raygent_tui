@@ -456,6 +456,13 @@ cd ui-tui && npx vitest run
 git diff --check
 ```
 
+Optional SDK smoke against the editable sibling Raygent kernel:
+
+```bash
+uv sync --group sdk-smoke --python .venv/bin/python
+.venv/bin/python -B -m unittest tests.test_sdk_integration
+```
+
 Automated verification should remain fake/no-network unless a human operator
 explicitly runs a real-provider smoke.
 
