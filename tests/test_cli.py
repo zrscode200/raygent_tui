@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from raygent_tui.cli import main
@@ -47,59 +46,63 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         return stream.getvalue()
 
-    def test_status_default(self) -> None:
-        output = self.run_cli("status", "--width", "72")
-        self.assertIn("RAYGENT OPERATOR", output)
-        self.assertIn("Workspace", output)
-
-    def test_events_json(self) -> None:
-        output = self.run_cli("events", "--json")
-        first = json.loads(output.splitlines()[0])
-        self.assertEqual(first["id"], "evt-001")
-        self.assertEqual(first["kind"], "session.resumed")
-
-    def test_staged_interactive_commands_are_disabled(self) -> None:
-        cases = (
-            ["live"],
-            ["decisions"],
-        )
-        for argv in cases:
-            with self.subTest(command=argv[0]):
-                stream = io.StringIO()
-                error_stream = io.StringIO()
-                with redirect_stdout(stream), redirect_stderr(error_stream):
-                    code = main(argv)
-
-                self.assertEqual(code, 2)
-                self.assertEqual(stream.getvalue(), "")
-                self.assertIn("active Raygent Ink TUI", error_stream.getvalue())
-                self.assertIn("command remains staged", error_stream.getvalue())
-
-    def test_tui_requires_terminal_before_launching(self) -> None:
+    def test_top_level_help_lists_clean_operator_surface(self) -> None:
         stream = io.StringIO()
         error_stream = io.StringIO()
         with redirect_stdout(stream), redirect_stderr(error_stream):
-            code = main(["tui"])
+            with self.assertRaises(SystemExit) as raised:
+                main(["--help"], prog="raygent")
+
+        self.assertEqual(raised.exception.code, 0)
+        self.assertEqual(error_stream.getvalue(), "")
+        output = stream.getvalue()
+        self.assertIn("Raygent TUI operator launcher", output)
+        self.assertIn("raygent --cwd /path/to/workspace", output)
+        for command in ("doctor", "review", "sessions", "export"):
+            self.assertIn(command, output)
+        for removed in (
+            "status",
+            "events",
+            "command",
+            "live",
+            "control",
+            "live-sdk",
+            "decisions",
+            "tui",
+        ):
+            self.assertNotIn(f"    {removed}", output)
+
+    def test_removed_public_commands_are_not_registered(self) -> None:
+        for command in (
+            "status",
+            "events",
+            "command",
+            "live",
+            "control",
+            "live-sdk",
+            "decisions",
+            "tui",
+        ):
+            with self.subTest(command=command):
+                stream = io.StringIO()
+                error_stream = io.StringIO()
+                with redirect_stdout(stream), redirect_stderr(error_stream):
+                    with self.assertRaises(SystemExit) as raised:
+                        main([command])
+
+                self.assertEqual(raised.exception.code, 2)
+                self.assertEqual(stream.getvalue(), "")
+                self.assertIn("invalid choice", error_stream.getvalue())
+
+    def test_no_command_requires_terminal_before_launching(self) -> None:
+        stream = io.StringIO()
+        error_stream = io.StringIO()
+        with redirect_stdout(stream), redirect_stderr(error_stream):
+            code = main([])
 
         self.assertEqual(code, 2)
         self.assertEqual(stream.getvalue(), "")
         self.assertIn("The TUI requires a terminal.", error_stream.getvalue())
-
-    def test_tui_routes_to_ink_launcher_when_terminal_is_available(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch("raygent_tui.ink_launcher.launch_ink_tui", return_value=0) as launch_ink_tui,
-        ):
-            code = main(["tui", "/tmp/transcripts"])
-
-        self.assertEqual(code, 0)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertEqual(error_stream.getvalue(), "")
-        launch_ink_tui.assert_called_once_with(workspace_cwd=None)
 
     def test_raygent_command_defaults_to_ink_launcher_when_terminal_is_available(self) -> None:
         stream = io.StringIO()
@@ -133,71 +136,155 @@ class CliTests(unittest.TestCase):
         self.assertEqual(error_stream.getvalue(), "")
         launch_ink_tui.assert_called_once_with(workspace_cwd="/tmp/workspace")
 
-    def test_tui_cwd_option_routes_to_ink_launcher(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch("raygent_tui.ink_launcher.launch_ink_tui", return_value=0) as launch_ink_tui,
-        ):
-            code = main(["tui", "--cwd", "/tmp/workspace"])
+    def test_doctor_cwd_option_overrides_global_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            workspace = root / "workspace"
+            command_workspace = root / "command-workspace"
+            workspace.mkdir()
+            command_workspace.mkdir()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+            stream = io.StringIO()
+
+            with (
+                redirect_stdout(stream),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "RAYGENT_TUI_NODE": "/fake/node",
+                        "RAYGENT_PYTHON": "/fake/python",
+                    },
+                    clear=True,
+                ),
+                patch("raygent_tui.ink_launcher.subprocess.run", side_effect=_fake_probe_run()),
+            ):
+                code = main(
+                    [
+                        "--cwd",
+                        str(workspace),
+                        "doctor",
+                        "--repo-root",
+                        str(root),
+                        "--cwd",
+                        str(command_workspace),
+                    ]
+                )
 
         self.assertEqual(code, 0)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertEqual(error_stream.getvalue(), "")
-        launch_ink_tui.assert_called_once_with(workspace_cwd="/tmp/workspace")
+        self.assertIn(f"OK workspace cwd: {command_workspace}", stream.getvalue())
 
-    def test_control_requires_terminal_before_launching(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with redirect_stdout(stream), redirect_stderr(error_stream):
-            code = main(["control"])
+    def test_doctor_reports_successful_local_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+
+            with (
+                patch.dict(
+                    "os.environ",
+                    {
+                        "RAYGENT_TUI_NODE": "/fake/node",
+                        "RAYGENT_PYTHON": "/fake/python",
+                    },
+                    clear=True,
+                ),
+                patch("raygent_tui.ink_launcher.subprocess.run", side_effect=_fake_probe_run()),
+            ):
+                output = self.run_cli("doctor", "--repo-root", str(root))
+
+        self.assertIn("Raygent Ink TUI diagnostics", output)
+        self.assertIn("OK node: /fake/node (v20.0.0)", output)
+        self.assertIn("OK app root:", output)
+        self.assertIn("OK workspace cwd:", output)
+        self.assertIn("OK ink bundle:", output)
+        self.assertIn("OK gateway python: /fake/python (Python 3.12.12)", output)
+        self.assertIn("OK tui_gateway: import ok", output)
+        self.assertIn("OK raygent_harness: import ok", output)
+
+    def test_doctor_reports_missing_bundle_without_starting_tui(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            stream = io.StringIO()
+
+            with (
+                redirect_stdout(stream),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "RAYGENT_TUI_NODE": "/fake/node",
+                        "RAYGENT_PYTHON": "/fake/python",
+                    },
+                    clear=True,
+                ),
+                patch("raygent_tui.ink_launcher.subprocess.run", side_effect=_fake_probe_run()),
+            ):
+                code = main(["doctor", "--repo-root", str(root)])
 
         self.assertEqual(code, 2)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertIn("The TUI requires a terminal.", error_stream.getvalue())
+        self.assertIn("FAIL ink bundle:", stream.getvalue())
+        self.assertIn("npm run build", stream.getvalue())
 
-    def test_control_routes_to_ink_launcher_when_terminal_is_available(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch("raygent_tui.ink_launcher.launch_ink_tui", return_value=0) as launch_ink_tui,
-        ):
-            code = main(["control", "--base-dir", "/tmp/transcripts"])
+    def test_doctor_reports_missing_raygent_import(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+            stream = io.StringIO()
 
-        self.assertEqual(code, 0)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertEqual(error_stream.getvalue(), "")
-        launch_ink_tui.assert_called_once_with(workspace_cwd=None)
+            with (
+                redirect_stdout(stream),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "RAYGENT_TUI_NODE": "/fake/node",
+                        "RAYGENT_PYTHON": "/fake/python",
+                    },
+                    clear=True,
+                ),
+                patch(
+                    "raygent_tui.ink_launcher.subprocess.run",
+                    side_effect=_fake_probe_run(missing_raygent=True),
+                ),
+            ):
+                code = main(["doctor", "--repo-root", str(root)])
 
-    def test_control_ignores_legacy_selected_session_id_for_ink_launcher(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch("raygent_tui.ink_launcher.launch_ink_tui", return_value=0) as launch_ink_tui,
-        ):
-            code = main(
-                [
-                    "control",
-                    "--base-dir",
-                    "/tmp/transcripts",
-                    "--session-id",
-                    "sess-open",
-                ]
-            )
+        self.assertEqual(code, 2)
+        self.assertIn("FAIL raygent_harness:", stream.getvalue())
+        self.assertIn("No module named raygent_harness", stream.getvalue())
+        self.assertIn("RAYGENT_PYTHON", stream.getvalue())
 
-        self.assertEqual(code, 0)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertEqual(error_stream.getvalue(), "")
-        launch_ink_tui.assert_called_once_with(workspace_cwd=None)
+    def test_doctor_requires_node_twenty_or_newer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
+            entry.parent.mkdir(parents=True)
+            entry.write_text("console.log('ok')\n", encoding="utf-8")
+            stream = io.StringIO()
+
+            with (
+                redirect_stdout(stream),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "RAYGENT_TUI_NODE": "/fake/node",
+                        "RAYGENT_PYTHON": "/fake/python",
+                    },
+                    clear=True,
+                ),
+                patch(
+                    "raygent_tui.ink_launcher.subprocess.run",
+                    side_effect=_fake_probe_run(node_version="v18.19.0"),
+                ),
+            ):
+                code = main(["doctor", "--repo-root", str(root)])
+
+        self.assertEqual(code, 2)
+        self.assertIn("FAIL node:", stream.getvalue())
+        self.assertIn("Node 20+ is required", stream.getvalue())
 
     def test_ink_launch_plan_reports_missing_node(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -399,254 +486,6 @@ class CliTests(unittest.TestCase):
 
         self.assertEqual(code, 2)
         self.assertIn("failed to start node executable", error_stream.getvalue())
-
-    def test_doctor_reports_successful_local_environment(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir).resolve()
-            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
-            entry.parent.mkdir(parents=True)
-            entry.write_text("console.log('ok')\n", encoding="utf-8")
-
-            with (
-                patch.dict(
-                    "os.environ",
-                    {
-                        "RAYGENT_TUI_NODE": "/fake/node",
-                        "RAYGENT_PYTHON": "/fake/python",
-                    },
-                    clear=True,
-                ),
-                patch("raygent_tui.ink_launcher.subprocess.run", side_effect=_fake_probe_run()),
-            ):
-                output = self.run_cli("doctor", "--repo-root", str(root))
-
-        self.assertIn("Raygent Ink TUI diagnostics", output)
-        self.assertIn("OK node: /fake/node (v20.0.0)", output)
-        self.assertIn("OK app root:", output)
-        self.assertIn("OK workspace cwd:", output)
-        self.assertIn("OK ink bundle:", output)
-        self.assertIn("OK gateway python: /fake/python (Python 3.12.12)", output)
-        self.assertIn("OK tui_gateway: import ok", output)
-        self.assertIn("OK raygent_harness: import ok", output)
-
-    def test_doctor_reports_missing_bundle_without_starting_tui(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir).resolve()
-            stream = io.StringIO()
-
-            with (
-                redirect_stdout(stream),
-                patch.dict(
-                    "os.environ",
-                    {
-                        "RAYGENT_TUI_NODE": "/fake/node",
-                        "RAYGENT_PYTHON": "/fake/python",
-                    },
-                    clear=True,
-                ),
-                patch("raygent_tui.ink_launcher.subprocess.run", side_effect=_fake_probe_run()),
-            ):
-                code = main(["doctor", "--repo-root", str(root)])
-
-        self.assertEqual(code, 2)
-        self.assertIn("FAIL ink bundle:", stream.getvalue())
-        self.assertIn("npm run build", stream.getvalue())
-
-    def test_doctor_reports_missing_raygent_import(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir).resolve()
-            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
-            entry.parent.mkdir(parents=True)
-            entry.write_text("console.log('ok')\n", encoding="utf-8")
-            stream = io.StringIO()
-
-            with (
-                redirect_stdout(stream),
-                patch.dict(
-                    "os.environ",
-                    {
-                        "RAYGENT_TUI_NODE": "/fake/node",
-                        "RAYGENT_PYTHON": "/fake/python",
-                    },
-                    clear=True,
-                ),
-                patch(
-                    "raygent_tui.ink_launcher.subprocess.run",
-                    side_effect=_fake_probe_run(missing_raygent=True),
-                ),
-            ):
-                code = main(["doctor", "--repo-root", str(root)])
-
-        self.assertEqual(code, 2)
-        self.assertIn("FAIL raygent_harness:", stream.getvalue())
-        self.assertIn("No module named raygent_harness", stream.getvalue())
-        self.assertIn("RAYGENT_PYTHON", stream.getvalue())
-
-    def test_doctor_requires_node_twenty_or_newer(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir).resolve()
-            entry = (root / "ui-tui" / "dist" / "entry.js").resolve()
-            entry.parent.mkdir(parents=True)
-            entry.write_text("console.log('ok')\n", encoding="utf-8")
-            stream = io.StringIO()
-
-            with (
-                redirect_stdout(stream),
-                patch.dict(
-                    "os.environ",
-                    {
-                        "RAYGENT_TUI_NODE": "/fake/node",
-                        "RAYGENT_PYTHON": "/fake/python",
-                    },
-                    clear=True,
-                ),
-                patch(
-                    "raygent_tui.ink_launcher.subprocess.run",
-                    side_effect=_fake_probe_run(node_version="v18.19.0"),
-                ),
-            ):
-                code = main(["doctor", "--repo-root", str(root)])
-
-        self.assertEqual(code, 2)
-        self.assertIn("FAIL node:", stream.getvalue())
-        self.assertIn("Node 20+ is required", stream.getvalue())
-
-    def test_live_sdk_requires_terminal_before_loading_provider_or_session(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with redirect_stdout(stream), redirect_stderr(error_stream):
-            code = main(
-                [
-                    "live-sdk",
-                    "--provider",
-                    "missing-provider",
-                    "--model",
-                    "demo-model",
-                    "--prompt",
-                    "hello",
-                    "--cwd",
-                    "/work",
-                ]
-            )
-
-        self.assertEqual(code, 2)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertIn("The TUI requires a terminal.", error_stream.getvalue())
-        self.assertNotIn("could not load provider", error_stream.getvalue())
-
-    def test_live_sdk_routes_to_renewed_shell_when_terminal_is_available(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        captured: dict[str, object] = {}
-        attached = SimpleNamespace(model="demo-model")
-
-        def fake_create_live_sdk_session(config: object, **kwargs: object) -> object:
-            captured["config"] = config
-            captured.update(kwargs)
-            return attached
-
-        with (
-            redirect_stdout(stream),
-            redirect_stderr(error_stream),
-            patch("raygent_tui.cli._terminal_available", return_value=True),
-            patch(
-                "raygent_tui.live_sdk.create_live_sdk_session",
-                side_effect=fake_create_live_sdk_session,
-            ),
-            patch("raygent_tui.tui.run_live_sdk", return_value=0) as run_live_sdk,
-        ):
-            code = main(
-                [
-                    "live-sdk",
-                    "--provider",
-                    "provider_module:build_provider",
-                    "--model",
-                    "demo-model",
-                    "--prompt",
-                    "hello",
-                    "--cwd",
-                    "/work",
-                    "--session-id",
-                    "session-live",
-                    "--enable-goal-runtime",
-                    "--goal-runtime-install-on-create",
-                ]
-            )
-
-        self.assertEqual(code, 0)
-        self.assertEqual(stream.getvalue(), "")
-        self.assertEqual(error_stream.getvalue(), "")
-        config = captured["config"]
-        self.assertEqual(getattr(config, "provider"), "provider_module:build_provider")
-        self.assertEqual(getattr(config, "model"), "demo-model")
-        self.assertEqual(getattr(config, "prompt"), "hello")
-        self.assertEqual(getattr(config, "cwd"), "/work")
-        self.assertEqual(getattr(config, "session_id"), "session-live")
-        self.assertTrue(getattr(config, "enable_goal_runtime"))
-        self.assertTrue(getattr(config, "goal_runtime_install_on_create"))
-        self.assertIsNone(captured["permission_responder"])
-        run_live_sdk.assert_called_once_with(
-            attached,
-            "hello",
-            label="Raygent SDK: demo-model",
-            session_id="session-live",
-            permission_controller=None,
-        )
-
-    def test_live_sdk_does_not_expose_bypass_permissions_mode(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with redirect_stdout(stream), redirect_stderr(error_stream):
-            with self.assertRaises(SystemExit):
-                main(
-                    [
-                        "live-sdk",
-                        "--provider",
-                        "provider_module:build_provider",
-                        "--model",
-                        "demo-model",
-                        "--prompt",
-                        "hello",
-                        "--cwd",
-                        "/work",
-                        "--permission-mode",
-                        "bypassPermissions",
-                    ]
-                )
-        self.assertIn("invalid choice", error_stream.getvalue())
-
-    def test_live_sdk_help_lists_final_operator_options(self) -> None:
-        stream = io.StringIO()
-        error_stream = io.StringIO()
-        with redirect_stdout(stream), redirect_stderr(error_stream):
-            with self.assertRaises(SystemExit) as raised:
-                main(["live-sdk", "--help"])
-
-        self.assertEqual(raised.exception.code, 0)
-        output = stream.getvalue()
-        self.assertEqual(error_stream.getvalue(), "")
-        for option in (
-            "--provider",
-            "--provider-profile",
-            "--model",
-            "--prompt",
-            "--cwd",
-            "--session-id",
-            "--context",
-            "--tools",
-            "--enable-bash",
-            "--permission-mode",
-            "--enable-goal-runtime",
-            "--goal-runtime-install-on-create",
-        ):
-            self.assertIn(option, output)
-        self.assertIn("bypassPermissions is not exposed", output)
-
-    def test_command_receipt(self) -> None:
-        output = self.run_cli("command", "checkpoint.create", "--target-id", "obj-001")
-        receipt = json.loads(output)
-        self.assertEqual(receipt["kind"], "command.checkpoint.create")
-        self.assertIn("obj-001", receipt["detail"])
 
     def test_review_transcript_renders_summary_and_timeline(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

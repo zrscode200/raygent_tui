@@ -53,8 +53,7 @@ runs without a TTY and checks the TUI app root, Raygent workspace cwd, Node 20+,
 the built Ink bundle, gateway Python, `tui_gateway`, and `raygent_harness`
 importability. It does not start the TUI, install dependencies, call providers,
 execute tools, read credentials, mutate permission policy, or edit Raygent
-source. `raygent-tui doctor` remains a compatibility entrypoint for the same
-preflight.
+source.
 
 ## Implemented RPC Surface
 

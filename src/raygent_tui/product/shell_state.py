@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from pathlib import PurePath
 from shlex import quote as shell_quote
 from typing import Literal
 
@@ -3741,12 +3740,9 @@ def session_replay_handoff_command(row: SessionRow) -> str | None:
     transcript_path = _metadata_value(row.metadata, "transcript_path")
     if not isinstance(transcript_path, str) or not transcript_path:
         return None
-    parent = str(PurePath(transcript_path).parent)
-    if not parent or parent == ".":
-        return None
     return (
-        "raygent-tui control "
-        f"--base-dir {shell_quote(parent)} "
+        "raygent review "
+        f"{shell_quote(transcript_path)} "
         f"--session-id {shell_quote(row.session_id)}"
     )
 

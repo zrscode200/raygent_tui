@@ -382,12 +382,12 @@ def control_action_status(
             return "Select a session, run, goal, or artifact before exporting."
         if selected_ref.kind == "artifact":
             return (
-                "Export available: use `raygent-tui export <transcript.jsonl> "
+                "Export available: use `raygent export <transcript.jsonl> "
                 f"--artifact-id {selected_ref.id}` for a safe JSON summary."
             )
         if selected_ref.kind in {"session", "run", "goal"}:
             return (
-                "Export available: use `raygent-tui export <transcript.jsonl>` "
+                "Export available: use `raygent export <transcript.jsonl>` "
                 "for a safe session JSON summary."
             )
         return "Select a session, run, goal, or artifact before exporting."

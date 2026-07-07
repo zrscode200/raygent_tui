@@ -164,13 +164,12 @@ cd /path/to/your/project
 raygent
 ```
 
-`raygent` is the preferred local source-checkout / editable-install command.
-`raygent-tui tui` and `raygent-tui control` remain compatibility aliases for the
-same active Ink shell. The Python CLI launches `node ui-tui/dist/entry.js` from
-the TUI app root, and the Ink app starts the Python gateway over stdio. The
-Raygent workspace cwd is separate: by default it is the directory where the
-operator invoked `raygent`, and `--cwd <path>` selects another existing readable
-project directory.
+`raygent` is the local source-checkout / editable-install command. Run it
+without a subcommand to open the active Ink shell. The Python CLI launches
+`node ui-tui/dist/entry.js` from the TUI app root, and the Ink app starts the
+Python gateway over stdio. The Raygent workspace cwd is separate: by default it
+is the directory where the operator invoked `raygent`, and `--cwd <path>`
+selects another existing readable project directory.
 If `raygent` is not found after running the path installer, reload your shell
 config or open a new terminal.
 

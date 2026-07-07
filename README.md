@@ -171,13 +171,13 @@ cd /path/to/your/project
 raygent
 ```
 
-`raygent` is the preferred local source-checkout / editable-install command.
-`raygent-tui tui` and `raygent-tui control` remain compatibility aliases for the
-same active Ink shell. The launcher requires a real TTY, finds `node`, runs
-`ui-tui/dist/entry.js` from the TUI app root, and keeps the Raygent workspace cwd
-separate from that app root. By default, the workspace cwd is the directory where
-the operator invoked `raygent`; pass `--cwd <path>` to select a different
-project directory. `--cwd` must point to an existing readable directory.
+`raygent` is the local source-checkout / editable-install command. Run it
+without a subcommand to open the active Ink shell. The launcher requires a real
+TTY, finds `node`, runs `ui-tui/dist/entry.js` from the TUI app root, and keeps
+the Raygent workspace cwd separate from that app root. By default, the workspace
+cwd is the directory where the operator invoked `raygent`; pass `--cwd <path>`
+to select a different project directory. `--cwd` must point to an existing
+readable directory.
 If `raygent` is not found after running the path installer, reload your shell
 config or open a new terminal.
 

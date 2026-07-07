@@ -1507,16 +1507,16 @@ class ProductShellTests(unittest.TestCase):
         result = app.execute_replay_command("/open selected")
 
         self.assertIn(
-            "open replay: raygent-tui control --base-dir "
-            "/repo/.raygent/transcripts --session-id sess-1",
+            "open replay: raygent review "
+            "/repo/.raygent/transcripts/session.jsonl --session-id sess-1",
             rendered,
         )
         self.assertEqual(tuple(row.action_id for row in app.state.actions), ("action.open_replay",))
         self.assertEqual(result.status, "ok")
         self.assertEqual(
             result.detail,
-            "raygent-tui control --base-dir "
-            "/repo/.raygent/transcripts --session-id sess-1",
+            "raygent review "
+            "/repo/.raygent/transcripts/session.jsonl --session-id sess-1",
         )
         self.assertIs(result.state, app.state)
 

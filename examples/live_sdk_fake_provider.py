@@ -1,14 +1,4 @@
-"""No-network provider for local `raygent-tui live-sdk` smoke runs.
-
-Usage from the repo root after installing the optional local Raygent SDK group:
-
-    .venv/bin/python -m raygent_tui live-sdk \
-      --provider examples.live_sdk_fake_provider:build_provider \
-      --model demo-model \
-      --prompt "Say hello" \
-      --cwd . \
-      --tools none \
-      --context none
+"""No-network provider for local Raygent SDK integration tests.
 
 The provider imports Raygent model types only when Raygent calls a method, so
 the module itself remains importable before the optional SDK dependency is

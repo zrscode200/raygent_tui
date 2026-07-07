@@ -8,9 +8,8 @@ from raygent_tui.product.shell import run_renewed_product_shell
 
 
 _RENEWED_PRODUCT_MESSAGE = (
-    "The active Raygent Ink TUI is available through `raygent-tui tui` or "
-    "`raygent-tui control`. This legacy command remains staged for a later "
-    "product surface."
+    "The active Raygent Ink TUI is available through `raygent`. This legacy "
+    "command remains staged for a later product surface."
 )
 
 
