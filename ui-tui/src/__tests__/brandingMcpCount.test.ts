@@ -420,6 +420,36 @@ describe('branding workspace capability summary', () => {
     expect(workspaceCapabilityLines(info)).toContain('runtime: Skill tool eligible for this session')
   })
 
+  it('uses full-agent capability facts for workspace Skill tool eligibility', () => {
+    const info = {
+      ...baseInfo([]),
+      runtime_profile: {
+        context: 'project',
+        preset: 'full_agent',
+        preset_capabilities: ['project_tools', 'file_mutation_policy'],
+        tools: 'none'
+      },
+      workspace_capabilities: {
+        skills: {
+          enabled: true,
+          items: [
+            {
+              context: 'project',
+              description: 'Brief notes',
+              name: 'brief',
+              relpath: '.raygent/skills/brief/SKILL.md',
+              user_invocable: true,
+              model_invocable: true
+            }
+          ]
+        },
+        valid: true
+      }
+    } satisfies SessionInfo
+
+    expect(workspaceCapabilityLines(info)).toContain('runtime: Skill tool eligible for this session')
+  })
+
   it('keeps disabled capability diagnostics bounded and visible', () => {
     const info = {
       ...baseInfo([]),

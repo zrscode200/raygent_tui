@@ -252,11 +252,18 @@ const sessionSupportsWorkspaceSkillTool = (info: SessionInfo) => {
     return false
   }
 
-  if (profile.preset === 'developer') {
+  if (profile.tools && profile.tools !== 'none') {
     return true
   }
 
-  return profile.tools === 'file' || profile.tools === 'project'
+  const capabilities = new Set((profile.preset_capabilities ?? []).map(capabilityLabel))
+
+  return (
+    capabilities.has('readonly tools') ||
+    capabilities.has('file tools') ||
+    capabilities.has('project tools') ||
+    capabilities.has('file mutation policy')
+  )
 }
 
 export const workspaceCapabilityLines = (info: SessionInfo): string[] => {

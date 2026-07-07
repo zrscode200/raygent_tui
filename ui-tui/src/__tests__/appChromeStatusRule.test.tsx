@@ -195,6 +195,135 @@ describe('StatusRule session count click target', () => {
     const budget = findElementWithText(element, 'budget exceeded')
     expect(budget?.props.color).toBe(DEFAULT_THEME.color.error)
   })
+
+  it('does not replace hidden budget-exceeded state with lower-priority cost', () => {
+    const element = StatusRule({
+      ...baseProps,
+      cols: 100,
+      cwdLabel: '~/src/raygent-agent/apps/desktop/profile-aware-chrome-with-a-long-branch-name',
+      showCost: true,
+      usage: { budget_exceeded: true, cost_usd: 0.5, total: 50_000 }
+    })
+
+    const rendered = textContent(element)
+
+    expect(rendered).toContain('ready')
+    expect(rendered).toContain('opus 4.8')
+    expect(rendered).not.toContain('budget exceeded')
+    expect(rendered).not.toContain('$0.5000')
+  })
+
+  it('renders compact profile chips for the curated Raygent presets', () => {
+    const cases = [
+      ['minimal', 'preset minimal'],
+      ['chat', 'preset chat'],
+      ['durable_session', 'preset durable'],
+      ['developer', 'preset developer'],
+      ['full_agent', 'preset full agent']
+    ] as const
+
+    for (const [preset, expected] of cases) {
+      const element = StatusRule({
+        ...baseProps,
+        cols: 140,
+        runtimeProfile: { context: 'none', preset, preset_capabilities: [], tools: 'none' }
+      })
+
+      expect(textContent(element)).toContain(expected)
+    }
+  })
+
+  it('renders a readable profile chip for future preset ids', () => {
+    const element = StatusRule({
+      ...baseProps,
+      cols: 140,
+      runtimeProfile: { context: 'project', preset: 'personal_writer', preset_capabilities: [], tools: 'project' }
+    })
+
+    expect(textContent(element)).toContain('preset personal writer')
+  })
+
+  it('shows durable-session budget limits only from reported usage facts', () => {
+    const budgeted = StatusRule({
+      ...baseProps,
+      cols: 160,
+      runtimeProfile: { context: 'none', preset: 'durable_session', preset_capabilities: [], tools: 'none' },
+      usage: { budget_max_turns: 12, budget_max_usd: 2.5, total: 50_000 }
+    })
+    expect(textContent(budgeted)).toContain('budget 12 turns/$2.50')
+
+    const noBudget = StatusRule({
+      ...baseProps,
+      cols: 160,
+      runtimeProfile: { context: 'none', preset: 'durable_session', preset_capabilities: [], tools: 'none' },
+      usage: { total: 50_000 }
+    })
+    expect(textContent(noBudget)).not.toContain('budget ')
+
+    const nonDurable = StatusRule({
+      ...baseProps,
+      cols: 160,
+      runtimeProfile: { context: 'none', preset: 'chat', preset_capabilities: [], tools: 'none' },
+      usage: { budget_max_turns: 12, budget_max_usd: 2.5, total: 50_000 }
+    })
+    expect(textContent(nonDurable)).not.toContain('budget 12 turns/$2.50')
+  })
+
+  it('shows undo affordance only when runtime capabilities support mutation or checkpoints', () => {
+    const developerWithMutation = StatusRule({
+      ...baseProps,
+      cols: 160,
+      runtimeProfile: {
+        context: 'project',
+        preset: 'developer',
+        preset_capabilities: ['file_mutation_policy'],
+        tools: 'project'
+      }
+    })
+    expect(textContent(developerWithMutation)).toContain('undo ready')
+
+    const fullAgent = StatusRule({
+      ...baseProps,
+      cols: 160,
+      runtimeProfile: {
+        context: 'project',
+        preset: 'full_agent',
+        preset_capabilities: ['project_tools', 'file_mutation_policy'],
+        tools: 'project'
+      }
+    })
+    expect(textContent(fullAgent)).toContain('undo ready')
+
+    const noToolPreset = StatusRule({
+      ...baseProps,
+      cols: 160,
+      runtimeProfile: { context: 'none', preset: 'chat', preset_capabilities: ['transcripts'], tools: 'none' }
+    })
+    expect(textContent(noToolPreset)).not.toContain('undo ready')
+  })
+
+  it('drops profile affordance tails whole on narrow terminals', () => {
+    const element = StatusRule({
+      ...baseProps,
+      cols: 44,
+      cwdLabel: '~/src/raygent-agent/apps/desktop (profile-aware-chrome)',
+      runtimeProfile: {
+        context: 'project',
+        preset: 'full_agent',
+        preset_capabilities: ['project_tools', 'file_mutation_policy'],
+        tools: 'project'
+      },
+      usage: { context_max: 200_000, context_percent: 25, context_used: 50_000, total: 50_000 }
+    })
+
+    const rendered = textContent(element)
+
+    expect(rendered).toContain('ready')
+    expect(rendered).toContain('opus 4.8')
+    expect(rendered).toContain('50k tok')
+    expect(rendered).not.toContain('preset full agent')
+    expect(rendered).not.toContain('undo ready')
+  })
 })
 
 describe('StatusRule quota notice render priority', () => {

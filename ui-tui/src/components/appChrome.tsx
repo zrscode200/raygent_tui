@@ -14,7 +14,7 @@ import { buildSubagentTree, treeTotals, widthByDepth } from '../lib/subagentTree
 import { fmtK } from '../lib/text.js'
 import { useScrollbarSnapshot, useViewportSnapshot } from '../lib/viewportStore.js'
 import type { Theme } from '../theme.js'
-import type { Msg, Usage } from '../types.js'
+import type { Msg, SessionInfo, Usage } from '../types.js'
 
 const FACE_TICK_MS = 2500
 const HEART_COLORS = ['#ff5fa2', '#ff4d6d']
@@ -395,6 +395,70 @@ const statusCostText = (usage: Usage) => {
   return amount
 }
 
+type RuntimeProfile = NonNullable<SessionInfo['runtime_profile']>
+
+const STATUS_PRESET_LABELS: Record<string, string> = {
+  chat: 'chat',
+  developer: 'developer',
+  durable_session: 'durable',
+  full_agent: 'full agent',
+  minimal: 'minimal'
+}
+
+const readableStatusLabel = (value?: string) =>
+  String(value ?? '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+
+export const statusProfileText = (profile?: RuntimeProfile) => {
+  const rawPreset = profile?.preset
+  const preset = readableStatusLabel(rawPreset)
+
+  if (!preset) {
+    return ''
+  }
+
+  return `preset ${(rawPreset && STATUS_PRESET_LABELS[rawPreset]) || preset}`
+}
+
+const finiteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+
+const formatBudgetUsd = (amount: number) => `$${amount.toFixed(2)}`
+
+export const durableBudgetLimitText = (profile: RuntimeProfile | undefined, usage: Usage) => {
+  if (profile?.preset !== 'durable_session' || usage.budget_exceeded) {
+    return ''
+  }
+
+  const parts: string[] = []
+
+  if (finiteNumber(usage.budget_max_turns)) {
+    parts.push(`${Math.max(0, Math.floor(usage.budget_max_turns))} turns`)
+  }
+
+  if (finiteNumber(usage.budget_max_usd)) {
+    parts.push(formatBudgetUsd(Math.max(0, usage.budget_max_usd)))
+  }
+
+  return parts.length ? `budget ${parts.join('/')}` : ''
+}
+
+export const statusProfileAffordanceText = (profile?: RuntimeProfile) => {
+  const capabilities = new Set((profile?.preset_capabilities ?? []).map(capability => readableStatusLabel(capability)))
+
+  if (capabilities.has('file mutation policy')) {
+    return 'undo ready'
+  }
+
+  if (capabilities.has('checkpoints')) {
+    return 'checkpoints'
+  }
+
+  return ''
+}
+
 export function GoodVibesHeart({ tick, t }: { tick: number; t: Theme }) {
   const [active, setActive] = useState(false)
   const [color, setColor] = useState(t.color.accent)
@@ -431,6 +495,7 @@ export function StatusRule({
   modelReasoningEffort,
   indicatorStyle = 'kaomoji',
   notice,
+  runtimeProfile,
   usage,
   bgCount,
   lastTurnEndedAt,
@@ -511,19 +576,33 @@ export function StatusRule({
   const sessionCountText = liveSessionCount > 0 ? statusSessionCountLabel(liveSessionCount) : ''
   const compressions = typeof usage.compressions === 'number' ? usage.compressions : 0
   const budgetText = usage.budget_exceeded ? 'budget exceeded' : ''
+  const profileText = statusProfileText(runtimeProfile)
+  const budgetLimitText = durableBudgetLimitText(runtimeProfile, usage)
+  const affordanceText = statusProfileAffordanceText(runtimeProfile)
   const costText = statusCostText(usage)
   const showBudget = !!budgetText && fits(SEP + stringWidth(budgetText))
-  const showBar = !!bar && fits(SEP + stringWidth(`[${bar}] ${pct != null ? `${pct}%` : ''}`))
-  const showDuration = segs.duration && !!sessionStartedAt && fits(SEP + MAX_DURATION_WIDTH)
+  const budgetExceededHidden = !!budgetText && !showBudget
+  const showProfile = !budgetExceededHidden && !!profileText && fits(SEP + stringWidth(profileText))
+  const showBudgetLimit = !budgetExceededHidden && !!budgetLimitText && fits(SEP + stringWidth(budgetLimitText))
+  const showAffordance = !budgetExceededHidden && !!affordanceText && fits(SEP + stringWidth(affordanceText))
+  const showBar =
+    !budgetExceededHidden && !!bar && fits(SEP + stringWidth(`[${bar}] ${pct != null ? `${pct}%` : ''}`))
+  const showDuration = !budgetExceededHidden && segs.duration && !!sessionStartedAt && fits(SEP + MAX_DURATION_WIDTH)
   // Idle clock — time since the last final agent response. Hidden while busy
   // (the FaceTicker's elapsed tail covers the live turn) and before the first
   // turn completes. Shares the duration breakpoint and width reservation.
-  const showIdle = segs.duration && !busy && lastTurnEndedAt != null && fits(SEP + stringWidth('✓ ') + MAX_DURATION_WIDTH)
-  const showCompressions = segs.compressions && compressions > 0 && fits(SEP + stringWidth(`cmp ${compressions}`))
-  const showVoice = segs.voice && !!voiceLabel && fits(SEP + stringWidth(voiceLabel))
-  const showSessionCount = !!sessionCountText && fits(SEP + stringWidth(sessionCountText))
-  const showBg = segs.bg && bgCount > 0 && fits(SEP + stringWidth(`${bgCount} bg`))
-  const showCostSeg = segs.cost && showCost && !!costText && fits(SEP + stringWidth(costText))
+  const showIdle =
+    !budgetExceededHidden &&
+    segs.duration &&
+    !busy &&
+    lastTurnEndedAt != null &&
+    fits(SEP + stringWidth('✓ ') + MAX_DURATION_WIDTH)
+  const showCompressions =
+    !budgetExceededHidden && segs.compressions && compressions > 0 && fits(SEP + stringWidth(`cmp ${compressions}`))
+  const showVoice = !budgetExceededHidden && segs.voice && !!voiceLabel && fits(SEP + stringWidth(voiceLabel))
+  const showSessionCount = !budgetExceededHidden && !!sessionCountText && fits(SEP + stringWidth(sessionCountText))
+  const showBg = !budgetExceededHidden && segs.bg && bgCount > 0 && fits(SEP + stringWidth(`${bgCount} bg`))
+  const showCostSeg = !budgetExceededHidden && segs.cost && showCost && !!costText && fits(SEP + stringWidth(costText))
   const handleSessionCountClick = (event: { stopImmediatePropagation?: () => void }) => {
     event.stopImmediatePropagation?.()
     onSessionCountClick?.()
@@ -581,6 +660,24 @@ export function StatusRule({
           <Text color={t.color.error} wrap="truncate-end">
             {' │ '}
             {budgetText}
+          </Text>
+        ) : null}
+        {showProfile ? (
+          <Text color={t.color.accent} wrap="truncate-end">
+            {' │ '}
+            {profileText}
+          </Text>
+        ) : null}
+        {showBudgetLimit ? (
+          <Text color={t.color.warn} wrap="truncate-end">
+            {' │ '}
+            {budgetLimitText}
+          </Text>
+        ) : null}
+        {showAffordance ? (
+          <Text color={t.color.statusGood} wrap="truncate-end">
+            {' │ '}
+            {affordanceText}
           </Text>
         ) : null}
         {showBar ? (
@@ -763,6 +860,7 @@ interface StatusRuleProps {
   modelReasoningEffort?: string
   indicatorStyle?: IndicatorStyle
   notice?: Notice | null
+  runtimeProfile?: SessionInfo['runtime_profile']
   sessionStartedAt?: null | number
   showCost: boolean
   status: string
