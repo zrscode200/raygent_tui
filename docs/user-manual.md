@@ -260,9 +260,9 @@ the system prompt body. Tool-capable sessions attach valid enabled agents
 through a fail-closed Raygent `Agent` adapter; unsupported tools, unsafe paths,
 duplicate definitions, and secret-like content stay visible as disabled
 reasons instead of silently enabling agent authority. `/agents` shows live
-task-backed status and cancel controls. Replay snapshots persist as bounded
-TUI artifacts; durable restart-surviving runtime-task rows still require a
-Raygent SDK seam.
+task-backed status and cancel controls for active in-memory tasks, plus
+restart-surviving rows from Raygent runtime-task handles when available. Replay
+snapshots persist as bounded TUI artifacts.
 
 ## Provider Setup
 
@@ -587,5 +587,4 @@ Still staged after RTUIH-017:
 - live hidden reasoning content or reasoning deltas beyond Raygent's safe
   availability marker;
 - provider credential save/delete UI;
-- durable restart-surviving runtime-task rows for workspace agents;
 - personal preset authoring/storage.

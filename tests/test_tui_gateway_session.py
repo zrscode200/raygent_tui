@@ -17,6 +17,11 @@ from unittest.mock import patch
 
 from raygent_harness.core.task import AppStateStore
 from raygent_harness.core.tasks.local_agent import LocalAgentState
+from raygent_harness.services.runtime_tasks import (
+    JsonRuntimeTaskStore,
+    RuntimeTaskRecord,
+    RuntimeTaskScope,
+)
 from raygent_harness.tools import AgentToolInput
 from raygent_harness.sdk import RaygentSessionBusyError
 
@@ -2243,6 +2248,103 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertTrue(stopped["stopped"])
         self.assertEqual(task_store.tasks["agent-one"].status, "killed")
 
+    def test_delegation_status_includes_durable_runtime_task_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            runtime_task_store = JsonRuntimeTaskStore(root / ".raygent" / "runtime-tasks")
+            runtime_task_scope = RuntimeTaskScope(session_id="durable-delegation")
+            asyncio.run(
+                runtime_task_store.upsert(
+                    RuntimeTaskRecord(
+                        task_id="task-durable",
+                        task_type="local_agent",
+                        session_id="durable-delegation",
+                        status="running",
+                        description="Review durable state",
+                        agent_id="reviewer",
+                        query_depth=1,
+                        created_at=123.0,
+                        updated_at=124.0,
+                    )
+                )
+            )
+            asyncio.run(
+                runtime_task_store.upsert(
+                    RuntimeTaskRecord(
+                        task_id="task-terminal",
+                        task_type="local_agent",
+                        session_id="durable-delegation",
+                        status="auto_blocked",
+                        description="Terminal durable state",
+                        agent_id="reviewer",
+                        created_at=125.0,
+                    )
+                )
+            )
+
+            def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+                return FakeRaygentSession(
+                    session_id=str(kwargs["session_id"]),
+                    model=str(kwargs["model"]),
+                    cwd=str(kwargs["cwd"]),
+                    handles=SimpleNamespace(
+                        task_store=AppStateStore(),
+                        runtime_task_store=runtime_task_store,
+                        runtime_task_scope=runtime_task_scope,
+                    ),
+                )
+
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "session_id": "durable-delegation",
+                    },
+                }
+            )
+
+            status = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "delegation.status",
+                    "params": {"session_id": "durable-delegation"},
+                }
+            )["result"]
+            stopped = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "subagent.interrupt",
+                    "params": {
+                        "session_id": "durable-delegation",
+                        "subagent_id": "task-durable",
+                    },
+                }
+            )["result"]
+            cancelled = asyncio.run(
+                runtime_task_store.get(runtime_task_scope, "task-durable")
+            )
+
+        self.assertTrue(status["durable"])
+        self.assertEqual(len(status["active"]), 1)
+        self.assertEqual(status["active"][0]["subagent_id"], "task-durable")
+        self.assertTrue(status["active"][0]["durable"])
+        self.assertEqual(status["active"][0]["agent_type"], "reviewer")
+        self.assertEqual(status["active"][0]["goal"], "Review durable state")
+        self.assertEqual(status["active"][0]["depth"], 2)
+        self.assertTrue(stopped["found"])
+        self.assertTrue(stopped["stopped"])
+        self.assertEqual(stopped["status"], "killed")
+        self.assertEqual(cancelled.status, "killed")
+        self.assertEqual(cancelled.cancellation_reason, "explicit_stop")
+
     def test_spawn_tree_replay_snapshots_are_workspace_relative_and_bounded(self) -> None:
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
             return FakeRaygentSession(
@@ -2448,6 +2550,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "preset_capabilities": [
                     "transcripts",
                     "events",
+                    "runtime_tasks",
                     "compaction",
                     "artifacts",
                     "session_index",
@@ -6131,6 +6234,87 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(by_kind["main"]["status"], "live")
         self.assertEqual(by_kind["sidechain"]["status"], "indexed_sidechain")
         self.assertFalse(by_kind["sidechain"]["recoverable"])
+
+    def test_session_list_includes_runtime_task_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_transcript(
+                root,
+                "runtime-task-session",
+                (
+                    _message_entry(
+                        "main",
+                        "runtime-task-session",
+                        "user",
+                        "parent",
+                        created_at=1.0,
+                    ),
+                ),
+            )
+            runtime_task_store = JsonRuntimeTaskStore(root / ".raygent" / "runtime-tasks")
+            asyncio.run(
+                runtime_task_store.upsert(
+                    RuntimeTaskRecord(
+                        task_id="runtime-task-one",
+                        task_type="local_agent",
+                        session_id="runtime-task-session",
+                        status="killed",
+                        description="Review old state",
+                        agent_id="reviewer",
+                        created_at=2.0,
+                    )
+                )
+            )
+            asyncio.run(
+                runtime_task_store.upsert(
+                    RuntimeTaskRecord(
+                        task_id="runtime-task-two",
+                        task_type="local_agent",
+                        session_id="runtime-task-session",
+                        status="auto_blocked",
+                        description="Blocked old state",
+                        agent_id="reviewer",
+                        created_at=3.0,
+                    )
+                )
+            )
+            asyncio.run(
+                runtime_task_store.upsert(
+                    RuntimeTaskRecord(
+                        task_id="runtime-task-three",
+                        task_type="local_agent",
+                        session_id="runtime-task-session",
+                        status="reclaimed",
+                        description="Reclaimed state",
+                        agent_id="reviewer",
+                        created_at=4.0,
+                    )
+                )
+            )
+            server = GatewayServer()
+
+            listed = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+
+        [row] = listed["result"]["sessions"]
+        runtime_tasks = row["runtime_tasks"]
+        self.assertEqual(runtime_tasks["blocked_count"], 1)
+        self.assertEqual(runtime_tasks["task_count"], 3)
+        self.assertEqual(runtime_tasks["terminal_count"], 2)
+        self.assertEqual(
+            runtime_tasks["status_counts"],
+            {"killed": 1, "auto_blocked": 1, "reclaimed": 1},
+        )
+        self.assertEqual(
+            runtime_tasks["task_ids"],
+            ["runtime-task-one", "runtime-task-two", "runtime-task-three"],
+        )
 
     def test_session_resume_surfaces_runtime_event_settlement_facts(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

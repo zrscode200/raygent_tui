@@ -78,9 +78,10 @@ transcript-hydration arc:
   sessions, converted into Raygent `Agent` tool definitions through a
   fail-closed gateway adapter. The TUI does not expose system prompt bodies;
   unsupported or unsafe agent definitions stay visible with disabled reasons
-  instead of silently enabling subagent authority. Live `/agents` status,
-  cancel, and replay snapshots are supported; durable restart-surviving
-  runtime-task rows remain a Raygent SDK seam.
+  instead of silently enabling subagent authority. `/agents` shows live
+  task-backed status and cancel controls plus restart-surviving runtime-task
+  rows when the Raygent SDK exposes runtime-task handles; replay snapshots are
+  bounded TUI artifacts.
 - Provider injection is optional and supports either an import string or a
   structured `{ ref, config }` mapping. Omitting it uses the no-network fake
   provider unless a built-in `provider_profile` with a default provider factory
@@ -159,7 +160,6 @@ Still staged after the RTUIH-017 session-start and transcript-hydration work:
   checkpoint diff previews;
 - exact in-flight process resurrection, mid-token resume, and mid-tool-call
   resume after the old process exited;
-- durable restart-surviving runtime-task rows for workspace agents;
 - personal preset authoring;
 - publishing/release automation and hosted registry install checks beyond the
   local wheel path.
@@ -316,8 +316,9 @@ hints, context policy, permission mode, skills, and a private system prompt.
 The TUI does not expose the prompt body. Unsupported tools, duplicate
 definitions, unsafe paths, and secret-like content are shown as disabled
 reasons and are not attached. `/agents` shows live task-backed status and
-cancel controls; replay snapshots are TUI artifacts, not durable runtime-task
-truth.
+cancel controls for active in-memory tasks, plus restart-surviving
+runtime-task rows when Raygent runtime-task handles are available; replay
+snapshots are TUI artifacts, not durable runtime-task truth.
 
 ## Provider Setup
 

@@ -333,6 +333,17 @@ export interface SessionRuntimeEventSummary {
   usage?: Partial<SessionUsageResponse>
 }
 
+export interface SessionRuntimeTaskSummary {
+  active_count?: number
+  blocked_count?: number
+  failed_count?: number
+  running_count?: number
+  status_counts?: Record<string, number>
+  task_count?: number
+  task_ids?: string[]
+  terminal_count?: number
+}
+
 export interface SessionSearchMatch {
   agent_id?: string
   created_at?: number | null
@@ -355,6 +366,7 @@ export interface SessionListItem {
   provider_profile?: string
   recoverable?: boolean
   runtime_events?: SessionRuntimeEventSummary
+  runtime_tasks?: SessionRuntimeTaskSummary
   runtime_profile?: Record<string, unknown>
   search_match_count?: number
   search_matches?: SessionSearchMatch[]
@@ -834,14 +846,17 @@ export interface SubagentEventPayload {
 export interface DelegationStatusResponse {
   active?: {
     depth?: number
+    durable?: boolean
     goal?: string
     model?: null | string
     parent_id?: null | string
     started_at?: number
     status?: string
     subagent_id?: string
+    task_id?: string
     tool_count?: number
     toolsets?: string[]
+    updated_at?: number
   }[]
   durable?: boolean
   max_concurrent_children?: number

@@ -160,8 +160,8 @@ Workspace capability metadata:
   tool-free;
 - workspace agents are attached to tool-capable sessions through a fail-closed
   Raygent `Agent` adapter. The TUI keeps descriptor payloads redacted and does
-  not claim durable restart-surviving runtime-task rows until the Raygent SDK
-  exposes that store through factory/handle seams.
+  not invent durable task truth; restart-surviving runtime-task rows come from
+  Raygent SDK runtime-task handles when available.
 
 Session lifecycle:
 

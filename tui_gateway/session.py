@@ -149,6 +149,7 @@ _PRESET_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "durable_session": (
         "transcripts",
         "events",
+        "runtime_tasks",
         "compaction",
         "artifacts",
         "session_index",
@@ -167,6 +168,7 @@ _PRESET_CAPABILITIES: dict[str, tuple[str, ...]] = {
         "project_context",
         "transcripts",
         "events",
+        "runtime_tasks",
         "compaction",
         "bash",
         "artifacts",
@@ -674,7 +676,7 @@ class GatewaySessionManager:
             active = _active_subagent_rows(record)
         return {
             "active": active,
-            "durable": False,
+            "durable": _runtime_task_store(record) is not None,
             "pause_supported": False,
             "paused": False,
             "session_id": record.session_id,
@@ -2310,17 +2312,44 @@ def _runtime_handles(record: GatewaySessionRecord) -> object | None:
 
 def _active_subagent_rows(record: GatewaySessionRecord) -> list[dict[str, Any]]:
     tasks = _task_store_tasks(record)
+    rows_by_id: dict[str, dict[str, Any]] = {
+        row["subagent_id"]: row
+        for row in _durable_subagent_rows(record)
+        if isinstance(row.get("subagent_id"), str)
+    }
     if tasks is None:
-        return []
-    rows: list[dict[str, Any]] = []
+        rows = list(rows_by_id.values())
+        rows.sort(key=lambda row: float(row.get("started_at") or 0.0), reverse=True)
+        return rows
     for task in tasks.values():
         if _non_empty_str(getattr(task, "type", None)) != "local_agent":
             continue
         status = _non_empty_str(getattr(task, "status", None)) or "unknown"
         if status in {"completed", "failed", "killed"}:
             continue
-        rows.append(_subagent_task_payload(task))
+        row = _subagent_task_payload(task)
+        rows_by_id[str(row["subagent_id"])] = row
+    rows = list(rows_by_id.values())
     rows.sort(key=lambda row: float(row.get("started_at") or 0.0), reverse=True)
+    return rows
+
+
+def _durable_subagent_rows(record: GatewaySessionRecord) -> list[dict[str, Any]]:
+    store = _runtime_task_store(record)
+    scope = _runtime_task_scope(record)
+    if store is None or scope is None:
+        return []
+    try:
+        result = _run_blocking(store.list_records(scope))
+    except Exception:
+        return []
+    rows: list[dict[str, Any]] = []
+    for task in tuple(getattr(result, "records", ()) or ()):
+        if _non_empty_str(getattr(task, "task_type", None)) != "local_agent":
+            continue
+        if not _runtime_task_is_active(getattr(task, "status", None)):
+            continue
+        rows.append(_runtime_task_payload(task))
     return rows
 
 
@@ -2347,13 +2376,52 @@ def _subagent_task_payload(task: object) -> dict[str, Any]:
     }
 
 
+def _runtime_task_payload(task: object) -> dict[str, Any]:
+    task_id = _non_empty_str(getattr(task, "task_id", None)) or "local_agent"
+    status = _runtime_task_status_for_ui(getattr(task, "status", None))
+    payload: dict[str, Any] = {
+        "agent_type": _non_empty_str(getattr(task, "agent_id", None)),
+        "depth": (_optional_int(getattr(task, "query_depth", None)) or 0) + 1,
+        "durable": True,
+        "goal": _bounded_ui_text(getattr(task, "description", "")),
+        "parent_id": _non_empty_str(getattr(task, "parent_task_id", None))
+        or _non_empty_str(getattr(task, "parent_agent_id", None)),
+        "started_at": _optional_float(getattr(task, "created_at", None)),
+        "status": status,
+        "subagent_id": task_id,
+        "task_id": task_id,
+        "tool_count": 0,
+        "toolsets": [],
+        "updated_at": _optional_float(getattr(task, "updated_at", None)),
+    }
+    return {
+        key: value
+        for key, value in payload.items()
+        if value is not None and value != ""
+    }
+
+
+def _runtime_task_status_for_ui(value: object) -> str:
+    status = _non_empty_str(value) or "running"
+    if status == "killed":
+        return "interrupted"
+    if status in {"auto_blocked", "blocked"}:
+        return "failed"
+    return status
+
+
+def _runtime_task_is_active(value: object) -> bool:
+    status = _non_empty_str(value) or "running"
+    return status in {"pending", "running"}
+
+
 def _stop_subagent_task(record: GatewaySessionRecord, subagent_id: str) -> dict[str, Any]:
     tasks = _task_store_tasks(record)
     if tasks is None:
-        return {"found": False, "subagent_id": subagent_id, "stopped": False}
+        return _cancel_runtime_task(record, subagent_id)
     task = tasks.get(subagent_id)
     if task is None or _non_empty_str(getattr(task, "type", None)) != "local_agent":
-        return {"found": False, "subagent_id": subagent_id, "stopped": False}
+        return _cancel_runtime_task(record, subagent_id)
     try:
         from raygent_harness.core.tasks.stop_task import stop_task
     except ModuleNotFoundError:
@@ -2392,6 +2460,34 @@ def _stop_subagent_task(record: GatewaySessionRecord, subagent_id: str) -> dict[
     }
 
 
+def _cancel_runtime_task(record: GatewaySessionRecord, task_id: str) -> dict[str, Any]:
+    store = _runtime_task_store(record)
+    scope = _runtime_task_scope(record)
+    cancel = getattr(store, "cancel", None)
+    if store is None or scope is None or not callable(cancel):
+        return {"found": False, "subagent_id": task_id, "stopped": False}
+    try:
+        result = _run_blocking(cancel(scope, task_id, reason="explicit_stop"))
+    except Exception as exc:
+        return {
+            "found": True,
+            "message": _bounded_ui_text(str(exc)),
+            "subagent_id": task_id,
+            "stopped": False,
+        }
+    task = getattr(result, "record", None)
+    outcome = _non_empty_str(getattr(result, "outcome", None)) or "unknown"
+    if outcome == "not_found":
+        return {"found": False, "subagent_id": task_id, "stopped": False}
+    status = _non_empty_str(getattr(task, "status", None))
+    return {
+        "found": True,
+        "status": status or "unknown",
+        "subagent_id": task_id,
+        "stopped": outcome == "settled",
+    }
+
+
 def _task_output_store(record: GatewaySessionRecord) -> object | None:
     handles = _runtime_handles(record)
     store = getattr(handles, "task_output_store", None)
@@ -2414,6 +2510,16 @@ def _task_store(record: GatewaySessionRecord) -> object | None:
     if task_store is None:
         task_store = getattr(record.session, "task_store", None)
     return task_store
+
+
+def _runtime_task_store(record: GatewaySessionRecord) -> object | None:
+    handles = _runtime_handles(record)
+    return getattr(handles, "runtime_task_store", None)
+
+
+def _runtime_task_scope(record: GatewaySessionRecord) -> object | None:
+    handles = _runtime_handles(record)
+    return getattr(handles, "runtime_task_scope", None)
 
 
 def _save_spawn_tree_snapshot(
@@ -2983,6 +3089,7 @@ async def _read_session_index(
 ) -> _SessionIndexRead:
     root = Path(workspace_root).expanduser().resolve()
     try:
+        from raygent_harness.services.runtime_tasks import JsonRuntimeTaskStore
         from raygent_harness.services.runtime_events import JsonlRuntimeEventStore
         from raygent_harness.services.transcript import (
             JsonlTranscriptStore,
@@ -2996,9 +3103,11 @@ async def _read_session_index(
 
     transcript_store = JsonlTranscriptStore(root / ".raygent" / "transcripts")
     runtime_event_store = JsonlRuntimeEventStore(root / ".raygent" / "runtime-events")
+    runtime_task_store = JsonRuntimeTaskStore(root / ".raygent" / "runtime-tasks")
     service = TranscriptSessionIndexService(
         transcript_store,
         runtime_event_store=runtime_event_store,
+        runtime_task_store=runtime_task_store,
     )
     scope = TranscriptSessionIndexScope(include_all_sessions=True)
 
@@ -3065,6 +3174,9 @@ def _session_index_list_item(
     is_main = branch_kind == "main"
     runtime_events = _session_index_runtime_events_payload(
         getattr(record, "runtime_events", None)
+    )
+    runtime_tasks = _session_index_runtime_tasks_payload(
+        getattr(record, "runtime_tasks", None)
     )
     usage = _session_index_usage_payload(runtime_events.get("usage"))
     status = _session_index_status(
@@ -3134,6 +3246,7 @@ def _session_index_list_item(
         else "",
         "recoverable": is_main and catalog_record is not None,
         "runtime_events": runtime_events,
+        "runtime_tasks": runtime_tasks,
         "runtime_profile": _catalog_runtime_profile_payload(catalog_record.runtime_profile)
         if catalog_record is not None
         else {},
@@ -3226,6 +3339,40 @@ def _session_index_runtime_events_payload(value: object) -> dict[str, Any]:
             "output": _optional_int(getattr(usage, "output_tokens", None)) or 0,
         }
     return payload
+
+
+def _session_index_runtime_tasks_payload(value: object) -> dict[str, Any]:
+    if value is None:
+        return {}
+    status_counts = getattr(value, "status_counts", None)
+    if not isinstance(status_counts, Mapping):
+        status_counts = {}
+    normalized_counts = {
+        str(key): int(value)
+        for key, value in status_counts.items()
+        if isinstance(key, str) and isinstance(value, int) and value >= 0
+    }
+    active_count = sum(
+        normalized_counts.get(status, 0) for status in ("pending", "running")
+    )
+    terminal_count = sum(
+        normalized_counts.get(status, 0)
+        for status in ("completed", "failed", "killed", "auto_blocked")
+    )
+    return {
+        "active_count": active_count,
+        "blocked_count": normalized_counts.get("auto_blocked", 0),
+        "failed_count": normalized_counts.get("failed", 0),
+        "running_count": normalized_counts.get("running", 0),
+        "status_counts": normalized_counts,
+        "task_count": _optional_int(getattr(value, "task_count", None)) or 0,
+        "task_ids": [
+            str(task_id)
+            for task_id in tuple(getattr(value, "task_ids", ()) or ())[:20]
+            if str(task_id)
+        ],
+        "terminal_count": terminal_count,
+    }
 
 
 def _session_index_usage_payload(value: object) -> dict[str, Any] | None:
