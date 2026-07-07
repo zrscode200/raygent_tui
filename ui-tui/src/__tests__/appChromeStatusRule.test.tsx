@@ -269,7 +269,7 @@ describe('StatusRule session count click target', () => {
     expect(textContent(nonDurable)).not.toContain('budget 12 turns/$2.50')
   })
 
-  it('shows undo affordance only when runtime capabilities support mutation or checkpoints', () => {
+  it('shows truthful affordance text for mutation policy and checkpoint capabilities', () => {
     const developerWithMutation = StatusRule({
       ...baseProps,
       cols: 160,
@@ -280,7 +280,8 @@ describe('StatusRule session count click target', () => {
         tools: 'project'
       }
     })
-    expect(textContent(developerWithMutation)).toContain('undo ready')
+    expect(textContent(developerWithMutation)).toContain('edits guarded')
+    expect(textContent(developerWithMutation)).not.toContain('undo ready')
 
     const fullAgent = StatusRule({
       ...baseProps,
@@ -292,7 +293,20 @@ describe('StatusRule session count click target', () => {
         tools: 'project'
       }
     })
-    expect(textContent(fullAgent)).toContain('undo ready')
+    expect(textContent(fullAgent)).toContain('edits guarded')
+
+    const checkpointed = StatusRule({
+      ...baseProps,
+      cols: 160,
+      runtimeProfile: {
+        context: 'project',
+        preset: 'developer',
+        preset_capabilities: ['checkpoints', 'file_mutation_policy'],
+        tools: 'project'
+      }
+    })
+    expect(textContent(checkpointed)).toContain('checkpoints')
+    expect(textContent(checkpointed)).not.toContain('undo ready')
 
     const noToolPreset = StatusRule({
       ...baseProps,
@@ -300,6 +314,7 @@ describe('StatusRule session count click target', () => {
       runtimeProfile: { context: 'none', preset: 'chat', preset_capabilities: ['transcripts'], tools: 'none' }
     })
     expect(textContent(noToolPreset)).not.toContain('undo ready')
+    expect(textContent(noToolPreset)).not.toContain('edits guarded')
   })
 
   it('drops profile affordance tails whole on narrow terminals', () => {
@@ -322,7 +337,7 @@ describe('StatusRule session count click target', () => {
     expect(rendered).toContain('opus 4.8')
     expect(rendered).toContain('50k tok')
     expect(rendered).not.toContain('preset full agent')
-    expect(rendered).not.toContain('undo ready')
+    expect(rendered).not.toContain('edits guarded')
   })
 })
 

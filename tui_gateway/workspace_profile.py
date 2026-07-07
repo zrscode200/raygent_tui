@@ -119,13 +119,15 @@ def resolve_workspace_profile(cwd: str | Path) -> WorkspaceProfile:
     capability_defaults: dict[str, object] = {}
 
     if not workspace_cwd.exists() or not workspace_cwd.is_dir():
-        errors.append(f"workspace cwd is not a directory: {workspace_cwd}")
+        errors.append("workspace cwd is not a directory")
 
     if config_path.is_file():
         try:
             raw = tomllib.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
-            errors.append(f"could not read workspace profile: {_bounded(str(exc))}")
+        except OSError as exc:
+            errors.append(f"could not read workspace profile: {exc.__class__.__name__}")
+        except tomllib.TOMLDecodeError as exc:
+            errors.append(f"could not parse workspace profile: {_bounded(str(exc))}")
         else:
             parsed = _parse_profile(raw, root=root)
             name = parsed.name

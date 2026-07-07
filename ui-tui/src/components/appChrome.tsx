@@ -448,12 +448,12 @@ export const durableBudgetLimitText = (profile: RuntimeProfile | undefined, usag
 export const statusProfileAffordanceText = (profile?: RuntimeProfile) => {
   const capabilities = new Set((profile?.preset_capabilities ?? []).map(capability => readableStatusLabel(capability)))
 
-  if (capabilities.has('file mutation policy')) {
-    return 'undo ready'
-  }
-
   if (capabilities.has('checkpoints')) {
     return 'checkpoints'
+  }
+
+  if (capabilities.has('file mutation policy')) {
+    return 'edits guarded'
   }
 
   return ''

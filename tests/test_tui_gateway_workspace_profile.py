@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tui_gateway.workspace_profile import resolve_workspace_profile
 
@@ -19,6 +20,32 @@ class WorkspaceProfileTests(unittest.TestCase):
         self.assertEqual(profile.session_defaults, {})
         self.assertEqual(profile.instruction_files, ())
         self.assertEqual(profile.payload()["valid"], True)
+
+    def test_invalid_workspace_cwd_error_does_not_expose_absolute_path(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            missing = Path(raw) / "missing-workspace"
+            profile = resolve_workspace_profile(missing)
+
+        self.assertFalse(profile.valid)
+        self.assertIn("workspace cwd is not a directory", profile.errors)
+        self.assertNotIn(str(missing), str(profile.payload()))
+
+    def test_workspace_profile_read_error_does_not_expose_absolute_path(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            config = root / ".raygent" / "project.toml"
+            config.parent.mkdir(parents=True)
+            config.write_text("[session]\npreset = \"chat\"\n", encoding="utf-8")
+            with patch.object(
+                Path,
+                "read_text",
+                side_effect=OSError(f"denied while reading {config}"),
+            ):
+                profile = resolve_workspace_profile(root)
+
+        self.assertFalse(profile.valid)
+        self.assertIn("could not read workspace profile: OSError", profile.errors)
+        self.assertNotIn(str(config), str(profile.payload()))
 
     def test_valid_preset_profile_resolves_session_defaults(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
