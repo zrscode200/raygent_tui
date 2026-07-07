@@ -574,29 +574,66 @@ export interface BrowserManageResponse {
 }
 
 export interface RollbackCheckpoint {
+  checkpoint_id?: string
+  created_at?: number
   hash: string
   message?: string
+  sequence?: number
+  status?: string
   timestamp?: string
+}
+
+export interface RollbackCheckpointStatus {
+  active_count?: number
+  pruned_count?: number
+  store_exists?: boolean
+  warning_count?: number
+  warnings?: string[]
+}
+
+export interface RollbackChange {
+  path?: string
+  status?: string
 }
 
 export interface RollbackListResponse {
   checkpoints?: RollbackCheckpoint[]
   enabled?: boolean
+  session_id?: string
+  status?: RollbackCheckpointStatus
+  warning?: string
 }
 
 export interface RollbackDiffResponse {
+  changes?: RollbackChange[]
+  checkpoint_id?: string
+  delete_created?: boolean
   diff?: string
+  enabled?: boolean
+  found?: boolean
+  hash?: string
+  message?: string
   rendered?: string
+  session_id?: string
   stat?: string
+  warning?: string
 }
 
 export interface RollbackRestoreResponse {
+  changes?: RollbackChange[]
+  checkpoint_id?: string
+  delete_created?: boolean
+  enabled?: boolean
   error?: string
+  hash?: string
   history_removed?: number
+  latest?: boolean
   message?: string
   reason?: string
   restored_to?: string
+  session_id?: string
   success?: boolean
+  warning?: string
 }
 
 // ── Subagent events ──────────────────────────────────────────────────

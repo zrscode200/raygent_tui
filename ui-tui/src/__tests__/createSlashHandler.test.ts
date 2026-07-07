@@ -739,6 +739,100 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
   })
 
+  it('renders /rollback diff from preview rows and patch text', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        changes: [{ path: 'README.md', status: 'modified' }],
+        diff: 'diff --git a/README.md b/README.md',
+        enabled: true,
+        found: true,
+        stat: '1 file: 1 modified'
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/rollback diff checkpoint-1 README.md')).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('rollback.diff', {
+      file_path: 'README.md',
+      hash: 'checkpoint-1',
+      session_id: 'sid-abc'
+    })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.page).toHaveBeenCalledWith(
+        '1 file: 1 modified\n\nmodified README.md\n\ndiff --git a/README.md b/README.md',
+        'Rollback diff'
+      )
+    })
+  })
+
+  it('routes /rollback restore with explicit delete-created flag', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        enabled: true,
+        message: 'restored checkpoint',
+        restored_to: 'checkpoint-1',
+        success: true
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/rollback restore checkpoint-1 README.md --delete-created')).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('rollback.restore', {
+      delete_created: true,
+      file_path: 'README.md',
+      hash: 'checkpoint-1',
+      session_id: 'sid-abc'
+    })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith('rollback restored README.md: restored checkpoint')
+    })
+  })
+
+  it('routes /undo through checkpoint rollback without trimming transcript history', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        enabled: true,
+        message: 'restored latest checkpoint',
+        restored_to: 'checkpoint-1',
+        success: true
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/undo')).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('rollback.undo', { session_id: 'sid-abc' })
+    expect(rpc).not.toHaveBeenCalledWith('session.undo', { session_id: 'sid-abc' })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(
+        'undo restored checkpoint-1: restored latest checkpoint'
+      )
+    })
+    expect(ctx.transcript.setHistoryItems).not.toHaveBeenCalled()
+  })
+
+  it('keeps /retry on transcript undo instead of checkpoint rollback', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn(() => Promise.resolve({ removed: 2 }))
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), rpc },
+      local: { ...buildLocal(), getLastUserMsg: vi.fn(() => 'try again') }
+    })
+
+    expect(createSlashHandler(ctx)('/retry')).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('session.undo', { session_id: 'sid-abc' })
+    expect(rpc).not.toHaveBeenCalledWith('rollback.undo', { session_id: 'sid-abc' })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.send).toHaveBeenCalledWith('try again')
+    })
+  })
+
   it('renders /permissions from kernel policy rows', async () => {
     patchUiState({ sid: 'sid-abc' })
     const rpc = vi.fn(() =>

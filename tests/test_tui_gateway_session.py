@@ -273,6 +273,105 @@ class PermissionAskingSession(FakeRaygentSession):
         return Result()
 
 
+@dataclass(frozen=True)
+class FakeCheckpointRecord:
+    checkpoint_id: str
+    created_at: float = 1_700_000_000.0
+    label: str = "before Write"
+    status: str = "active"
+    sequence: int = 1
+
+
+@dataclass(frozen=True)
+class FakeCheckpointChange:
+    path: str
+    status: str
+
+
+@dataclass(frozen=True)
+class FakeCheckpointPreview:
+    checkpoint_id: str
+    changes: tuple[FakeCheckpointChange, ...]
+    patch: str
+    delete_created: bool = False
+
+
+@dataclass(frozen=True)
+class FakeCheckpointStatus:
+    store_exists: bool = True
+    active_count: int = 1
+    pruned_count: int = 0
+    warning_count: int = 0
+    warnings: tuple[str, ...] = ()
+
+
+class FakeCheckpointService:
+    def __init__(self) -> None:
+        self.records = (
+            FakeCheckpointRecord(
+                checkpoint_id="checkpoint-1",
+                created_at=1_700_000_100.0,
+                label="before Edit",
+                sequence=2,
+            ),
+            FakeCheckpointRecord(checkpoint_id="checkpoint-0"),
+        )
+        self.preview_calls: list[dict[str, Any]] = []
+        self.restore_calls: list[dict[str, Any]] = []
+        self.list_limits: list[int | None] = []
+
+    async def list_checkpoints(self, *, limit: int | None = None) -> tuple[FakeCheckpointRecord, ...]:
+        self.list_limits.append(limit)
+        return self.records if limit is None else self.records[:limit]
+
+    async def checkpoint_status(self) -> FakeCheckpointStatus:
+        return FakeCheckpointStatus(active_count=len(self.records))
+
+    async def preview_restore(
+        self,
+        checkpoint_id: str,
+        *,
+        paths: tuple[str, ...] = (),
+        context: int = 3,
+        delete_created: bool = False,
+    ) -> FakeCheckpointPreview | None:
+        self.preview_calls.append(
+            {
+                "checkpoint_id": checkpoint_id,
+                "context": context,
+                "delete_created": delete_created,
+                "paths": paths,
+            }
+        )
+        if checkpoint_id not in {record.checkpoint_id for record in self.records}:
+            return None
+        return FakeCheckpointPreview(
+            checkpoint_id=checkpoint_id,
+            changes=(
+                FakeCheckpointChange(path="README.md", status="modified"),
+                FakeCheckpointChange(path="notes.txt", status="added"),
+            ),
+            patch="diff --git a/README.md b/README.md\n",
+            delete_created=delete_created,
+        )
+
+    async def restore_paths(
+        self,
+        checkpoint_id: str,
+        *,
+        paths: tuple[str, ...] = (),
+        delete_created: bool = False,
+    ) -> bool:
+        self.restore_calls.append(
+            {
+                "checkpoint_id": checkpoint_id,
+                "delete_created": delete_created,
+                "paths": paths,
+            }
+        )
+        return checkpoint_id in {record.checkpoint_id for record in self.records}
+
+
 class GatewaySessionLifecycleTests(unittest.TestCase):
     def test_setup_status_reports_workspace_profile_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -761,6 +860,222 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "tools": "project",
             },
         )
+
+    def test_session_create_wires_checkpoint_service_for_mutation_profile(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            manager = GatewaySessionManager(create_raygent=fake_create_raygent)
+            server = GatewayServer(session_manager=manager)
+
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "runtime_profile": {"tools": "file"},
+                        "session_id": "checkpoint-session",
+                    },
+                }
+            )
+
+        self.assertEqual(response["result"]["session_id"], "checkpoint-session")
+        persistence_options = captured["persistence_options"]
+        service = getattr(persistence_options, "snapshot_service", None)
+        self.assertIsNotNone(service)
+        self.assertEqual(type(service).__name__, "GitSnapshotService")
+        self.assertIs(manager._sessions["checkpoint-session"].checkpoint_service, service)
+
+    def test_session_create_leaves_checkpoints_disabled_for_read_only_session(self) -> None:
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        create = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "read-only-session"},
+            }
+        )
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "rollback.list",
+                "params": {"session_id": "read-only-session"},
+            }
+        )
+
+        self.assertEqual(create["result"]["session_id"], "read-only-session")
+        self.assertFalse(response["result"]["enabled"])
+        self.assertEqual(response["result"]["checkpoints"], [])
+        self.assertIn("checkpoints are not enabled", response["result"]["warning"])
+
+    def test_rollback_rpcs_use_checkpoint_service(self) -> None:
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        manager = GatewaySessionManager(create_raygent=fake_create_raygent)
+        server = GatewayServer(session_manager=manager)
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "rollback-session"},
+            }
+        )
+        service = FakeCheckpointService()
+        manager._sessions["rollback-session"].checkpoint_service = service
+
+        listed = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "rollback.list",
+                "params": {"limit": 1, "session_id": "rollback-session"},
+            }
+        )
+        diffed = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "rollback.diff",
+                "params": {
+                    "context": 7,
+                    "delete_created": True,
+                    "file_path": "README.md",
+                    "hash": "checkpoint-1",
+                    "session_id": "rollback-session",
+                },
+            }
+        )
+        restored = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "rollback.restore",
+                "params": {
+                    "delete_created": True,
+                    "hash": "checkpoint-1",
+                    "paths": ["README.md", "README.md"],
+                    "session_id": "rollback-session",
+                },
+            }
+        )
+        undone = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "rollback.undo",
+                "params": {"session_id": "rollback-session"},
+            }
+        )
+
+        self.assertTrue(listed["result"]["enabled"])
+        self.assertEqual(listed["result"]["checkpoints"][0]["hash"], "checkpoint-1")
+        self.assertEqual(listed["result"]["status"]["active_count"], 2)
+        self.assertEqual(service.list_limits[:1], [1])
+        self.assertTrue(diffed["result"]["found"])
+        self.assertEqual(diffed["result"]["changes"][0]["path"], "README.md")
+        self.assertIn("modified", diffed["result"]["stat"])
+        self.assertEqual(
+            service.preview_calls[0],
+            {
+                "checkpoint_id": "checkpoint-1",
+                "context": 7,
+                "delete_created": True,
+                "paths": ("README.md",),
+            },
+        )
+        self.assertTrue(restored["result"]["success"])
+        self.assertEqual(restored["result"]["restored_to"], "checkpoint-1")
+        self.assertEqual(
+            service.restore_calls[0],
+            {
+                "checkpoint_id": "checkpoint-1",
+                "delete_created": True,
+                "paths": ("README.md",),
+            },
+        )
+        self.assertTrue(undone["result"]["success"])
+        self.assertTrue(undone["result"]["latest"])
+        self.assertEqual(undone["result"]["restored_to"], "checkpoint-1")
+        self.assertEqual(service.list_limits[-1], 1)
+
+    def test_rollback_restore_and_undo_are_blocked_while_session_runs(self) -> None:
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        manager = GatewaySessionManager(create_raygent=fake_create_raygent)
+        server = GatewayServer(session_manager=manager)
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "busy-rollback-session"},
+            }
+        )
+        service = FakeCheckpointService()
+        record = manager._sessions["busy-rollback-session"]
+        record.checkpoint_service = service
+        record.running = True
+
+        restored = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "rollback.restore",
+                "params": {
+                    "hash": "checkpoint-1",
+                    "session_id": "busy-rollback-session",
+                },
+            }
+        )
+        undone = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "rollback.undo",
+                "params": {"session_id": "busy-rollback-session"},
+            }
+        )
+
+        self.assertFalse(restored["result"]["success"])
+        self.assertTrue(restored["result"]["busy"])
+        self.assertFalse(undone["result"]["success"])
+        self.assertTrue(undone["result"]["busy"])
+        self.assertEqual(service.preview_calls, [])
+        self.assertEqual(service.restore_calls, [])
 
     def test_session_create_accepts_top_level_runtime_profile_fields(self) -> None:
         captured: dict[str, Any] = {}

@@ -41,6 +41,7 @@ CORE_CHAT_CAPABILITIES = [
     "kernel.metadata_activity",
     "permission.approval_bridge",
     "permission.saved_rules",
+    "checkpoint.rollback",
 ]
 _LONG_HANDLER_METHODS = frozenset({"session.prompt", "prompt.submit"})
 _MAX_PATH_COMPLETIONS = 30
@@ -358,6 +359,18 @@ class GatewayServer:
 
         if method == "permission.rule.revoke":
             return self._session_manager.permission_revoke(params)
+
+        if method == "rollback.list":
+            return self._session_manager.rollback_list(params)
+
+        if method == "rollback.diff":
+            return self._session_manager.rollback_diff(params)
+
+        if method == "rollback.restore":
+            return self._session_manager.rollback_restore(params)
+
+        if method == "rollback.undo":
+            return self._session_manager.rollback_undo(params)
 
         if method in {"model.save_key", "model.disconnect"}:
             raise PermissionError(

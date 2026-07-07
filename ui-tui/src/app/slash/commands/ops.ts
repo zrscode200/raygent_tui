@@ -63,6 +63,42 @@ interface SkillsReloadResponse {
   output?: string
 }
 
+const parseRollbackArgs = (parts: string[]): { deleteCreated: boolean; parts: string[] } => {
+  let deleteCreated = false
+  const kept: string[] = []
+
+  for (const part of parts) {
+    const lowered = part.toLowerCase()
+
+    if (lowered === '--delete-created' || lowered === '--delete-created=true') {
+      deleteCreated = true
+      continue
+    }
+
+    if (lowered === '--keep-created' || lowered === '--delete-created=false') {
+      deleteCreated = false
+      continue
+    }
+
+    kept.push(part)
+  }
+
+  return { deleteCreated, parts: kept }
+}
+
+const rollbackChangeLines = (changes: RollbackDiffResponse['changes']): string[] => {
+  const total = changes?.length ?? 0
+  const rows = (changes ?? [])
+    .slice(0, 30)
+    .map(change => `${change.status || 'changed'} ${change.path || '(unknown path)'}`)
+
+  if (total > rows.length) {
+    rows.push(`… ${total - rows.length} more`)
+  }
+
+  return rows
+}
+
 export const opsCommands: SlashCommand[] = [
   {
     aliases: ['permission-rules'],
@@ -293,46 +329,75 @@ export const opsCommands: SlashCommand[] = [
       }
 
       if (lower === 'diff') {
-        const hash = rest[0]
+        const parsed = parseRollbackArgs(rest)
+        const hash = parsed.parts[0]
+        const filePath = parsed.parts.slice(1).join(' ').trim()
 
         if (!hash) {
-          return ctx.transcript.sys('usage: /rollback diff <checkpoint>')
+          return ctx.transcript.sys('usage: /rollback diff <checkpoint> [path] [--delete-created]')
         }
 
         return ctx.gateway
-          .rpc<RollbackDiffResponse>('rollback.diff', { hash, session_id: ctx.sid })
+          .rpc<RollbackDiffResponse>('rollback.diff', {
+            ...(parsed.deleteCreated ? { delete_created: true } : {}),
+            ...(filePath ? { file_path: filePath } : {}),
+            hash,
+            session_id: ctx.sid
+          })
           .then(
             ctx.guarded<RollbackDiffResponse>(r => {
-              const body = (r.rendered || r.diff || '').trim()
+              if (!r.enabled) {
+                return ctx.transcript.sys(r.warning || 'checkpoints are not enabled')
+              }
 
-              if (!body && !r.stat) {
+              if (r.found === false) {
+                return ctx.transcript.sys(r.message || 'checkpoint not found')
+              }
+
+              const body = (r.rendered || r.diff || '').trim()
+              const changes = rollbackChangeLines(r.changes)
+
+              if (!body && !r.stat && !changes.length) {
                 return ctx.transcript.sys('no changes since this checkpoint')
               }
 
-              const text = [r.stat || '', body].filter(Boolean).join('\n\n')
+              const text = [r.stat || '', changes.join('\n'), body].filter(Boolean).join('\n\n')
               ctx.transcript.page(text, 'Rollback diff')
             })
           )
           .catch(ctx.guardedErr)
       }
 
-      const hash = first
-      const filePath = rest.join(' ').trim()
+      const restoreParts = lower === 'restore' || lower === 'apply' ? rest : [first, ...rest]
+      const parsed = parseRollbackArgs(restoreParts)
+      const hash = parsed.parts[0]
+      const filePath = parsed.parts.slice(1).join(' ').trim()
+
+      if (!hash) {
+        return ctx.transcript.sys('usage: /rollback restore <checkpoint> [path] [--delete-created]')
+      }
 
       return ctx.gateway
         .rpc<RollbackRestoreResponse>('rollback.restore', {
+          ...(parsed.deleteCreated ? { delete_created: true } : {}),
           ...(filePath ? { file_path: filePath } : {}),
           hash,
           session_id: ctx.sid
         })
         .then(
           ctx.guarded<RollbackRestoreResponse>(r => {
+            if (!r.enabled) {
+              return ctx.transcript.sys(r.warning || 'checkpoints are not enabled')
+            }
+
             if (!r.success) {
-              return ctx.transcript.sys(`rollback failed: ${r.error || r.message || 'unknown error'}`)
+              return ctx.transcript.sys(
+                `rollback failed: ${r.error || r.message || r.warning || 'unknown error'}`
+              )
             }
 
             const target = filePath || 'workspace'
-            const detail = r.reason || r.message || r.restored_to || 'restored'
+            const detail = r.reason || r.message || r.restored_to || r.hash || 'restored'
             ctx.transcript.sys(`rollback restored ${target}: ${detail}`)
 
             if ((r.history_removed ?? 0) > 0) {

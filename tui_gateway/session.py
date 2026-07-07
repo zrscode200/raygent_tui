@@ -18,6 +18,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -204,6 +205,7 @@ class GatewaySessionRecord:
     running: bool = False
     catalog_warnings: tuple[str, ...] = ()
     catalog_enabled: bool = False
+    checkpoint_service: object | None = None
 
 
 @dataclass(frozen=True)
@@ -449,6 +451,13 @@ class GatewaySessionManager:
                 preset_profile=preset_profile,
             )
         )
+        checkpoint_service = None
+        if _session_supports_checkpoints(runtime_profile, preset_profile):
+            checkpoint_options, checkpoint_service = _checkpoint_persistence_options(
+                cwd=cwd,
+            )
+            if checkpoint_options is not None:
+                factory_kwargs["persistence_options"] = checkpoint_options
         session = self._raygent_factory()(
             **factory_kwargs,
         )
@@ -476,6 +485,7 @@ class GatewaySessionManager:
             created_at=now,
             last_active_at=now,
             catalog_enabled=requested_cwd is not None,
+            checkpoint_service=checkpoint_service,
         )
         return record
 
@@ -777,6 +787,152 @@ class GatewaySessionManager:
             "message": "Raygent permission policy store does not expose revoke yet",
         }
 
+    def rollback_list(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        service = _checkpoint_service(record)
+        if service is None:
+            return _rollback_disabled(record.session_id)
+        limit = _limit_from_params(params.get("limit"))
+        checkpoints = _run_blocking(service.list_checkpoints(limit=limit))
+        status = _run_blocking(service.checkpoint_status())
+        return {
+            "enabled": True,
+            "checkpoints": [
+                _checkpoint_record_payload(checkpoint)
+                for checkpoint in tuple(checkpoints)
+            ],
+            "session_id": record.session_id,
+            "status": _checkpoint_status_payload(status),
+        }
+
+    def rollback_diff(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        checkpoint_id = _checkpoint_id_from_params(params)
+        if not checkpoint_id:
+            raise ValueError("checkpoint hash is required")
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        service = _checkpoint_service(record)
+        if service is None:
+            return _rollback_disabled(record.session_id)
+        preview = _run_blocking(
+            service.preview_restore(
+                checkpoint_id,
+                paths=_rollback_paths(params),
+                context=_rollback_context(params.get("context")),
+                delete_created=_bool_param(params.get("delete_created")),
+            )
+        )
+        if preview is None:
+            return {
+                "enabled": True,
+                "found": False,
+                "hash": checkpoint_id,
+                "message": "checkpoint not found or preview unavailable",
+                "session_id": record.session_id,
+            }
+        return _rollback_preview_payload(preview, session_id=record.session_id)
+
+    def rollback_restore(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        checkpoint_id = _checkpoint_id_from_params(params)
+        if not checkpoint_id:
+            raise ValueError("checkpoint hash is required")
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+            if record.running:
+                return _rollback_running(record.session_id)
+        return self._restore_checkpoint(record, checkpoint_id, params=params)
+
+    def rollback_undo(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+            if record.running:
+                return _rollback_running(record.session_id)
+        service = _checkpoint_service(record)
+        if service is None:
+            return {
+                **_rollback_disabled(record.session_id),
+                "success": False,
+                "message": "checkpoints are not enabled for this session",
+            }
+        checkpoints = tuple(_run_blocking(service.list_checkpoints(limit=1)))
+        if not checkpoints:
+            return {
+                "enabled": True,
+                "success": False,
+                "message": "no checkpoints found",
+                "session_id": record.session_id,
+            }
+        return self._restore_checkpoint(
+            record,
+            str(getattr(checkpoints[0], "checkpoint_id", "")),
+            params=params,
+            latest=True,
+        )
+
+    def _restore_checkpoint(
+        self,
+        record: GatewaySessionRecord,
+        checkpoint_id: str,
+        *,
+        params: Mapping[str, Any],
+        latest: bool = False,
+    ) -> dict[str, Any]:
+        service = _checkpoint_service(record)
+        if service is None:
+            return {
+                **_rollback_disabled(record.session_id),
+                "success": False,
+                "message": "checkpoints are not enabled for this session",
+            }
+        paths = _rollback_paths(params)
+        delete_created = _bool_param(params.get("delete_created"))
+        preview = _run_blocking(
+            service.preview_restore(
+                checkpoint_id,
+                paths=paths,
+                delete_created=delete_created,
+            )
+        )
+        if preview is None:
+            return {
+                "enabled": True,
+                "success": False,
+                "hash": checkpoint_id,
+                "message": "checkpoint not found or restore unavailable",
+                "session_id": record.session_id,
+            }
+        ok = bool(
+            _run_blocking(
+                service.restore_paths(
+                    checkpoint_id,
+                    paths=paths,
+                    delete_created=delete_created,
+                )
+            )
+        )
+        response = _rollback_preview_payload(preview, session_id=record.session_id)
+        response.update(
+            {
+                "history_removed": 0,
+                "latest": latest,
+                "message": (
+                    "restored latest checkpoint"
+                    if latest and ok
+                    else "restored checkpoint"
+                    if ok
+                    else "checkpoint restore failed"
+                ),
+                "restored_to": checkpoint_id if ok else None,
+                "success": ok,
+            }
+        )
+        return response
+
     def setup_status(self) -> dict[str, Any]:
         workspace_profile = resolve_workspace_profile(Path.cwd())
         workspace_capabilities = resolve_workspace_capabilities(
@@ -974,6 +1130,208 @@ def _permission_policy_record_payload(record: object) -> dict[str, Any]:
         "scope": _non_empty_str(getattr(record, "scope", None)) or "",
         "source": _non_empty_str(getattr(record, "source", None)) or "",
     }
+
+
+def _session_supports_checkpoints(
+    runtime_profile: GatewayRuntimeProfile,
+    preset_profile: GatewayPresetProfile,
+) -> bool:
+    if preset_profile.enabled:
+        return preset_profile.requires_permission_handler
+    return runtime_profile.tools in {"file", "project"}
+
+
+def _checkpoint_persistence_options(*, cwd: str) -> tuple[object | None, object | None]:
+    service = _build_checkpoint_service(cwd)
+    if service is None:
+        return None, None
+    try:
+        sdk_module = importlib.import_module("raygent_harness.sdk")
+    except Exception:
+        return None, None
+    options_factory = getattr(sdk_module, "RaygentPersistenceOptions", None)
+    if not callable(options_factory):
+        return None, None
+    try:
+        return options_factory(snapshot_service=service), service
+    except Exception:
+        return None, None
+
+
+def _build_checkpoint_service(cwd: str) -> object | None:
+    try:
+        from raygent_harness.services.snapshot import GitSnapshotService
+    except Exception:
+        return None
+    try:
+        return GitSnapshotService(
+            project_root=cwd,
+            state_dir=Path(cwd) / ".raygent" / "snapshots",
+        )
+    except Exception:
+        return None
+
+
+def _checkpoint_service(record: GatewaySessionRecord) -> object | None:
+    if record.checkpoint_service is not None:
+        return record.checkpoint_service
+    handles = getattr(record.session, "handles", None)
+    service = getattr(handles, "snapshot_service", None)
+    if callable(getattr(service, "list_checkpoints", None)):
+        return service
+    return None
+
+
+def _rollback_disabled(session_id: str) -> dict[str, Any]:
+    return {
+        "checkpoints": [],
+        "enabled": False,
+        "session_id": session_id,
+        "warning": "checkpoints are not enabled for this session",
+    }
+
+
+def _rollback_running(session_id: str) -> dict[str, Any]:
+    return {
+        "busy": True,
+        "enabled": True,
+        "message": "cannot restore checkpoints while the session is running",
+        "session_id": session_id,
+        "success": False,
+    }
+
+
+def _checkpoint_record_payload(record: object) -> dict[str, Any]:
+    checkpoint_id = _non_empty_str(getattr(record, "checkpoint_id", None)) or ""
+    return {
+        "checkpoint_id": checkpoint_id,
+        "created_at": getattr(record, "created_at", None),
+        "hash": checkpoint_id,
+        "message": _bounded_policy_text(getattr(record, "label", "")),
+        "sequence": getattr(record, "sequence", None),
+        "status": _non_empty_str(getattr(record, "status", None)) or "",
+        "timestamp": _timestamp_utc(getattr(record, "created_at", None)),
+    }
+
+
+def _checkpoint_status_payload(status: object) -> dict[str, Any]:
+    warnings = [
+        _catalog_warning_text(str(warning))
+        for warning in tuple(getattr(status, "warnings", ()) or ())[:5]
+    ]
+    return {
+        "active_count": getattr(status, "active_count", 0),
+        "pruned_count": getattr(status, "pruned_count", 0),
+        "store_exists": bool(getattr(status, "store_exists", False)),
+        "warning_count": getattr(status, "warning_count", len(warnings)),
+        "warnings": warnings,
+    }
+
+
+def _checkpoint_id_from_params(params: Mapping[str, Any]) -> str | None:
+    return (
+        _non_empty_str(params.get("hash"))
+        or _non_empty_str(params.get("checkpoint_id"))
+        or _non_empty_str(params.get("id"))
+    )
+
+
+def _rollback_paths(params: Mapping[str, Any]) -> tuple[str, ...]:
+    values: list[str] = []
+    raw_paths = params.get("paths", params.get("file_paths"))
+    if isinstance(raw_paths, str):
+        values.append(raw_paths)
+    elif isinstance(raw_paths, (list, tuple)):
+        values.extend(str(item) for item in raw_paths if _non_empty_str(item))
+    for key in ("file_path", "path"):
+        value = _non_empty_str(params.get(key))
+        if value:
+            values.append(value)
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        text = _non_empty_str(value)
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        deduped.append(text)
+    return tuple(deduped)
+
+
+def _rollback_context(value: object) -> int:
+    if isinstance(value, bool):
+        return 3
+    try:
+        parsed = int(value) if value is not None else 3
+    except (TypeError, ValueError):
+        return 3
+    return max(0, min(parsed, 20))
+
+
+def _bool_param(value: object, *, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "y", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "n", "off"}:
+            return False
+    return default
+
+
+def _rollback_preview_payload(
+    preview: object,
+    *,
+    session_id: str,
+) -> dict[str, Any]:
+    checkpoint_id = _non_empty_str(getattr(preview, "checkpoint_id", None)) or ""
+    changes = [_checkpoint_change_payload(change) for change in getattr(preview, "changes", ())]
+    patch = str(getattr(preview, "patch", "") or "")
+    return {
+        "changes": changes,
+        "checkpoint_id": checkpoint_id,
+        "delete_created": bool(getattr(preview, "delete_created", False)),
+        "diff": patch,
+        "enabled": True,
+        "found": True,
+        "hash": checkpoint_id,
+        "rendered": patch,
+        "session_id": session_id,
+        "stat": _rollback_stat(changes),
+    }
+
+
+def _checkpoint_change_payload(change: object) -> dict[str, str]:
+    return {
+        "path": _bounded_policy_text(getattr(change, "path", "")),
+        "status": _non_empty_str(getattr(change, "status", None)) or "",
+    }
+
+
+def _rollback_stat(changes: list[dict[str, str]]) -> str:
+    if not changes:
+        return ""
+    counts: dict[str, int] = {}
+    for change in changes:
+        status = change.get("status") or "changed"
+        counts[status] = counts.get(status, 0) + 1
+    parts = [f"{count} {status}" for status, count in sorted(counts.items())]
+    file_word = "file" if len(changes) == 1 else "files"
+    return f"{len(changes)} {file_word}: {', '.join(parts)}"
+
+
+def _timestamp_utc(value: object) -> str:
+    try:
+        return (
+            datetime.fromtimestamp(float(value), timezone.utc)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+    except (TypeError, ValueError, OSError, OverflowError):
+        return ""
 
 
 def _bounded_policy_text(value: object) -> str:

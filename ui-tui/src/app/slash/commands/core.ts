@@ -7,6 +7,7 @@ import { isSectionName, nextDetailsMode, parseDetailsMode, SECTION_NAMES } from 
 import type {
   ConfigGetValueResponse,
   ConfigSetResponse,
+  RollbackRestoreResponse,
   SessionSaveResponse,
   SessionStatusResponse,
   SessionSteerResponse,
@@ -676,21 +677,27 @@ export const coreCommands: SlashCommand[] = [
   },
 
   {
-    help: 'undo last exchange',
+    help: 'restore latest checkpoint',
     name: 'undo',
     run: (_arg, ctx) => {
       if (!ctx.sid) {
         return ctx.transcript.sys('nothing to undo')
       }
 
-      ctx.gateway.rpc<SessionUndoResponse>('session.undo', { session_id: ctx.sid }).then(
-        ctx.guarded<SessionUndoResponse>(r => {
-          if ((r.removed ?? 0) > 0) {
-            ctx.transcript.setHistoryItems((prev: Msg[]) => ctx.transcript.trimLastExchange(prev))
-            ctx.transcript.sys(`undid ${r.removed} messages`)
-          } else {
-            ctx.transcript.sys('nothing to undo')
+      ctx.gateway.rpc<RollbackRestoreResponse>('rollback.undo', { session_id: ctx.sid }).then(
+        ctx.guarded<RollbackRestoreResponse>(r => {
+          if (!r.enabled) {
+            ctx.transcript.sys(r.warning || 'checkpoints are not enabled')
+            return
           }
+
+          if (!r.success) {
+            ctx.transcript.sys(r.message || r.error || 'nothing to undo')
+            return
+          }
+
+          const restored = r.restored_to || r.hash || r.checkpoint_id || 'latest checkpoint'
+          ctx.transcript.sys(`undo restored ${restored}: ${r.message || 'restored checkpoint'}`)
         })
       )
     }
