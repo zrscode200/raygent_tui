@@ -158,8 +158,10 @@ Workspace capability metadata:
   provider. No-tool sessions, `chat`, `durable_session`,
   non-model-invocable skills, and `context: fork` skills stay runtime-skill-
   tool-free;
-- workspace agents are display-only in this gateway revision. The TUI does not
-  compose Raygent's Agent catalog provider yet.
+- workspace agents are attached to tool-capable sessions through a fail-closed
+  Raygent `Agent` adapter. The TUI keeps descriptor payloads redacted and does
+  not claim durable restart-surviving runtime-task rows until the Raygent SDK
+  exposes that store through factory/handle seams.
 
 Session lifecycle:
 

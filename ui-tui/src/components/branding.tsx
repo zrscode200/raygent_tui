@@ -246,7 +246,7 @@ const capabilityItems = <T extends { disabled_reason?: string }>(items: T[] | un
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`
 
-const sessionSupportsWorkspaceSkillTool = (info: SessionInfo) => {
+const sessionSupportsWorkspaceRuntimeTools = (info: SessionInfo) => {
   const profile = info.runtime_profile
   if (!profile) {
     return false
@@ -318,7 +318,7 @@ export const workspaceCapabilityLines = (info: SessionInfo): string[] => {
 
     if (runtimeEligibleSkills.length > 0) {
       lines.push(
-        sessionSupportsWorkspaceSkillTool(info)
+        sessionSupportsWorkspaceRuntimeTools(info)
           ? 'runtime: Skill tool eligible for this session'
           : 'runtime: slash commands only in this session'
       )
@@ -326,8 +326,12 @@ export const workspaceCapabilityLines = (info: SessionInfo): string[] => {
   }
 
   if (agentsEnabled) {
+    const sessionSupportsAgents = sessionSupportsWorkspaceRuntimeTools(info)
     const parts = enabledAgents.length
-      ? [plural(enabledAgents.length, 'agent'), 'display only']
+      ? [
+          plural(enabledAgents.length, 'agent'),
+          sessionSupportsAgents ? 'runtime capable' : 'runtime unavailable in this session'
+        ]
       : ['enabled · none loaded']
 
     if (disabledAgents > 0) {
@@ -336,7 +340,11 @@ export const workspaceCapabilityLines = (info: SessionInfo): string[] => {
 
     lines.push(`agents: ${parts.join(' · ')}`)
     if (enabledAgents.length > 0) {
-      lines.push('agent runtime: not wired yet')
+      lines.push(
+        sessionSupportsAgents
+          ? 'agent runtime: Agent tool eligible for this session'
+          : 'agent runtime: no tools in this session'
+      )
     }
   }
 
@@ -743,7 +751,9 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
                     ? t.color.error
                     : line.startsWith('warning:')
                       ? t.color.warn
-                      : line.includes('not wired') || line.includes('slash commands only')
+                      : line.includes('slash commands only') ||
+                          line.includes('runtime unavailable') ||
+                          line.includes('no tools in this session')
                         ? t.color.muted
                         : t.color.label
                 }

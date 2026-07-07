@@ -10,7 +10,7 @@ import {
 } from '../app/delegationStore.js'
 import { patchOverlayState } from '../app/overlayStore.js'
 import { $spawnDiff, $spawnHistory, clearDiffPair, type SpawnSnapshot } from '../app/spawnHistoryStore.js'
-import { useTurnSelector } from '../app/turnStore.js'
+import { mergeDelegationActiveRows, useTurnSelector } from '../app/turnStore.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import type { DelegationPauseResponse, DelegationStatusResponse, SubagentInterruptResponse } from '../gatewayTypes.js'
 import { asRpcResult } from '../lib/rpc.js'
@@ -779,7 +779,11 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
   useEffect(() => {
     // Warm caps + paused flag on open.
     gw.request<DelegationStatusResponse>('delegation.status', {})
-      .then(r => applyDelegationStatus(asRpcResult<DelegationStatusResponse>(r)))
+      .then(r => {
+        const result = asRpcResult<DelegationStatusResponse>(r)
+        applyDelegationStatus(result)
+        mergeDelegationActiveRows(result)
+      })
       .catch(() => {})
   }, [gw])
 
@@ -820,11 +824,15 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
 
   const togglePause = () =>
     guardLive(() => {
+      if (!delegation.pauseSupported) {
+        setFlash('pause unsupported by runtime')
+        return
+      }
       gw.request<DelegationPauseResponse>('delegation.pause', { paused: !delegation.paused })
         .then(raw => {
           const r = asRpcResult<DelegationPauseResponse>(raw)
-          applyDelegationStatus({ paused: r?.paused })
-          setFlash(r?.paused ? 'spawning paused' : 'spawning resumed')
+          applyDelegationStatus(r)
+          setFlash(r?.pause_supported === false ? 'pause unsupported by runtime' : r?.paused ? 'spawning paused' : 'spawning resumed')
         })
         .catch(() => setFlash('pause failed'))
     })
@@ -982,7 +990,7 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
 
   const controlsHint = replayMode
     ? ' · controls locked'
-    : ` · x kill · X subtree · p ${delegation.paused ? 'resume' : 'pause'}`
+    : ` · x kill · X subtree${delegation.pauseSupported ? ` · p ${delegation.paused ? 'resume' : 'pause'}` : ''}`
 
   // ── Rendering ──────────────────────────────────────────────────────
 

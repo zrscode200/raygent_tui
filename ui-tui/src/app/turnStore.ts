@@ -1,8 +1,9 @@
 import { atom } from 'nanostores'
 import { useSyncExternalStore } from 'react'
 
+import type { DelegationStatusResponse } from '../gatewayTypes.js'
 import { isTodoDone } from '../lib/liveProgress.js'
-import type { ActiveTool, ActivityItem, Msg, SubagentProgress, TodoItem } from '../types.js'
+import type { ActiveTool, ActivityItem, Msg, SubagentProgress, SubagentStatus, TodoItem } from '../types.js'
 
 const buildTurnState = (): TurnState => ({
   activity: [],
@@ -39,6 +40,102 @@ export const patchTurnState = (next: Partial<TurnState> | ((state: TurnState) =>
   $turnState.set(typeof next === 'function' ? next($turnState.get()) : { ...$turnState.get(), ...next })
 
 export const toggleTodoCollapsed = () => patchTurnState(state => ({ ...state, todoCollapsed: !state.todoCollapsed }))
+
+const ACTIVE_ROW_STATUSES = new Set<SubagentStatus>([
+  'completed',
+  'error',
+  'failed',
+  'interrupted',
+  'queued',
+  'running',
+  'timeout'
+])
+
+const TERMINAL_SUBAGENT_STATUSES = new Set<SubagentStatus>([
+  'completed',
+  'error',
+  'failed',
+  'interrupted',
+  'timeout'
+])
+
+const normalizeActiveRowStatus = (status: unknown): SubagentStatus => {
+  if (typeof status !== 'string') {
+    return 'running'
+  }
+
+  const normalized = status.toLowerCase() as SubagentStatus
+
+  return ACTIVE_ROW_STATUSES.has(normalized) ? normalized : 'running'
+}
+
+export const mergeDelegationActiveRows = (r: DelegationStatusResponse | null | undefined) => {
+  const rows = r?.active
+
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return
+  }
+
+  const liveRows: SubagentProgress[] = rows.flatMap((row, index) => {
+    if (!row.subagent_id) {
+      return []
+    }
+
+    return [
+      {
+        depth: row.depth ?? 1,
+        goal: row.goal ?? 'subagent',
+        id: row.subagent_id,
+        index,
+        model: row.model ?? undefined,
+        notes: [],
+        parentId: row.parent_id ?? null,
+        startedAt: typeof row.started_at === 'number' ? row.started_at * 1000 : undefined,
+        status: normalizeActiveRowStatus(row.status),
+        taskCount: 1,
+        thinking: [],
+        toolCount: row.tool_count ?? 0,
+        tools: [],
+        toolsets: row.toolsets
+      }
+    ]
+  })
+
+  if (!liveRows.length) {
+    return
+  }
+
+  patchTurnState(state => {
+    const byId = new Map(state.subagents.map(item => [item.id, item]))
+
+    liveRows.forEach(row => {
+      const existing = byId.get(row.id)
+      if (!existing) {
+        byId.set(row.id, row)
+        return
+      }
+
+      byId.set(row.id, {
+        ...existing,
+        depth: row.depth,
+        goal: row.goal || existing.goal,
+        index: row.index,
+        model: row.model ?? existing.model,
+        parentId: row.parentId ?? existing.parentId,
+        startedAt: row.startedAt ?? existing.startedAt,
+        status: TERMINAL_SUBAGENT_STATUSES.has(existing.status) ? existing.status : row.status,
+        taskCount: row.taskCount,
+        toolCount: row.toolCount,
+        toolsets: row.toolsets ?? existing.toolsets
+      })
+    })
+
+    return {
+      ...state,
+      subagents: [...byId.values()].sort((a, b) => a.depth - b.depth || a.index - b.index)
+    }
+  })
+}
 
 export const archiveDoneTodos = () => archiveTodosAtTurnEnd()
 

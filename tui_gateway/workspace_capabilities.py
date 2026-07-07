@@ -14,6 +14,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from tui_gateway.workspace_profile import WorkspaceProfile, resolve_workspace_profile
 
@@ -179,6 +180,13 @@ class WorkspaceSkillRuntime:
     excluded_skill_names: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class WorkspaceAgentRuntime:
+    agent_definitions: tuple[object, ...]
+    agent_types: tuple[str, ...]
+    excluded_agent_types: tuple[str, ...] = ()
+
+
 def resolve_workspace_capabilities(
     cwd: str | Path,
     *,
@@ -269,6 +277,64 @@ def build_workspace_skill_runtime(
         provider=provider,
         skill_names=tuple(str(getattr(skill, "name", "")) for skill in skills),
         excluded_skill_names=tuple(excluded_names),
+    )
+
+
+def build_workspace_agent_runtime(
+    cwd: str | Path,
+    *,
+    profile: WorkspaceProfile | None = None,
+) -> WorkspaceAgentRuntime | None:
+    """Build internal Raygent agent definitions for safe workspace agents."""
+
+    workspace_profile = profile or resolve_workspace_profile(cwd)
+    caps = resolve_workspace_capabilities(cwd, profile=workspace_profile)
+    if caps.errors:
+        raise ValueError("workspace capability profile is invalid: " + "; ".join(caps.errors[:3]))
+    if not caps.agents_enabled:
+        return None
+
+    try:
+        from raygent_harness.agents.models import AgentContextPolicy, AgentDefinition
+    except ModuleNotFoundError as exc:
+        raise ValueError(
+            "raygent_harness is required for runtime workspace agents"
+        ) from exc
+
+    root = Path(workspace_profile.workspace_root).expanduser().resolve()
+    definitions: list[object] = []
+    excluded: list[str] = []
+    for summary in caps.agents:
+        if summary.disabled_reason:
+            excluded.append(summary.agent_type)
+            continue
+        descriptor = _runtime_agent_descriptor(root, summary)
+        if descriptor is None:
+            excluded.append(summary.agent_type)
+            continue
+        definitions.append(
+            AgentDefinition(
+                agent_type=summary.agent_type,
+                description=summary.description,
+                system_prompt=descriptor["system_prompt"],
+                tools=summary.tools or None,
+                disallowed_tools=summary.disallowed_tools,
+                model=summary.model,
+                permission_mode=summary.permission_mode,
+                skills=summary.skills,
+                context_policy=_agent_context_policy(
+                    summary.context_policy,
+                    context_policy_type=AgentContextPolicy,
+                ),
+                source="project",
+            )
+        )
+    if not definitions:
+        return None
+    return WorkspaceAgentRuntime(
+        agent_definitions=tuple(definitions),
+        agent_types=tuple(str(getattr(definition, "agent_type", "")) for definition in definitions),
+        excluded_agent_types=tuple(excluded),
     )
 
 
@@ -629,6 +695,36 @@ def _disable_duplicate_agents(
     ]
 
 
+def _runtime_agent_descriptor(
+    root: Path,
+    summary: WorkspaceAgentSummary,
+) -> dict[str, Any] | None:
+    try:
+        path = (root / summary.relpath).resolve()
+        path.relative_to(root)
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, tomllib.TOMLDecodeError):
+        return None
+    if not isinstance(raw, Mapping):
+        return None
+    if list(_secret_findings(raw, path=f"agent {path.stem}")):
+        return None
+    system_prompt = _optional_string(raw.get("system_prompt"))
+    if not system_prompt:
+        return None
+    return {"system_prompt": system_prompt}
+
+
+def _agent_context_policy(policy: str, *, context_policy_type: Any) -> object:
+    if policy == "minimal":
+        return context_policy_type.minimal()
+    if policy == "omit_git":
+        return context_policy_type.omit_git()
+    if policy == "omit_project_instructions":
+        return context_policy_type.omit_project_instructions()
+    return context_policy_type.inherit()
+
+
 def _string_tuple(value: object) -> tuple[str, ...]:
     if value is None:
         return ()
@@ -694,11 +790,13 @@ def _bounded_text(value: object, limit: int = MAX_TEXT) -> str:
 
 
 __all__ = [
+    "WorkspaceAgentRuntime",
     "WorkspaceAgentSummary",
     "WorkspaceCapabilities",
     "WorkspaceSkillCommand",
     "WorkspaceSkillRuntime",
     "WorkspaceSkillSummary",
+    "build_workspace_agent_runtime",
     "build_workspace_skill_runtime",
     "render_workspace_skill_command",
     "resolve_workspace_capabilities",

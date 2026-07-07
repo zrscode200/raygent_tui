@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from tui_gateway.workspace_capabilities import (
+    build_workspace_agent_runtime,
     build_workspace_skill_runtime,
     resolve_workspace_capabilities,
 )
@@ -225,6 +226,42 @@ Use token=sk-123456789 while deploying.
         self.assertTrue(agent.system_prompt_present)
         self.assertIsNone(agent.disabled_reason)
         self.assertNotIn("Do not leak this prompt", str(caps.payload()))
+
+    def test_agent_runtime_builds_kernel_definition_without_payload_leak(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_profile(
+                root,
+                """
+                [agents]
+                enabled = true
+                directories = [".raygent/agents"]
+                """,
+            )
+            agent_dir = root / ".raygent" / "agents"
+            agent_dir.mkdir(parents=True)
+            (agent_dir / "reviewer.toml").write_text(
+                """
+                description = "Review changes before commit"
+                system_prompt = "Private runtime prompt."
+                tools = ["Read", "Grep"]
+                context_policy = "minimal"
+                permission_mode = "plan"
+                """,
+                encoding="utf-8",
+            )
+
+            caps = resolve_workspace_capabilities(root)
+            runtime = build_workspace_agent_runtime(root)
+
+        assert runtime is not None
+        self.assertEqual(runtime.agent_types, ("reviewer",))
+        [definition] = runtime.agent_definitions
+        self.assertEqual(getattr(definition, "agent_type"), "reviewer")
+        self.assertEqual(getattr(definition, "system_prompt"), "Private runtime prompt.")
+        self.assertEqual(getattr(definition, "tools"), ("Read", "Grep"))
+        self.assertEqual(getattr(definition, "permission_mode"), "plan")
+        self.assertNotIn("Private runtime prompt", str(caps.payload()))
 
     def test_agent_descriptor_with_unsupported_tool_is_disabled(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

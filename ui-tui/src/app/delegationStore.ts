@@ -3,9 +3,11 @@ import { atom } from 'nanostores'
 import type { DelegationStatusResponse } from '../gatewayTypes.js'
 
 export interface DelegationState {
+  durable: boolean
   // Last known caps from `delegation.status` RPC.  null until fetched.
   maxConcurrentChildren: null | number
   maxSpawnDepth: null | number
+  pauseSupported: boolean
   // True when spawning is globally paused (see tools/delegate_tool.py).
   paused: boolean
   // Monotonic clock of the last successful status fetch.
@@ -13,8 +15,10 @@ export interface DelegationState {
 }
 
 const buildState = (): DelegationState => ({
+  durable: false,
   maxConcurrentChildren: null,
   maxSpawnDepth: null,
+  pauseSupported: false,
   paused: false,
   updatedAt: null
 })
@@ -71,6 +75,14 @@ export const applyDelegationStatus = (r: DelegationStatusResponse | null | undef
 
   if (typeof r.paused === 'boolean') {
     patch.paused = r.paused
+  }
+
+  if (typeof r.pause_supported === 'boolean') {
+    patch.pauseSupported = r.pause_supported
+  }
+
+  if (typeof r.durable === 'boolean') {
+    patch.durable = r.durable
   }
 
   patchDelegationState(patch)

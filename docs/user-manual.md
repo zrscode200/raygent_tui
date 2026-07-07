@@ -247,7 +247,8 @@ The TUI shows disabled reasons when it can do so safely. It does not expose
 skill prompt bodies, raw absolute paths, provider payloads, or secrets in setup
 or session metadata.
 
-Workspace agents are currently display-only product metadata:
+Workspace agents are product metadata that can be attached to tool-capable
+sessions as Raygent `Agent` tool definitions:
 
 ```text
 .raygent/agents/<agent-type>.toml
@@ -255,10 +256,13 @@ Workspace agents are currently display-only product metadata:
 
 The TUI can show agent names, descriptions, safe tool hints, context policy,
 permission mode, skills, and whether a system prompt exists. It does not show
-the system prompt body and does not wire workspace agents into runtime
-execution yet. Unsupported tools, unsafe paths, duplicate definitions, and
-secret-like content stay visible as disabled reasons instead of silently
-enabling agent authority.
+the system prompt body. Tool-capable sessions attach valid enabled agents
+through a fail-closed Raygent `Agent` adapter; unsupported tools, unsafe paths,
+duplicate definitions, and secret-like content stay visible as disabled
+reasons instead of silently enabling agent authority. `/agents` shows live
+task-backed status and cancel controls. Replay snapshots persist as bounded
+TUI artifacts; durable restart-surviving runtime-task rows still require a
+Raygent SDK seam.
 
 ## Provider Setup
 
@@ -583,5 +587,5 @@ Still staged after RTUIH-017:
 - live hidden reasoning content or reasoning deltas beyond Raygent's safe
   availability marker;
 - provider credential save/delete UI;
-- runtime execution for workspace agent definitions;
+- durable restart-surviving runtime-task rows for workspace agents;
 - personal preset authoring/storage.

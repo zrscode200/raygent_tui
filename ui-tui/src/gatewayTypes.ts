@@ -841,19 +841,28 @@ export interface DelegationStatusResponse {
     status?: string
     subagent_id?: string
     tool_count?: number
+    toolsets?: string[]
   }[]
+  durable?: boolean
   max_concurrent_children?: number
   max_spawn_depth?: number
+  pause_supported?: boolean
   paused?: boolean
 }
 
 export interface DelegationPauseResponse {
+  pause_supported?: boolean
   paused?: boolean
+  requested_paused?: boolean
+  warning?: string
 }
 
 export interface SubagentInterruptResponse {
   found?: boolean
+  status?: string
+  stopped?: boolean
   subagent_id?: string
+  warning?: string
 }
 
 // ── Spawn-tree snapshots ─────────────────────────────────────────────

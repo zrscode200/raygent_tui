@@ -605,7 +605,11 @@ export const opsCommands: SlashCommand[] = [
         ctx.gateway.gw
           .request<DelegationPauseResponse>('delegation.pause', { paused })
           .then(r => {
-            applyDelegationStatus({ paused: r?.paused })
+            applyDelegationStatus(r)
+            if (r?.pause_supported === false) {
+              ctx.transcript.sys('delegation · pause unsupported by runtime')
+              return
+            }
             ctx.transcript.sys(`delegation · ${r?.paused ? 'paused' : 'resumed'}`)
           })
           .catch(ctx.guardedErr)
@@ -615,8 +619,9 @@ export const opsCommands: SlashCommand[] = [
 
       if (sub === 'status') {
         const d = getDelegationState()
+        const pause = d.pauseSupported ? (d.paused ? 'paused' : 'active') : 'pause unsupported'
         ctx.transcript.sys(
-          `delegation · ${d.paused ? 'paused' : 'active'} · caps d${d.maxSpawnDepth ?? '?'}/${d.maxConcurrentChildren ?? '?'}`
+          `delegation · ${pause} · caps d${d.maxSpawnDepth ?? '?'}/${d.maxConcurrentChildren ?? '?'}`
         )
 
         return

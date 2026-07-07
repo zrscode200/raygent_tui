@@ -4,6 +4,7 @@ import {
   archiveDoneTodos,
   archiveTodosAtTurnEnd,
   getTurnState,
+  mergeDelegationActiveRows,
   patchTurnState,
   resetTurnState,
   toggleTodoCollapsed
@@ -62,5 +63,75 @@ describe('turnStore live progress helpers', () => {
 
     toggleTodoCollapsed()
     expect(getTurnState().todoCollapsed).toBe(false)
+  })
+
+  it('hydrates live delegation status rows into subagent state', () => {
+    mergeDelegationActiveRows({
+      active: [
+        {
+          depth: 2,
+          goal: 'Review changes',
+          model: 'demo-model',
+          parent_id: 'parent',
+          started_at: 12.5,
+          status: 'queued',
+          subagent_id: 'agent-one',
+          tool_count: 3,
+          toolsets: ['Read', 'Grep']
+        }
+      ]
+    })
+
+    expect(getTurnState().subagents).toMatchObject([
+      {
+        depth: 2,
+        goal: 'Review changes',
+        id: 'agent-one',
+        index: 0,
+        model: 'demo-model',
+        parentId: 'parent',
+        startedAt: 12_500,
+        status: 'queued',
+        taskCount: 1,
+        toolCount: 3,
+        toolsets: ['Read', 'Grep']
+      }
+    ])
+  })
+
+  it('does not resurrect terminal subagents when status refreshes', () => {
+    patchTurnState({
+      subagents: [
+        {
+          depth: 1,
+          goal: 'Done',
+          id: 'agent-one',
+          index: 0,
+          notes: [],
+          parentId: null,
+          status: 'completed',
+          taskCount: 1,
+          thinking: [],
+          toolCount: 0,
+          tools: []
+        }
+      ]
+    })
+
+    mergeDelegationActiveRows({
+      active: [
+        {
+          goal: 'Still running',
+          status: 'running',
+          subagent_id: 'agent-one'
+        }
+      ]
+    })
+
+    expect(getTurnState().subagents[0]).toMatchObject({
+      goal: 'Still running',
+      id: 'agent-one',
+      status: 'completed'
+    })
   })
 })

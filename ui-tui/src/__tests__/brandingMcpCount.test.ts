@@ -332,7 +332,7 @@ describe('branding workspace profile summary', () => {
 })
 
 describe('branding workspace capability summary', () => {
-  it('renders workspace skill and display-only agent facts without raw paths', async () => {
+  it('renders workspace skill and no-tool agent facts without raw paths', async () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
@@ -383,13 +383,42 @@ describe('branding workspace capability summary', () => {
 
     expect(lines).toContain('skills: 1 skill command · 1 disabled')
     expect(lines).toContain('runtime: slash commands only in this session')
-    expect(lines).toContain('agents: 1 agent · display only')
-    expect(lines).toContain('agent runtime: not wired yet')
+    expect(lines).toContain('agents: 1 agent · runtime unavailable in this session')
+    expect(lines).toContain('agent runtime: no tools in this session')
     expect(lines.join('\n')).not.toContain('/Users/')
     expect(frame).toContain('Workspace Capabilities')
     expect(frame).toContain('skills: 1 skill command')
     expect(frame).toContain('agents: 1 agent')
     expect(frame).not.toContain('Private agent prompt')
+  })
+
+  it('marks workspace Agent runtime eligibility only for tool-capable sessions', () => {
+    const info = {
+      ...baseInfo([]),
+      runtime_profile: {
+        context: 'project',
+        tools: 'project'
+      },
+      workspace_capabilities: {
+        agents: {
+          enabled: true,
+          items: [
+            {
+              agent_type: 'reviewer',
+              context_policy: 'minimal',
+              description: 'Review changes',
+              relpath: '.raygent/agents/reviewer.toml',
+              system_prompt_present: true,
+              tools: ['Read']
+            }
+          ]
+        },
+        valid: true
+      }
+    } satisfies SessionInfo
+
+    expect(workspaceCapabilityLines(info)).toContain('agents: 1 agent · runtime capable')
+    expect(workspaceCapabilityLines(info)).toContain('agent runtime: Agent tool eligible for this session')
   })
 
   it('marks workspace Skill tool eligibility only for tool-capable sessions', () => {

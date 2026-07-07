@@ -779,6 +779,24 @@ class GatewayServer:
         if method in {"session.abort", "session.interrupt"}:
             return self._session_manager.abort(params)
 
+        if method == "delegation.status":
+            return self._session_manager.delegation_status(params)
+
+        if method == "delegation.pause":
+            return self._session_manager.delegation_pause(params)
+
+        if method == "subagent.interrupt":
+            return self._session_manager.subagent_interrupt(params)
+
+        if method == "spawn_tree.save":
+            return self._session_manager.spawn_tree_save(params)
+
+        if method == "spawn_tree.list":
+            return self._session_manager.spawn_tree_list(params)
+
+        if method == "spawn_tree.load":
+            return self._session_manager.spawn_tree_load(params)
+
         return None
 
     def _emit(

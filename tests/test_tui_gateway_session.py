@@ -15,6 +15,9 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
+from raygent_harness.core.task import AppStateStore
+from raygent_harness.core.tasks.local_agent import LocalAgentState
+from raygent_harness.tools import AgentToolInput
 from raygent_harness.sdk import RaygentSessionBusyError
 
 from tui_gateway.permissions import GatewayPermissionBridge
@@ -2071,6 +2074,248 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         skill_provider = getattr(captured["agent_options"], "skill_provider")
         skills = asyncio.run(skill_provider(object(), object()))
         self.assertEqual([skill.name for skill in skills], ["brief"])
+
+    def test_session_create_does_not_attach_workspace_agents_to_no_tool_session(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_workspace_profile(
+                root,
+                """
+                [agents]
+                enabled = true
+                directories = [".raygent/agents"]
+                """,
+            )
+            _write_workspace_agent(root, "reviewer", "Review changes before commit")
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {"cwd": str(root), "session_id": "no-tool-agents"},
+                }
+            )
+
+        self.assertEqual(response["result"]["session_id"], "no-tool-agents")
+        self.assertEqual(captured["tools"], "none")
+        self.assertNotIn("agent_options", captured)
+        self.assertNotIn("tool_catalog_provider", captured)
+
+    def test_session_create_attaches_workspace_agents_to_tool_capable_session(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_workspace_profile(
+                root,
+                """
+                [agents]
+                enabled = true
+                directories = [".raygent/agents"]
+                """,
+            )
+            _write_workspace_agent(root, "reviewer", "Review changes before commit")
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "runtime_profile": {"tools": "file"},
+                        "session_id": "tool-agent-session",
+                    },
+                }
+            )
+
+        self.assertEqual(response["result"]["session_id"], "tool-agent-session")
+        self.assertEqual(captured["tools"], "file")
+        self.assertIn("agent_options", captured)
+        self.assertIn("tool_catalog_provider", captured)
+        provider = captured["tool_catalog_provider"]
+        tools = asyncio.run(provider(SimpleNamespace(tools=()), SimpleNamespace(runtime=None), ()))
+        self.assertEqual([getattr(tool, "name", "") for tool in tools], ["Agent"])
+        validation = asyncio.run(
+            tools[0].validate_input(
+                AgentToolInput(prompt="review this", subagent_type="reviewer"),
+                SimpleNamespace(runtime=None),
+            )
+        )
+        self.assertEqual(getattr(validation, "result"), "error")
+        self.assertIn("active Raygent runtime context", getattr(validation, "message"))
+        self.assertNotIn("Private agent prompt", str(response["result"]["info"]))
+
+    def test_delegation_status_pause_and_interrupt_use_live_task_state(self) -> None:
+        task_store = AppStateStore()
+        task_store.register_task(
+            LocalAgentState(
+                id="agent-one",
+                type="local_agent",
+                description="Review changes",
+                status="running",
+                start_time=123.0,
+                agent_type="reviewer",
+                model="demo-model",
+                tool_names=("Read", "Grep"),
+            )
+        )
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+                handles=SimpleNamespace(task_store=task_store),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "delegation-session"},
+            }
+        )
+
+        status = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "delegation.status",
+                "params": {},
+            }
+        )["result"]
+        self.assertFalse(status["durable"])
+        self.assertFalse(status["pause_supported"])
+        self.assertEqual(status["active"][0]["subagent_id"], "agent-one")
+        self.assertEqual(status["active"][0]["agent_type"], "reviewer")
+        self.assertEqual(status["active"][0]["tool_count"], 2)
+
+        paused = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "delegation.pause",
+                "params": {"paused": True},
+            }
+        )["result"]
+        self.assertFalse(paused["pause_supported"])
+        self.assertIn("not supported", paused["warning"])
+
+        stopped = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "subagent.interrupt",
+                "params": {"subagent_id": "agent-one"},
+            }
+        )["result"]
+        self.assertTrue(stopped["found"])
+        self.assertTrue(stopped["stopped"])
+        self.assertEqual(task_store.tasks["agent-one"].status, "killed")
+
+    def test_spawn_tree_replay_snapshots_are_workspace_relative_and_bounded(self) -> None:
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {"cwd": str(root), "session_id": "replay-session"},
+                }
+            )
+            saved = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "spawn_tree.save",
+                    "params": {
+                        "finished_at": 200.0,
+                        "label": "Review",
+                        "subagents": [
+                            {
+                                "goal": "Review changes",
+                                "id": "agent-one",
+                                "index": 0,
+                                "filesRead": ["/Users/example/project/private.py", "relative.py"],
+                                "outputTail": [
+                                    {
+                                        "preview": "opened /private/tmp/secret.txt",
+                                        "tool": "Read",
+                                    }
+                                ],
+                                "status": "completed",
+                                "system_prompt": "must drop",
+                            }
+                        ],
+                    },
+                }
+            )["result"]
+            listed = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "spawn_tree.list",
+                    "params": {},
+                }
+            )["result"]
+            loaded = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "spawn_tree.load",
+                    "params": {"path": saved["path"]},
+                }
+            )["result"]
+
+        self.assertTrue(saved["saved"])
+        self.assertFalse(Path(saved["path"]).is_absolute())
+        self.assertEqual(listed["entries"][0]["path"], saved["path"])
+        self.assertTrue(loaded["found"])
+        self.assertEqual(loaded["subagents"][0]["goal"], "Review changes")
+        self.assertEqual(loaded["subagents"][0]["filesRead"], ["[path]", "relative.py"])
+        self.assertEqual(loaded["subagents"][0]["outputTail"][0]["preview"], "opened [path]")
+        self.assertNotIn("system_prompt", loaded["subagents"][0])
 
     def test_session_create_accepts_chat_preset(self) -> None:
         captured: dict[str, Any] = {}

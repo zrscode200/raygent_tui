@@ -21,6 +21,7 @@ import { applyDelegationStatus, getDelegationState } from './delegationStore.js'
 import type { GatewayEventHandlerContext } from './interfaces.js'
 import { getOverlayState, patchOverlayState } from './overlayStore.js'
 import { turnController } from './turnController.js'
+import { mergeDelegationActiveRows } from './turnStore.js'
 import { getUiState, patchUiState } from './uiStore.js'
 
 const NO_PROVIDER_RE = /\bNo (?:LLM|inference) provider configured\b/i
@@ -230,7 +231,10 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
     lastDelegationFetchAt = now
     rpc<DelegationStatusResponse>('delegation.status', {})
-      .then(r => applyDelegationStatus(r))
+      .then(r => {
+        applyDelegationStatus(r)
+        mergeDelegationActiveRows(r)
+      })
       .catch(() => {})
   }
 

@@ -11,6 +11,7 @@ import asyncio
 import inspect
 import importlib
 import importlib.util
+import json
 import re
 import shlex
 import threading
@@ -43,6 +44,7 @@ from tui_gateway.preset_migration import (
     migrate_preset_name,
 )
 from tui_gateway.workspace_capabilities import (
+    build_workspace_agent_runtime,
     build_workspace_skill_runtime,
     resolve_workspace_capabilities,
 )
@@ -101,6 +103,9 @@ _MAX_ARTIFACT_ENTRIES = 100
 _MAX_ARTIFACT_OUTPUT_BYTES = 64 * 1024
 _DEFAULT_ARTIFACT_OUTPUT_BYTES = 8 * 1024
 _MAX_ARTIFACT_OUTPUT_CHARS = 20_000
+_MAX_SPAWN_TREE_SNAPSHOTS = 100
+_MAX_SPAWN_TREE_SUBAGENTS = 200
+_MAX_SPAWN_TREE_TEXT = 2_000
 _OPTIONAL_PROVIDER_DEPENDENCIES = {
     "anthropic": "anthropic",
     "deepseek": "anthropic",
@@ -661,6 +666,67 @@ class GatewaySessionManager:
                 raise TypeError("attached Raygent session does not expose abort()")
             set_abort()
         return {"ok": True, "session_id": record.session_id}
+
+    def delegation_status(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+            active = _active_subagent_rows(record)
+        return {
+            "active": active,
+            "durable": False,
+            "pause_supported": False,
+            "paused": False,
+            "session_id": record.session_id,
+        }
+
+    def delegation_pause(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        paused = _bool_param(params.get("paused"))
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        return {
+            "ok": False,
+            "pause_supported": False,
+            "paused": False,
+            "requested_paused": paused,
+            "session_id": record.session_id,
+            "warning": "delegation pause is not supported by this Raygent runtime",
+        }
+
+    def subagent_interrupt(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        subagent_id = _non_empty_str(params.get("subagent_id")) or _non_empty_str(
+            params.get("task_id")
+        )
+        if subagent_id is None:
+            raise ValueError("subagent_id is required")
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        result = _stop_subagent_task(record, subagent_id)
+        result["session_id"] = record.session_id
+        return result
+
+    def spawn_tree_save(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        return _save_spawn_tree_snapshot(record, params)
+
+    def spawn_tree_list(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        return _list_spawn_tree_snapshots(record, limit=_limit(params.get("limit"), default=30))
+
+    def spawn_tree_load(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        path = _non_empty_str(params.get("path"))
+        if path is None:
+            raise ValueError("path is required")
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        return _load_spawn_tree_snapshot(record, path)
 
     def record_assistant_message(self, session_id: str | None, text: object) -> None:
         if not session_id:
@@ -2242,6 +2308,90 @@ def _runtime_handles(record: GatewaySessionRecord) -> object | None:
     return getattr(record.session, "handles", None) or getattr(record.session, "_handles", None)
 
 
+def _active_subagent_rows(record: GatewaySessionRecord) -> list[dict[str, Any]]:
+    tasks = _task_store_tasks(record)
+    if tasks is None:
+        return []
+    rows: list[dict[str, Any]] = []
+    for task in tasks.values():
+        if _non_empty_str(getattr(task, "type", None)) != "local_agent":
+            continue
+        status = _non_empty_str(getattr(task, "status", None)) or "unknown"
+        if status in {"completed", "failed", "killed"}:
+            continue
+        rows.append(_subagent_task_payload(task))
+    rows.sort(key=lambda row: float(row.get("started_at") or 0.0), reverse=True)
+    return rows
+
+
+def _subagent_task_payload(task: object) -> dict[str, Any]:
+    task_id = _non_empty_str(getattr(task, "id", None)) or "local_agent"
+    tool_names = tuple(str(name) for name in getattr(task, "tool_names", ()) if str(name))
+    payload: dict[str, Any] = {
+        "agent_type": _non_empty_str(getattr(task, "agent_type", None)),
+        "depth": 1 if _non_empty_str(getattr(task, "parent_agent_id", None)) is None else 2,
+        "goal": _bounded_ui_text(getattr(task, "description", "")),
+        "model": _non_empty_str(getattr(task, "model", None)),
+        "parent_id": _non_empty_str(getattr(task, "parent_agent_id", None)),
+        "started_at": _optional_float(getattr(task, "start_time", None)),
+        "status": _non_empty_str(getattr(task, "status", None)) or "unknown",
+        "subagent_id": task_id,
+        "task_id": task_id,
+        "tool_count": len(tool_names),
+        "toolsets": list(tool_names[:20]),
+    }
+    return {
+        key: value
+        for key, value in payload.items()
+        if value is not None and value != ""
+    }
+
+
+def _stop_subagent_task(record: GatewaySessionRecord, subagent_id: str) -> dict[str, Any]:
+    tasks = _task_store_tasks(record)
+    if tasks is None:
+        return {"found": False, "subagent_id": subagent_id, "stopped": False}
+    task = tasks.get(subagent_id)
+    if task is None or _non_empty_str(getattr(task, "type", None)) != "local_agent":
+        return {"found": False, "subagent_id": subagent_id, "stopped": False}
+    try:
+        from raygent_harness.core.tasks.stop_task import stop_task
+    except ModuleNotFoundError:
+        return {
+            "found": True,
+            "subagent_id": subagent_id,
+            "stopped": False,
+            "warning": "raygent_harness task stop support is unavailable",
+        }
+    status = _non_empty_str(getattr(task, "status", None)) or "unknown"
+    if status in {"completed", "failed", "killed"}:
+        return {
+            "found": True,
+            "status": status,
+            "subagent_id": subagent_id,
+            "stopped": False,
+        }
+    store = _task_store(record)
+    if store is None:
+        return {"found": True, "subagent_id": subagent_id, "stopped": False}
+    try:
+        _run_blocking(stop_task(subagent_id, store))
+    except Exception as exc:
+        return {
+            "found": True,
+            "message": _bounded_ui_text(str(exc)),
+            "status": status,
+            "subagent_id": subagent_id,
+            "stopped": False,
+        }
+    return {
+        "found": True,
+        "status": "killed",
+        "subagent_id": subagent_id,
+        "stopped": True,
+    }
+
+
 def _task_output_store(record: GatewaySessionRecord) -> object | None:
     handles = _runtime_handles(record)
     store = getattr(handles, "task_output_store", None)
@@ -2253,12 +2403,220 @@ def _task_output_store(record: GatewaySessionRecord) -> object | None:
 
 
 def _task_store_tasks(record: GatewaySessionRecord) -> Mapping[object, object] | None:
+    task_store = _task_store(record)
+    tasks = getattr(task_store, "tasks", None)
+    return tasks if isinstance(tasks, Mapping) else None
+
+
+def _task_store(record: GatewaySessionRecord) -> object | None:
     handles = _runtime_handles(record)
     task_store = getattr(handles, "task_store", None)
     if task_store is None:
         task_store = getattr(record.session, "task_store", None)
-    tasks = getattr(task_store, "tasks", None)
-    return tasks if isinstance(tasks, Mapping) else None
+    return task_store
+
+
+def _save_spawn_tree_snapshot(
+    record: GatewaySessionRecord,
+    params: Mapping[str, Any],
+) -> dict[str, Any]:
+    subagents = _bounded_spawn_subagents(params.get("subagents"))
+    if not subagents:
+        return {"ok": False, "saved": False, "session_id": record.session_id}
+    now = time.time()
+    finished_at = _optional_float(params.get("finished_at")) or now
+    started_at = _optional_float(params.get("started_at"))
+    label = _bounded_ui_text(params.get("label") or _spawn_tree_label(subagents))
+    payload = {
+        "finished_at": finished_at,
+        "label": label,
+        "session_id": record.session_id,
+        "started_at": started_at,
+        "subagents": subagents,
+    }
+    directory = _spawn_tree_dir(record)
+    directory.mkdir(parents=True, exist_ok=True)
+    filename = f"{int(finished_at * 1000)}-{uuid.uuid4().hex[:8]}.json"
+    path = directory / filename
+    path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+    return {
+        "count": len(subagents),
+        "ok": True,
+        "path": _rel_workspace_path(record, path),
+        "saved": True,
+        "session_id": record.session_id,
+    }
+
+
+def _list_spawn_tree_snapshots(record: GatewaySessionRecord, *, limit: int) -> dict[str, Any]:
+    directory = _spawn_tree_dir(record)
+    entries: list[dict[str, Any]] = []
+    if not directory.exists():
+        return {"entries": entries, "session_id": record.session_id}
+    for path in sorted(directory.glob("*.json"), reverse=True)[:limit]:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        subagents = raw.get("subagents") if isinstance(raw, Mapping) else None
+        count = len(subagents) if isinstance(subagents, list) else 0
+        entries.append(
+            {
+                "count": count,
+                "finished_at": _optional_float(raw.get("finished_at")),
+                "label": _bounded_ui_text(raw.get("label") or f"{count} subagents"),
+                "path": _rel_workspace_path(record, path),
+                "session_id": record.session_id,
+                "started_at": _optional_float(raw.get("started_at")),
+            }
+        )
+    return {"entries": entries, "session_id": record.session_id}
+
+
+def _load_spawn_tree_snapshot(record: GatewaySessionRecord, relpath: str) -> dict[str, Any]:
+    try:
+        path = _workspace_relative_path(record, relpath)
+        directory = _spawn_tree_dir(record)
+        path.relative_to(directory)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return {"found": False, "session_id": record.session_id, "subagents": []}
+    if not isinstance(raw, Mapping):
+        return {"found": False, "session_id": record.session_id, "subagents": []}
+    return {
+        "finished_at": _optional_float(raw.get("finished_at")),
+        "found": True,
+        "label": _bounded_ui_text(raw.get("label") or ""),
+        "path": _rel_workspace_path(record, path),
+        "session_id": record.session_id,
+        "started_at": _optional_float(raw.get("started_at")),
+        "subagents": _bounded_spawn_subagents(raw.get("subagents")),
+    }
+
+
+def _spawn_tree_dir(record: GatewaySessionRecord) -> Path:
+    safe_session = re.sub(r"[^A-Za-z0-9_.-]+", "_", record.session_id)[:80]
+    return (
+        Path(record.info.cwd).expanduser().resolve()
+        / ".raygent"
+        / "tui"
+        / "spawn-trees"
+        / safe_session
+    )
+
+
+def _workspace_relative_path(record: GatewaySessionRecord, relpath: str) -> Path:
+    root = Path(record.info.cwd).expanduser().resolve()
+    path = Path(relpath)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError("path must stay inside the workspace")
+    return (root / path).resolve()
+
+
+def _rel_workspace_path(record: GatewaySessionRecord, path: Path) -> str:
+    root = Path(record.info.cwd).expanduser().resolve()
+    try:
+        return path.resolve().relative_to(root).as_posix()
+    except ValueError:
+        return path.name
+
+
+def _bounded_spawn_subagents(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    rows: list[dict[str, Any]] = []
+    for raw in value[:_MAX_SPAWN_TREE_SUBAGENTS]:
+        if not isinstance(raw, Mapping):
+            continue
+        row: dict[str, Any] = {}
+        for key, item in raw.items():
+            if key not in {
+                "apiCalls",
+                "costUsd",
+                "depth",
+                "durationSeconds",
+                "filesRead",
+                "filesWritten",
+                "goal",
+                "id",
+                "index",
+                "inputTokens",
+                "iteration",
+                "model",
+                "notes",
+                "outputTail",
+                "outputTokens",
+                "parentId",
+                "reasoningTokens",
+                "startedAt",
+                "status",
+                "summary",
+                "taskCount",
+                "thinking",
+                "toolCount",
+                "tools",
+                "toolsets",
+            }:
+                continue
+            row[str(key)] = _bounded_spawn_value(item)
+        if row:
+            rows.append(row)
+    return rows
+
+
+def _bounded_spawn_value(value: object) -> object:
+    if isinstance(value, str):
+        return _safe_spawn_tree_text(value)
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    if isinstance(value, list):
+        return [_bounded_spawn_value(item) for item in value[:20]]
+    if isinstance(value, Mapping):
+        return {
+            str(key): _bounded_spawn_value(item)
+            for key, item in list(value.items())[:20]
+            if isinstance(key, str)
+        }
+    return _bounded_ui_text(value)
+
+
+def _safe_spawn_tree_text(value: object) -> str:
+    text = _bounded_ui_text(value)
+    if not text:
+        return ""
+    text = _LOCAL_PATH_RE.sub("[path]", text)
+    if _contains_secret_like_text(text):
+        return "[redacted spawn replay]"
+    return text
+
+
+def _spawn_tree_label(subagents: list[dict[str, Any]]) -> str:
+    for row in subagents:
+        goal = _non_empty_str(row.get("goal"))
+        if goal:
+            return goal
+    return f"{len(subagents)} subagents"
+
+
+def _bounded_ui_text(value: object, *, limit: int = _MAX_SPAWN_TREE_TEXT) -> str:
+    text = " ".join(str(value or "").split())
+    return text if len(text) <= limit else text[: limit - 1] + "..."
+
+
+def _optional_float(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    return None
+
+
+def _limit(value: object, *, default: int) -> int:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return max(1, min(value, _MAX_SPAWN_TREE_SNAPSHOTS))
+    return default
 
 
 def _task_output_artifact_entries(
@@ -3960,8 +4318,9 @@ def _workspace_skill_factory_options(
     ):
         return {}
 
-    runtime = build_workspace_skill_runtime(cwd, profile=workspace_profile)
-    if runtime is None:
+    skill_runtime = build_workspace_skill_runtime(cwd, profile=workspace_profile)
+    agent_runtime = build_workspace_agent_runtime(cwd, profile=workspace_profile)
+    if skill_runtime is None and agent_runtime is None:
         return {}
 
     try:
@@ -3978,15 +4337,165 @@ def _workspace_skill_factory_options(
         "create_skill_catalog_provider",
         None,
     )
-    if not callable(agent_options_type) or not callable(create_skill_catalog_provider):
+    if not callable(agent_options_type):
+        raise ValueError(
+            "raygent_harness does not expose runtime workspace agent options"
+        )
+    if skill_runtime is not None and not callable(create_skill_catalog_provider):
         raise ValueError(
             "raygent_harness does not expose runtime workspace skill support"
         )
 
-    return {
-        "agent_options": agent_options_type(skill_provider=runtime.provider),
-        "tool_catalog_provider": create_skill_catalog_provider(),
+    provider = None
+    if skill_runtime is not None:
+        provider = create_skill_catalog_provider(
+            agent_definitions=(
+                agent_runtime.agent_definitions if agent_runtime is not None else None
+            ),
+            upstream=provider,
+        )
+    if agent_runtime is not None:
+        provider = _create_deferred_workspace_agent_catalog_provider(
+            agent_runtime.agent_definitions,
+            upstream=provider,
+        )
+
+    options: dict[str, object] = {
+        "agent_options": agent_options_type(
+            skill_provider=skill_runtime.provider if skill_runtime is not None else None,
+        )
     }
+    if provider is not None:
+        options["tool_catalog_provider"] = provider
+    return options
+
+
+def _create_deferred_workspace_agent_catalog_provider(
+    agent_definitions: tuple[object, ...],
+    *,
+    upstream: object | None = None,
+) -> object:
+    try:
+        from raygent_harness.core.permissions import OtherPermissionDecisionReason
+        from raygent_harness.core.tool import (
+            ToolResult,
+            ToolSpec,
+            ValidationError,
+            build_tool,
+        )
+        from raygent_harness.tools import (
+            AGENT_TOOL_NAME,
+            AgentToolInput,
+            build_agent_tool,
+        )
+    except ModuleNotFoundError as exc:
+        raise ValueError(
+            "raygent_harness does not expose runtime workspace agent support"
+        ) from exc
+
+    agent_types = tuple(str(getattr(agent, "agent_type", "")) for agent in agent_definitions)
+
+    def runtime_tool(ctx: object) -> object | None:
+        runtime = getattr(ctx, "runtime", None)
+        config = getattr(runtime, "config", None)
+        deps = getattr(runtime, "deps", None)
+        if config is None or deps is None:
+            return None
+        return build_agent_tool(
+            parent_config=config,
+            parent_deps=deps,
+            agent_definitions=agent_definitions,
+            allowed_agent_types=agent_types,
+        )
+
+    async def validate_input(input_: object, ctx: object) -> object:
+        tool = runtime_tool(ctx)
+        if tool is None:
+            return ValidationError(
+                message="Workspace Agent requires an active Raygent runtime context."
+            )
+        return await tool.validate_input(input_, ctx)
+
+    async def check_permissions(
+        input_: object,
+        ctx: object,
+        permission_context: object,
+    ) -> object:
+        tool = runtime_tool(ctx)
+        if tool is None:
+            from raygent_harness.core.permissions import PermissionDenyDecision
+
+            return PermissionDenyDecision(
+                message="Workspace Agent requires an active Raygent runtime context.",
+                decision_reason=OtherPermissionDecisionReason(
+                    reason="workspace_agent_runtime_unavailable"
+                ),
+            )
+        return await tool.check_permissions(input_, ctx, permission_context)
+
+    async def call(input_: object, ctx: object) -> AsyncIterator[object]:
+        tool = runtime_tool(ctx)
+        if tool is None:
+            yield ToolResult(
+                content="Workspace Agent unavailable: active Raygent runtime context missing.",
+                is_error=True,
+            )
+            return
+        async for event in tool.call(input_, ctx):
+            yield event
+
+    async def prompt(_ctx: object | None = None) -> str:
+        rows = "\n".join(
+            f"- {getattr(agent, 'agent_type', 'agent')}: {getattr(agent, 'description', '')}"
+            for agent in agent_definitions
+        )
+        return (
+            "Launch a Raygent workspace subagent. Use this when a task should be "
+            "delegated to one of the workspace-defined agents.\n\n"
+            f"Available workspace agents:\n{rows}"
+        )
+
+    async def describe(input_: object, ctx: object) -> str:
+        tool = runtime_tool(ctx)
+        if tool is None:
+            return "Launch a Raygent workspace subagent."
+        return await tool.describe(input_, ctx)
+
+    def activity(input_: object) -> str | None:
+        subagent_type = getattr(input_, "subagent_type", None) or "worker"
+        return f"Launching workspace agent: {subagent_type}"
+
+    deferred_tool = build_tool(
+        ToolSpec(
+            name=AGENT_TOOL_NAME,
+            aliases=(),
+            description="Launch a Raygent workspace subagent.",
+            search_hint="delegate work to a workspace agent",
+            input_model=AgentToolInput,
+            call=call,
+            prompt=prompt,
+            validate_input=validate_input,
+            check_permissions=check_permissions,
+            describe=describe,
+            is_concurrency_safe=False,
+            is_read_only=False,
+            is_destructive=True,
+            is_open_world=True,
+            should_defer=False,
+            always_load=True,
+            max_result_size_chars=100_000,
+            get_activity_description=activity,
+        )
+    )
+
+    async def provider(config: object, ctx: object, skills: object, /) -> object:
+        tools = await upstream(config, ctx, skills) if callable(upstream) else getattr(config, "tools", ())
+        if tools is None:
+            tools = getattr(config, "tools", ())
+        without_existing = tuple(tool for tool in tools if getattr(tool, "name", None) != AGENT_TOOL_NAME)
+        return (*without_existing, deferred_tool)
+
+    return provider
 
 
 def _session_runtime_supports_model_visible_skills(
