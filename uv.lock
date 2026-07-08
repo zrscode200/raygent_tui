@@ -193,6 +193,7 @@ name = "raygent-tui"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "raygent-harness" },
     { name = "rich" },
     { name = "textual" },
 ]
@@ -204,6 +205,7 @@ sdk-smoke = [
 
 [package.metadata]
 requires-dist = [
+    { name = "raygent-harness", editable = "../raygent" },
     { name = "rich", specifier = ">=13" },
     { name = "textual", specifier = ">=1" },
 ]
