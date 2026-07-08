@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -16,6 +17,10 @@ from tui_gateway.workspace_profile import PROFILE_RELATIVE_PATH, WorkspaceProfil
 _MAX_ERROR_CHARS = 180
 _MCP_PROTOCOL_VERSION = "2024-11-05"
 _MCP_DEFAULT_TIMEOUT_S = 8.0
+_LOCAL_PATH_RE = re.compile(r"(?:/Users|/private|/tmp|/var|/Volumes)/[^\s'\"<>]+")
+_SECRET_LIKE_RE = re.compile(
+    r"(?i)(api[_-]?key|authorization|bearer|credential|password|secret|token)\s*[:=]\s*[^\s,;]+"
+)
 
 
 @dataclass(frozen=True)
@@ -469,6 +474,8 @@ def _bounded_warning(value: object) -> str | None:
     text = str(value).replace("\x00", "").strip()
     if not text:
         return None
+    text = _LOCAL_PATH_RE.sub("[path]", text)
+    text = _SECRET_LIKE_RE.sub(lambda match: f"{match.group(1)}=[redacted]", text)
     return text[:_MAX_ERROR_CHARS]
 
 

@@ -817,6 +817,61 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(configured["result"]["unknown"], ["github:create_issue"])
         self.assertIn("live MCP registry", configured["result"]["warning"])
 
+    def test_reload_mcp_redacts_live_failure_warning(self) -> None:
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_failing_mcp_server(root)
+            _write_workspace_profile(
+                root,
+                """
+                [mcp]
+                enabled = true
+
+                [[mcp.servers]]
+                name = "failing"
+                command = "./failing_mcp_server.py"
+                """,
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "preset": "developer",
+                        "preset_options": {"mcp": True},
+                        "session_id": "mcp-session",
+                    },
+                }
+            )
+            reloaded = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "reload.mcp",
+                    "params": {"confirm": True, "session_id": "mcp-session"},
+                }
+            )
+
+        [row] = reloaded["result"]["mcp_servers"]
+        self.assertEqual(row["status"], "connecting")
+        warning = row["warning"]
+        self.assertIn("[path]", warning)
+        self.assertIn("token=[redacted]", warning)
+        self.assertNotIn(str(root), warning)
+        self.assertNotIn("SECRET123", warning)
+
     def test_reload_mcp_requires_acknowledged_tool_capable_session(self) -> None:
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
             return FakeRaygentSession(
@@ -7289,6 +7344,56 @@ while True:
         write_message({"jsonrpc": "2.0", "id": message["id"], "result": {}})
 """
     script.write_text(body.replace("__PYTHON__", sys.executable), encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+
+def _write_failing_mcp_server(root: Path) -> None:
+    script = root / "failing_mcp_server.py"
+    body = """#!__PYTHON__
+import json
+import sys
+
+
+def read_message():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        stripped = line.strip()
+        if not stripped:
+            break
+        key, value = stripped.split(b":", 1)
+        headers[key.decode("ascii").lower()] = value.decode("ascii").strip()
+    length = int(headers.get("content-length", "0"))
+    if length <= 0:
+        return None
+    return json.loads(sys.stdin.buffer.read(length).decode("utf-8"))
+
+
+def write_message(message):
+    body = json.dumps(message, separators=(",", ":")).encode("utf-8")
+    sys.stdout.buffer.write(b"Content-Length: " + str(len(body)).encode("ascii") + b"\\r\\n\\r\\n" + body)
+    sys.stdout.buffer.flush()
+
+
+while True:
+    message = read_message()
+    if message is None:
+        break
+    if "id" not in message:
+        continue
+    if message.get("method") == "initialize":
+        write_message({"jsonrpc": "2.0", "id": message["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}})
+    elif message.get("method") == "tools/list":
+        write_message({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": "failed at __ROOT__/secrets.env token=SECRET123"}})
+    else:
+        write_message({"jsonrpc": "2.0", "id": message["id"], "result": {}})
+"""
+    script.write_text(
+        body.replace("__PYTHON__", sys.executable).replace("__ROOT__", str(root)),
+        encoding="utf-8",
+    )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
 
 
