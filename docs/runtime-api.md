@@ -89,7 +89,9 @@ Configuration and startup compatibility:
   absolute paths or secret values;
 - `terminal.resize`, acknowledgement only;
 - `reload.mcp`, currently a confirmed refresh of bounded workspace MCP status
-  rows. It does not restart provider/model runtime state;
+  rows. It updates the visible session info, reports failed live refreshes as
+  failed rows, redacts common secret/path forms before truncation, and does not
+  restart provider/model runtime state;
 - `tools.configure` for MCP names, currently reporting known/missing workspace
   MCP servers honestly without creating unavailable tools.
 
@@ -198,7 +200,8 @@ Session lifecycle:
 - `session.activate`;
 - `session.list`, returning workspace catalog rows for the selected cwd;
 - `session.activity`, returning bounded, cursor-pageable Raygent runtime-event
-  rows for a selected session from `.raygent/runtime-events`;
+  rows for a selected session from that session's workspace
+  `.raygent/runtime-events`;
 - `session.most_recent`, reflecting only current live gateway state;
 - `session.resume`, which activates an already-live session or explicitly
   recovers an eligible catalog-only row into a new replay-backed Raygent
@@ -301,7 +304,9 @@ runtime-event storage by `session_id` plus optional `agent_id` and
 `runtime_session_id`, supports `after_sequence` and `limit`, and returns
 redacted activity rows rather than raw event JSON. It must not expose provider
 payloads, hidden reasoning, tool inputs/results, file contents, raw env, raw
-local paths, or secret-like values.
+local paths, or secret-like values. Known live sessions use the workspace bound
+to the session record when `cwd` is omitted. Limits below 1 are rejected so
+cursor paging always advances.
 
 The Ink client still contains handlers for richer Hermes-seeded events such as
 reasoning text, approvals, clarify prompts, and background tasks.

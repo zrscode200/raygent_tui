@@ -190,7 +190,9 @@ Supported profile keys:
   accepts `name`, `enabled`, `transport = "stdio"`, `command`, and string
   `args`; it exposes configured/disabled/failed status rows, and acknowledged
   tool-capable sessions can attach live MCP tools through Raygent's MCP
-  catalog-provider seam.
+  catalog-provider seam. `/reload-mcp` refreshes visible status rows, reports
+  failed refreshes as failed, redacts common secret/path forms before
+  truncation, and uses a whole-request deadline for stdio requests.
 
 Use one runtime-default path: `[session].preset`, structured `[preset]`, or
 manual `[runtime]`. `[preset]` may combine with `[session].provider_profile`
@@ -471,7 +473,7 @@ Useful slash commands:
 /compress
 /save
 /usage
-/activity [session-id]
+/activity [session-id] [--after N] [--limit N]
 /artifacts
 /artifact <id> [--offset n] [--bytes n]
 /queue list
@@ -491,9 +493,11 @@ compact, it returns an explicit no-op instead of inventing a summary.
 artifacts for the active session. `/artifact <id>` opens one listed artifact;
 task output reads are bounded and pageable, and checkpoint artifacts reuse the
 same read-only diff preview path as `/rollback diff`.
-`/activity [session-id]` opens a bounded durable activity page over
-Raygent-owned runtime-event rows. It is for "what happened" inspection after or
-outside a turn; live streaming status still appears in the turn Activity lane.
+`/activity [session-id] [--after N] [--limit N]` opens a bounded durable
+activity page over Raygent-owned runtime-event rows. It is for "what happened"
+inspection after or outside a turn; live streaming status still appears in the
+turn Activity lane. Use the displayed `more after sequence N` cursor with
+`--after N` to page forward. `--limit` must be at least 1.
 `/skin` lists local skin choices and `/skin <name>` applies one through the
 gateway display config path. `/terminal-setup` is the keymap surface for IDE
 terminal multiline and undo/redo bindings.

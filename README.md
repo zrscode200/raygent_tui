@@ -144,9 +144,10 @@ transcript-hydration arc:
   availability, and Raygent tool lifecycle events are live today.
 - Compact-boundary and metadata-only kernel activity render as turn Activity
   detail, not main-chat transcript log spam.
-- `session.activity` and `/activity [session-id]` provide a bounded durable
-  "what happened" view over Raygent-owned runtime-event rows without exposing
-  raw provider payloads, tool inputs/results, local paths, env, or secrets.
+- `session.activity` and `/activity [session-id] [--after N] [--limit N]`
+  provide a bounded durable "what happened" view over Raygent-owned
+  runtime-event rows without exposing raw provider payloads, tool inputs/results,
+  local paths, env, or secrets.
 - `/skin` lists local theme choices and `/terminal-setup` remains the local
   keymap surface for IDE terminal multiline and undo/redo bindings.
 - Long-running tool hints remain in-app Activity messages. OS/system completion
@@ -275,6 +276,9 @@ args = ["mcp", "serve"]
 Workspace MCP server entries are status-parsed first: the current gateway
 reports configured/disabled/failed stdio rows, and acknowledged tool-capable
 sessions can attach live MCP tools through Raygent's MCP catalog-provider seam.
+`/reload-mcp` refreshes those rows in the visible session, reports failed
+refreshes as failed, redacts common local paths and secret forms before
+truncation, and bounds stdio requests with a whole-request deadline.
 
 For structured Raygent preset specs, use a top-level `[preset]` table. This
 table is validated through the Raygent kernel's preset-spec helper and can be
@@ -338,7 +342,8 @@ definitions, unsafe paths, and secret-like content are shown as disabled
 reasons and are not attached. `/agents` shows live task-backed status and
 cancel controls for active in-memory tasks, plus restart-surviving
 runtime-task rows when Raygent runtime-task handles are available; replay
-snapshots are TUI artifacts, not durable runtime-task truth.
+snapshots are TUI artifacts, not durable runtime-task truth. Durable runtime
+task rows render the selected agent type when Raygent records it.
 
 ## Provider Setup
 
