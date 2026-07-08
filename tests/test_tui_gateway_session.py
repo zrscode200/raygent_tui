@@ -6574,6 +6574,82 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(terminal["payload"]["usage"]["input_tokens"], 10)
         self.assertEqual(terminal["payload"]["usage"]["output_tokens"], 3)
 
+    def test_session_activity_uses_live_session_workspace_when_cwd_omitted(self) -> None:
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            session_root = root / "session-workspace"
+            wrong_root = root / "wrong-workspace"
+            session_root.mkdir()
+            wrong_root.mkdir()
+            _write_runtime_events(
+                session_root,
+                "activity-live-session",
+                (
+                    _runtime_event(
+                        1,
+                        "activity-live-session",
+                        "runtime-1",
+                        "terminal",
+                        payload={"reason": "completed"},
+                    ),
+                ),
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(session_root),
+                        "model": "demo-model",
+                        "session_id": "activity-live-session",
+                    },
+                }
+            )
+            with patch("tui_gateway.session.Path.cwd", return_value=wrong_root):
+                response = server.dispatch(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "session.activity",
+                        "params": {"session_id": "activity-live-session"},
+                    }
+                )
+
+        [event] = response["result"]["events"]
+        self.assertEqual(event["sequence"], 1)
+        self.assertEqual(event["payload"]["reason"], "completed")
+
+    def test_session_activity_rejects_non_advancing_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            server = GatewayServer()
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.activity",
+                    "params": {
+                        "cwd": str(root),
+                        "limit": 0,
+                        "session_id": "activity-session",
+                    },
+                }
+            )
+
+        self.assertIn("error", response)
+        self.assertIn("limit must be at least 1", response["error"]["message"])
+
     def test_session_activity_reports_bounded_warning_for_malformed_events(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)

@@ -108,6 +108,55 @@ describe('createSlashHandler', () => {
     )
   })
 
+  it('passes activity paging arguments to the gateway', async () => {
+    const rpc = vi.fn((method: string) => {
+      if (method === 'session.activity') {
+        return Promise.resolve({ events: [], session_id: 'sid-old', truncated: false })
+      }
+
+      return Promise.resolve({})
+    })
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/activity sid-old --after 2 --limit 3')).toBe(true)
+    await vi.waitFor(() => expect(ctx.transcript.page).toHaveBeenCalled())
+
+    expect(rpc).toHaveBeenCalledWith('session.activity', {
+      after_sequence: 2,
+      limit: 3,
+      session_id: 'sid-old'
+    })
+  })
+
+  it('accepts activity flags before the session id and equals-form values', async () => {
+    const rpc = vi.fn((method: string) => {
+      if (method === 'session.activity') {
+        return Promise.resolve({ events: [], session_id: 'sid-old', truncated: false })
+      }
+
+      return Promise.resolve({})
+    })
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/activity --after=2 --limit=3 sid-old')).toBe(true)
+    await vi.waitFor(() => expect(ctx.transcript.page).toHaveBeenCalled())
+
+    expect(rpc).toHaveBeenCalledWith('session.activity', {
+      after_sequence: 2,
+      limit: 3,
+      session_id: 'sid-old'
+    })
+  })
+
+  it('rejects non-advancing activity limits before calling the gateway', () => {
+    const ctx = buildCtx()
+
+    expect(createSlashHandler(ctx)('/activity sid-old --limit 0')).toBe(true)
+
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('usage: /activity [session-id] [--after N] [--limit N]')
+    expect(ctx.gateway.rpc).not.toHaveBeenCalled()
+  })
+
   it('lists local skin choices without applying a skin', async () => {
     const rpc = vi.fn((method: string) => {
       if (method === 'config.get') {

@@ -932,13 +932,28 @@ class GatewaySessionManager:
 
     def activity(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
-        cwd = _non_empty_str(params.get("cwd")) or str(Path.cwd())
-        session_id = _non_empty_str(params.get("session_id"))
+        requested_cwd = _non_empty_str(params.get("cwd"))
+        requested_session_id = _non_empty_str(params.get("session_id"))
+        session_id = requested_session_id
+        record: GatewaySessionRecord | None = None
         if not session_id:
             with self._lock:
-                session_id = self._active_session_id
+                record = (
+                    self._sessions.get(self._active_session_id)
+                    if self._active_session_id
+                    else None
+                )
+                session_id = record.session_id if record is not None else None
+        else:
+            with self._lock:
+                record = self._sessions.get(session_id)
         if not session_id:
             raise ValueError("session_id is required")
+        cwd = (
+            record.info.cwd
+            if record is not None and record.info.cwd
+            else requested_cwd or str(Path.cwd())
+        )
         agent_id = _non_empty_str(params.get("agent_id"))
         runtime_session_id = _non_empty_str(params.get("runtime_session_id"))
         after_sequence = _activity_after_sequence(params.get("after_sequence"))
@@ -3567,7 +3582,9 @@ def _activity_limit_from_params(value: object) -> int:
     if isinstance(value, bool):
         return _DEFAULT_ACTIVITY_ROWS
     if isinstance(value, int):
-        return max(0, min(value, _MAX_ACTIVITY_ROWS))
+        if value < 1:
+            raise ValueError("session.activity limit must be at least 1")
+        return min(value, _MAX_ACTIVITY_ROWS)
     return _DEFAULT_ACTIVITY_ROWS
 
 

@@ -117,6 +117,70 @@ const formatActivityRows = (response: SessionActivityResponse): string => {
   return lines.length ? lines.join('\n') : 'no activity events'
 }
 
+const ACTIVITY_USAGE = 'usage: /activity [session-id] [--after N] [--limit N]'
+
+interface ParsedActivityCommand {
+  afterSequence?: number
+  error?: string
+  limit: number
+  sessionId: null | string
+}
+
+const parseActivityInteger = (value: string | undefined, min: number): null | number => {
+  if (!value || !/^\d+$/.test(value)) {
+    return null
+  }
+  const parsed = Number(value)
+  return Number.isSafeInteger(parsed) && parsed >= min ? parsed : null
+}
+
+const readFlagValue = (parts: string[], index: number, flag: string): { next: number; value?: string } => {
+  const part = parts[index]
+  const prefix = `${flag}=`
+  if (part.startsWith(prefix)) {
+    return { next: index + 1, value: part.slice(prefix.length) }
+  }
+  return { next: index + 2, value: parts[index + 1] }
+}
+
+const parseActivityCommand = (arg: string, currentSessionId: null | string): ParsedActivityCommand => {
+  const parts = arg.trim().split(/\s+/).filter(Boolean)
+  let afterSequence: number | undefined
+  let limit = 80
+  let sessionId: null | string = null
+
+  for (let index = 0; index < parts.length;) {
+    const part = parts[index]
+    if (part === '--after' || part.startsWith('--after=')) {
+      const read = readFlagValue(parts, index, '--after')
+      const parsed = parseActivityInteger(read.value, 0)
+      if (parsed === null) {
+        return { error: ACTIVITY_USAGE, limit, sessionId }
+      }
+      afterSequence = parsed
+      index = read.next
+      continue
+    }
+    if (part === '--limit' || part.startsWith('--limit=')) {
+      const read = readFlagValue(parts, index, '--limit')
+      const parsed = parseActivityInteger(read.value, 1)
+      if (parsed === null) {
+        return { error: ACTIVITY_USAGE, limit, sessionId }
+      }
+      limit = parsed
+      index = read.next
+      continue
+    }
+    if (part.startsWith('--') || sessionId) {
+      return { error: ACTIVITY_USAGE, limit, sessionId }
+    }
+    sessionId = part
+    index += 1
+  }
+
+  return { afterSequence, limit, sessionId: sessionId || currentSessionId }
+}
+
 const stripTuiCreateOnlyFlags = (trimmed: string) => {
   const parts = stripTuiSessionFlag(trimmed).split(/\s+/).filter(Boolean)
   const kept: string[] = []
@@ -468,20 +532,32 @@ export const sessionCommands: SlashCommand[] = [
   {
     help: 'show durable Raygent runtime activity for this or another session',
     name: 'activity',
-    usage: '/activity [session-id]',
+    usage: '/activity [session-id] [--after N] [--limit N]',
     run: (arg, ctx) => {
-      const sessionId = arg.trim() || ctx.sid
+      const parsed = parseActivityCommand(arg, ctx.sid)
 
-      if (!sessionId) {
+      if (parsed.error) {
+        return ctx.transcript.sys(parsed.error)
+      }
+      if (!parsed.sessionId) {
         return ctx.transcript.sys('activity: no active session')
       }
 
+      const request: { after_sequence?: number; limit: number; session_id: string } = {
+        limit: parsed.limit,
+        session_id: parsed.sessionId
+      }
+      if (parsed.afterSequence !== undefined) {
+        request.after_sequence = parsed.afterSequence
+      }
+
       ctx.gateway
-        .rpc<SessionActivityResponse>('session.activity', {
-          limit: 80,
-          session_id: sessionId
-        })
-        .then(ctx.guarded<SessionActivityResponse>(r => ctx.transcript.page(formatActivityRows(r), `Activity ${sessionId}`)))
+        .rpc<SessionActivityResponse>('session.activity', request)
+        .then(
+          ctx.guarded<SessionActivityResponse>(r =>
+            ctx.transcript.page(formatActivityRows(r), `Activity ${parsed.sessionId}`)
+          )
+        )
         .catch(ctx.guardedErr)
     }
   },
