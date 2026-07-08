@@ -4432,6 +4432,40 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertTrue(session.prompt_finished.wait(2), "prompt did not finish")
         _wait_for_response(frames, 2)
 
+    def test_default_permission_bridge_emits_approval_requests(self) -> None:
+        frames: list[dict[str, Any]] = []
+        server = GatewayServer(event_sink=frames.append)
+        self.addCleanup(server.close)
+
+        async def run() -> None:
+            request = FakePermissionRequest(
+                tool=FakePermissionTool(),
+                input=FakePermissionInput(),
+                tool_use_context=FakeToolUseContext(session_id="session-permission"),
+                permission_context=FakePermissionContext(),
+                decision=FakePermissionAskDecision(suggestions=_write_rule_suggestions()),
+                description="Write README.md",
+                tool_use_id="tool-use-1",
+            )
+            ask_task = asyncio.create_task(server._permission_bridge.ask(request))
+            try:
+                while not frames:
+                    await asyncio.sleep(0.01)
+                approval = frames[0]
+                payload = approval["params"]["payload"]
+                self.assertEqual(approval["params"]["type"], "approval.request")
+                self.assertEqual(approval["params"]["session_id"], "session-permission")
+                self.assertEqual(payload["request_id"], "tool-use-1")
+                server._permission_bridge.respond(
+                    {"request_id": "tool-use-1", "choice": "deny"}
+                )
+                await ask_task
+            finally:
+                if not ask_task.done():
+                    ask_task.cancel()
+
+        asyncio.run(run())
+
     def test_permission_bridge_round_trips_approval_response(self) -> None:
         frames: list[dict[str, Any]] = []
         captured: dict[str, object] = {}

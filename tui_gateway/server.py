@@ -515,7 +515,9 @@ class GatewayServer:
     ) -> None:
         self._event_sink = event_sink
         self._response_sink = response_sink
-        self._permission_bridge = permission_bridge or GatewayPermissionBridge(self._emit)
+        self._permission_bridge = permission_bridge or GatewayPermissionBridge(
+            self._emit_permission_event
+        )
         self._session_manager = session_manager or GatewaySessionManager(
             permission_handler=self._permission_bridge,
         )
@@ -817,6 +819,14 @@ class GatewayServer:
     ) -> None:
         if self._event_sink is not None:
             self._event_sink(event_frame(event_type, payload, session_id=session_id))
+
+    def _emit_permission_event(
+        self,
+        event_type: str,
+        payload: Mapping[str, Any],
+        session_id: str | None,
+    ) -> None:
+        self._emit(event_type, payload, session_id=session_id)
 
     def _handle_sdk_message(self, message: object) -> None:
         for event in sdk_message_to_ui_events(message):
