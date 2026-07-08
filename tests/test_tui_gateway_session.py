@@ -14,7 +14,7 @@ import unittest
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Mapping
 from unittest.mock import patch
 
 from raygent_harness.core.task import AppStateStore
@@ -28,7 +28,13 @@ from raygent_harness.services.mcp import McpToolCallRequest
 from raygent_harness.services.mcp.models import McpToolIdentity
 from raygent_harness.tools import AgentToolInput
 from raygent_harness.sdk import RaygentSessionBusyError
-from tui_gateway.mcp_gateway import StdioMcpGatewayClient, load_mcp_server_configs
+from tui_gateway.mcp_gateway import (
+    McpGatewayServerConfig,
+    StdioMcpGatewayClient,
+    _StdioMcpSession,
+    load_mcp_server_configs,
+    mcp_status_payload_from_snapshot,
+)
 
 from tui_gateway.permissions import GatewayPermissionBridge
 from tui_gateway.server import GatewayServer, event_frame, SESSION_BUSY_ERROR_CODE
@@ -865,12 +871,72 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             )
 
         [row] = reloaded["result"]["mcp_servers"]
-        self.assertEqual(row["status"], "connecting")
+        self.assertEqual(row["status"], "failed")
         warning = row["warning"]
         self.assertIn("[path]", warning)
         self.assertIn("token=[redacted]", warning)
         self.assertNotIn(str(root), warning)
         self.assertNotIn("SECRET123", warning)
+
+    def test_mcp_status_payload_redacts_common_secret_and_path_forms(self) -> None:
+        snapshot = SimpleNamespace(
+            servers=(
+                SimpleNamespace(
+                    error=(
+                        "Authorization: Bearer AUTH123 token=SECRET123 bearer PLAIN456 "
+                        "OPENAI_API_KEY=OPENAI123 GITHUB_TOKEN=GITHUB123 "
+                        "AWS_SECRET_ACCESS_KEY=AWS123 ANTHROPIC_API_KEY=ANTHROPIC123 "
+                        "/home/alice/.raygent ~/.raygent/.env C:/Users/Alice/key.txt "
+                        "/Users/alice/key.txt"
+                    ),
+                    metadata={"transport": "stdio"},
+                    name="failing",
+                    status="pending",
+                    tools=(),
+                ),
+            )
+        )
+
+        [row] = mcp_status_payload_from_snapshot(snapshot)
+
+        self.assertEqual(row["status"], "failed")
+        warning = str(row["warning"])
+        self.assertIn("Authorization=[redacted]", warning)
+        self.assertIn("token=[redacted]", warning)
+        self.assertIn("bearer [redacted]", warning)
+        self.assertIn("OPENAI_API_KEY=[redacted]", warning)
+        self.assertIn("GITHUB_TOKEN=[redacted]", warning)
+        self.assertIn("AWS_SECRET_ACCESS_KEY=[redacted]", warning)
+        self.assertIn("ANTHROPIC_API_KEY=[redacted]", warning)
+        self.assertNotIn("AUTH123", warning)
+        self.assertNotIn("SECRET123", warning)
+        self.assertNotIn("PLAIN456", warning)
+        self.assertNotIn("OPENAI123", warning)
+        self.assertNotIn("GITHUB123", warning)
+        self.assertNotIn("AWS123", warning)
+        self.assertNotIn("ANTHROPIC123", warning)
+        self.assertNotIn("/home/alice", warning)
+        self.assertNotIn("~/.raygent", warning)
+        self.assertNotIn("C:/Users/Alice", warning)
+        self.assertNotIn("/Users/alice", warning)
+
+    def test_mcp_status_payload_marks_timeout_failure_failed(self) -> None:
+        snapshot = SimpleNamespace(
+            servers=(
+                SimpleNamespace(
+                    error=TimeoutError("MCP request timed out after 0.01s"),
+                    metadata={"transport": "stdio"},
+                    name="timeout",
+                    status="pending",
+                    tools=(),
+                ),
+            )
+        )
+
+        [row] = mcp_status_payload_from_snapshot(snapshot)
+
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("MCP request timed out", row["warning"])
 
     def test_reload_mcp_requires_acknowledged_tool_capable_session(self) -> None:
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
@@ -956,6 +1022,33 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(snapshot.available_tools()[0].raygent_name, "mcp__github__search")
         self.assertEqual(snapshot.available_tools()[0].input_schema["properties"]["query"]["type"], "string")
         self.assertEqual(result.content[0]["text"], "result:demo")
+
+    def test_stdio_mcp_session_request_timeout_is_whole_request_deadline(self) -> None:
+        session = _StdioMcpSession.__new__(_StdioMcpSession)
+        session._config = McpGatewayServerConfig(
+            name="noisy",
+            command="noop",
+            request_timeout_s=0.01,
+        )
+        session._next_id = 1
+        reads = 0
+
+        async def fake_write(_payload: Mapping[str, object]) -> None:
+            return None
+
+        async def fake_read() -> Mapping[str, object]:
+            nonlocal reads
+            reads += 1
+            await asyncio.sleep(0.001)
+            return {"id": 999, "result": {}}
+
+        session._write = fake_write  # type: ignore[method-assign]
+        session._read = fake_read  # type: ignore[method-assign]
+
+        with self.assertRaisesRegex(TimeoutError, "MCP request timed out"):
+            asyncio.run(session.request("tools/list", {}))
+
+        self.assertGreater(reads, 1)
 
     def test_session_create_composes_mcp_catalog_provider_when_acknowledged(self) -> None:
         captured: dict[str, Any] = {}

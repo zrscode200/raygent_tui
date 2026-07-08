@@ -1002,6 +1002,33 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
   })
 
+  it('applies returned MCP rows after /reload-mcp reloads', async () => {
+    patchUiState({
+      info: {
+        mcp_servers: [{ connected: false, name: 'github', status: 'configured', tools: 0, transport: 'stdio' }],
+        model: 'demo-model'
+      },
+      sid: 'sid-abc'
+    })
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        mcp_servers: [{ connected: true, name: 'github', status: 'connected', tools: 1, transport: 'stdio' }],
+        status: 'reloaded'
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/reload-mcp now')).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(getUiState().info?.mcp_servers).toEqual([
+        { connected: true, name: 'github', status: 'connected', tools: 1, transport: 'stdio' }
+      ])
+    })
+    expect(rpc).toHaveBeenCalledWith('reload.mcp', { confirm: true, session_id: 'sid-abc' })
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('MCP servers reloaded')
+  })
+
   it('renders browser connect progress messages from the gateway', async () => {
     const rpc = vi.fn(() =>
       Promise.resolve({

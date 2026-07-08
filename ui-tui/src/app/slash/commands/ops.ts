@@ -19,6 +19,7 @@ import type {
 } from '../../../gatewayTypes.js'
 import type { PanelSection } from '../../../types.js'
 import { applyDelegationStatus, getDelegationState } from '../../delegationStore.js'
+import { applyReloadedMcpStatus } from '../../mcpStatusState.js'
 import { patchOverlayState } from '../../overlayStore.js'
 import { getSpawnHistory, pushDiskSnapshot, setDiffPair, type SpawnSnapshot } from '../../spawnHistoryStore.js'
 import type { SlashCommand } from '../types.js'
@@ -383,6 +384,7 @@ export const opsCommands: SlashCommand[] = [
               ctx.transcript.sys(r.message || '/reload-mcp requires confirmation')
               return
             }
+            applyReloadedMcpStatus(r, { sessionId: ctx.sid })
             if (r.status === 'reloaded') {
               ctx.transcript.sys(
                 params.always

@@ -17,9 +17,20 @@ from tui_gateway.workspace_profile import PROFILE_RELATIVE_PATH, WorkspaceProfil
 _MAX_ERROR_CHARS = 180
 _MCP_PROTOCOL_VERSION = "2024-11-05"
 _MCP_DEFAULT_TIMEOUT_S = 8.0
-_LOCAL_PATH_RE = re.compile(r"(?:/Users|/private|/tmp|/var|/Volumes)/[^\s'\"<>]+")
-_SECRET_LIKE_RE = re.compile(
-    r"(?i)(api[_-]?key|authorization|bearer|credential|password|secret|token)\s*[:=]\s*[^\s,;]+"
+_LOCAL_PATH_RE = re.compile(
+    r"(?i)(?:"
+    r"~(?:/[^\s'\"<>]*)?"
+    r"|/(?:Users|home|private|tmp|var|Volumes)/[^\s'\"<>]+"
+    r"|[A-Z]:[\\/](?:Users|Documents and Settings)[\\/][^\s'\"<>]+"
+    r")"
+)
+_AUTHORIZATION_SECRET_RE = re.compile(
+    r"(?i)\bauthorization\s*[:=]\s*(?:bearer\s+)?[^\s,;]+"
+)
+_BEARER_SECRET_RE = re.compile(r"(?i)\bbearer\s+[^\s,;]+")
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"(?i)\b([a-z0-9_-]*(?:api[_-]?key|credential|password|secret|token)[a-z0-9_-]*)"
+    r"\s*[:=]\s*[^\s,;]+"
 )
 
 
@@ -190,16 +201,18 @@ def mcp_status_payload_from_snapshot(snapshot: object) -> list[dict[str, object]
             if isinstance(metadata, Mapping) and metadata.get("transport")
             else "stdio"
         )
-        warning = _bounded_warning(
-            getattr(server, "error", None)
-            or getattr(server, "refresh_error_message", None)
+        raw_warning = getattr(server, "error", None) or getattr(
+            server,
+            "refresh_error_message",
+            None,
         )
+        warning = _bounded_warning(raw_warning)
         row = McpGatewayStatus(
             name=str(getattr(server, "name", "") or "unnamed"),
             transport=transport,
             connected=status == "connected",
             disabled=status == "disabled",
-            status=_status_for_ui(status),
+            status=_status_for_ui(status, has_warning=warning is not None),
             tools=len(tuple(getattr(server, "tools", ()) or ())),
             warning=warning,
         ).payload()
@@ -460,9 +473,11 @@ def _safe_timeout(value: object) -> float | None:
     return None
 
 
-def _status_for_ui(status: str) -> str:
+def _status_for_ui(status: str, *, has_warning: bool = False) -> str:
     if status in {"connected", "disabled", "failed"}:
         return status
+    if has_warning:
+        return "failed"
     if status == "pending":
         return "connecting"
     return "failed"
@@ -474,9 +489,23 @@ def _bounded_warning(value: object) -> str | None:
     text = str(value).replace("\x00", "").strip()
     if not text:
         return None
+    text = _AUTHORIZATION_SECRET_RE.sub(_redact_authorization, text)
+    text = _BEARER_SECRET_RE.sub(
+        lambda match: f"{match.group(0).split()[0]} [redacted]",
+        text,
+    )
+    text = _SECRET_ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}=[redacted]", text)
     text = _LOCAL_PATH_RE.sub("[path]", text)
-    text = _SECRET_LIKE_RE.sub(lambda match: f"{match.group(1)}=[redacted]", text)
     return text[:_MAX_ERROR_CHARS]
+
+
+def _redact_authorization(match: re.Match[str]) -> str:
+    key = match.group(0).split(":", 1)[0].split("=", 1)[0]
+    return f"{key}=[redacted]"
+
+
+def _mcp_request_timeout(timeout: float) -> TimeoutError:
+    return TimeoutError(f"MCP request timed out after {timeout:g}s")
 
 
 def _json_safe(value: object) -> object:
@@ -606,10 +635,19 @@ class _StdioMcpSession:
     async def request(self, method: str, params: Mapping[str, object]) -> Mapping[str, object]:
         request_id = self._next_id
         self._next_id += 1
-        await self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": dict(params)})
+        await self._write(
+            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": dict(params)}
+        )
         timeout = self._config.request_timeout_s or _MCP_DEFAULT_TIMEOUT_S
+        deadline = asyncio.get_running_loop().time() + timeout
         while True:
-            message = await asyncio.wait_for(self._read(), timeout=timeout)
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise _mcp_request_timeout(timeout)
+            try:
+                message = await asyncio.wait_for(self._read(), timeout=remaining)
+            except TimeoutError as exc:
+                raise _mcp_request_timeout(timeout) from exc
             if message.get("id") != request_id:
                 continue
             error = message.get("error")
