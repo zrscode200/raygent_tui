@@ -170,8 +170,9 @@ Supported profile keys:
 - `[preset].prompt_fragment` and `[preset].disable_prompt_fragment`:
   creation-time Raygent preset prompt controls. Prompt text is not exposed in
   public workspace-profile payloads.
-- `[preset].enable_session_index`, `[preset].enable_runtime_events`, and
-  `[preset].enable_compaction`: booleans for Raygent preset options.
+- `[preset].enable_session_index`, `[preset].enable_runtime_events`,
+  `[preset].enable_runtime_tasks`, and `[preset].enable_compaction`: booleans
+  for Raygent preset options.
 - `[preset.acknowledgements]`: acknowledgement booleans such as `full_agent`,
   `filesystem_mutation`, `shell`, `agents`, `mcp`, and `worktree`.
 - `[runtime].tools`: `none`, `file`, or `project`.
@@ -210,6 +211,7 @@ model = "deepseek-v4-pro"
 base = "full_agent"
 overlays = ["session_index"]
 enable_runtime_events = false
+enable_runtime_tasks = false
 
 [preset.acknowledgements]
 full_agent = true

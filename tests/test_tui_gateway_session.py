@@ -1148,6 +1148,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 disable_prompt_fragment = true
                 enable_session_index = false
                 enable_runtime_events = false
+                enable_runtime_tasks = false
                 enable_compaction = false
 
                 [preset.acknowledgements]
@@ -1194,9 +1195,11 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertTrue(getattr(preset_options, "disable_prompt_fragment"))
         self.assertFalse(getattr(preset_options, "enable_session_index"))
         self.assertFalse(getattr(preset_options, "enable_runtime_events"))
+        self.assertFalse(getattr(preset_options, "enable_runtime_tasks"))
         self.assertFalse(getattr(preset_options, "enable_compaction"))
         info = response["result"]["info"]
         self.assertEqual(info["runtime_profile"]["preset"], "full_agent")
+        self.assertFalse(info["runtime_profile"]["preset_options"]["enable_runtime_tasks"])
         self.assertNotIn("Persist useful local facts", json.dumps(info["workspace_profile"]))
         self.assertTrue(
             info["workspace_profile"]["session_defaults"]["preset_options"]["prompt_fragment_present"]
@@ -2303,6 +2306,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(captured["tools"], "none")
         self.assertNotIn("agent_options", captured)
         self.assertNotIn("tool_catalog_provider", captured)
+        self.assertNotIn("persistence_options", captured)
 
     def test_session_create_does_not_attach_workspace_skills_to_chat_preset(self) -> None:
         captured: dict[str, Any] = {}
@@ -2495,6 +2499,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(captured["tools"], "file")
         self.assertIn("agent_options", captured)
         self.assertIn("tool_catalog_provider", captured)
+        self.assertTrue(getattr(captured["persistence_options"], "enable_runtime_tasks"))
         provider = captured["tool_catalog_provider"]
         tools = asyncio.run(provider(SimpleNamespace(tools=()), SimpleNamespace(runtime=None), ()))
         self.assertEqual([getattr(tool, "name", "") for tool in tools], ["Agent"])
@@ -2593,8 +2598,9 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                         session_id="durable-delegation",
                         status="running",
                         description="Review durable state",
-                        agent_id="reviewer",
+                        agent_id="task-durable",
                         query_depth=1,
+                        metadata={"agent_type": "reviewer"},
                         created_at=123.0,
                         updated_at=124.0,
                     )
@@ -2608,7 +2614,8 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                         session_id="durable-delegation",
                         status="auto_blocked",
                         description="Terminal durable state",
-                        agent_id="reviewer",
+                        agent_id="task-terminal",
+                        metadata={"agent_type": "reviewer"},
                         created_at=125.0,
                     )
                 )
@@ -2890,6 +2897,43 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "preset_overlays": ["task_output", "session_index"],
                 "tools": "none",
             },
+        )
+
+    def test_session_create_passes_runtime_task_preset_option(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            captured.update(kwargs)
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {
+                    "cwd": "/tmp/raygent-runtime-tasks-off",
+                    "model": "demo-model",
+                    "preset": "durable_session",
+                    "preset_options": {"enable_runtime_tasks": False},
+                    "session_id": "runtime-tasks-off",
+                },
+            }
+        )
+
+        self.assertFalse(getattr(captured["preset_options"], "enable_runtime_tasks"))
+        self.assertFalse(
+            response["result"]["info"]["runtime_profile"]["preset_options"][
+                "enable_runtime_tasks"
+            ]
         )
 
     def test_session_create_rejects_unsafe_preset_inputs_before_factory(self) -> None:

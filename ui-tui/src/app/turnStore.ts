@@ -72,7 +72,15 @@ const normalizeActiveRowStatus = (status: unknown): SubagentStatus => {
 export const mergeDelegationActiveRows = (r: DelegationStatusResponse | null | undefined) => {
   const rows = r?.active
 
-  if (!Array.isArray(rows) || rows.length === 0) {
+  if (!Array.isArray(rows)) {
+    return
+  }
+
+  if (rows.length === 0) {
+    patchTurnState(state => ({
+      ...state,
+      subagents: state.subagents.filter(item => TERMINAL_SUBAGENT_STATUSES.has(item.status))
+    }))
     return
   }
 

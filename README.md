@@ -289,6 +289,7 @@ model = "deepseek-v4-pro"
 base = "full_agent"
 overlays = ["session_index"]
 enable_runtime_events = false
+enable_runtime_tasks = false
 
 [preset.acknowledgements]
 full_agent = true
@@ -301,7 +302,7 @@ worktree = true
 
 Supported `[preset]` fields are `base`, `overlays`, `prompt_fragment`,
 `disable_prompt_fragment`, `enable_session_index`, `enable_runtime_events`,
-`enable_compaction`, and `[preset.acknowledgements]`. Prompt fragments are
+`enable_runtime_tasks`, `enable_compaction`, and `[preset.acknowledgements]`. Prompt fragments are
 passed only as creation-time Raygent preset options; public workspace-profile
 payloads expose only a presence flag, not the raw prompt text. Workspace
 profiles do not support `memory_dir`; pass `--memory-dir` explicitly when

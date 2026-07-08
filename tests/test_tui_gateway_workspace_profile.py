@@ -126,6 +126,7 @@ class WorkspaceProfileTests(unittest.TestCase):
                 disable_prompt_fragment = true
                 enable_session_index = false
                 enable_runtime_events = false
+                enable_runtime_tasks = false
                 enable_compaction = false
 
                 [preset.acknowledgements]
@@ -160,11 +161,13 @@ class WorkspaceProfileTests(unittest.TestCase):
         self.assertTrue(preset_options["disable_prompt_fragment"])
         self.assertFalse(preset_options["enable_session_index"])
         self.assertFalse(preset_options["enable_runtime_events"])
+        self.assertFalse(preset_options["enable_runtime_tasks"])
         self.assertFalse(preset_options["enable_compaction"])
 
         public_defaults = profile.payload()["session_defaults"]
         public_options = public_defaults["preset_options"]
         self.assertTrue(public_options["prompt_fragment_present"])
+        self.assertFalse(public_options["enable_runtime_tasks"])
         self.assertNotIn("prompt_fragment", public_options)
         self.assertNotIn("Persist useful local facts", str(profile.payload()))
 

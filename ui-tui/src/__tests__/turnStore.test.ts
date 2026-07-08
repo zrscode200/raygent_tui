@@ -134,4 +134,45 @@ describe('turnStore live progress helpers', () => {
       status: 'completed'
     })
   })
+
+  it('clears nonterminal delegation rows when durable status returns empty', () => {
+    patchTurnState({
+      subagents: [
+        {
+          depth: 1,
+          goal: 'Running',
+          id: 'agent-running',
+          index: 0,
+          notes: [],
+          parentId: null,
+          status: 'running',
+          taskCount: 1,
+          thinking: [],
+          toolCount: 0,
+          tools: []
+        },
+        {
+          depth: 1,
+          goal: 'Interrupted',
+          id: 'agent-interrupted',
+          index: 1,
+          notes: [],
+          parentId: null,
+          status: 'interrupted',
+          taskCount: 1,
+          thinking: [],
+          toolCount: 0,
+          tools: []
+        }
+      ]
+    })
+
+    mergeDelegationActiveRows({ active: [], durable: true })
+
+    expect(getTurnState().subagents).toHaveLength(1)
+    expect(getTurnState().subagents[0]).toMatchObject({
+      id: 'agent-interrupted',
+      status: 'interrupted'
+    })
+  })
 })

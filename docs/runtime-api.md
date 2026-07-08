@@ -126,7 +126,7 @@ Workspace profile metadata:
   manual runtime profile fields accepted by `session.create`;
 - structured `[preset]` specs may include `base`, `overlays`,
   `prompt_fragment`, `disable_prompt_fragment`, `enable_session_index`,
-  `enable_runtime_events`, `enable_compaction`, and
+  `enable_runtime_events`, `enable_runtime_tasks`, `enable_compaction`, and
   `[preset.acknowledgements]`; acknowledged `full_agent` defaults are valid
   only through this structured path and still require the gateway permission
   bridge before Raygent construction;

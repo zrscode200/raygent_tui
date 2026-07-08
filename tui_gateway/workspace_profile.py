@@ -36,6 +36,7 @@ _PRESET_SPEC_KEYS = frozenset(
         "enable_compaction",
         "enable_runtime_events",
         "enable_session_index",
+        "enable_runtime_tasks",
         "overlays",
         "prompt_fragment",
     }
@@ -335,6 +336,8 @@ def _preset_spec_defaults(
         preset_options["enable_session_index"] = False
     if getattr(normalized, "enable_runtime_events", True) is False:
         preset_options["enable_runtime_events"] = False
+    if getattr(normalized, "enable_runtime_tasks", True) is False:
+        preset_options["enable_runtime_tasks"] = False
     if getattr(normalized, "enable_compaction", True) is False:
         preset_options["enable_compaction"] = False
     if preset_options:

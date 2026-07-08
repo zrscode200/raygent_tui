@@ -372,6 +372,7 @@ class GatewayPresetProfile:
     disable_prompt_fragment: bool = False
     enable_session_index: bool = True
     enable_runtime_events: bool = True
+    enable_runtime_tasks: bool = True
     enable_compaction: bool = True
     legacy_preset: str | None = None
     mapping_notes: tuple[str, ...] = ()
@@ -427,6 +428,10 @@ class GatewayPresetProfile:
             payload["preset_options"] = acknowledgement_payload(
                 self.safety_acknowledgements
             )
+        if not self.enable_runtime_tasks:
+            preset_options = dict(payload.get("preset_options", {}))
+            preset_options["enable_runtime_tasks"] = False
+            payload["preset_options"] = preset_options
         if self.legacy_preset:
             payload["preset_legacy_name"] = self.legacy_preset
         if self.mapping_notes:
@@ -442,6 +447,7 @@ class _ParsedPresetOptions:
     disable_prompt_fragment: bool = False
     enable_session_index: bool = True
     enable_runtime_events: bool = True
+    enable_runtime_tasks: bool = True
     enable_compaction: bool = True
 
     @property
@@ -453,6 +459,7 @@ class _ParsedPresetOptions:
             or self.disable_prompt_fragment
             or not self.enable_session_index
             or not self.enable_runtime_events
+            or not self.enable_runtime_tasks
             or not self.enable_compaction
         )
 
@@ -598,6 +605,12 @@ class GatewaySessionManager:
             if runtime_profile.tools != "none" and self._permission_handler is not None:
                 factory_kwargs["permission_handler"] = self._permission_handler
 
+        workspace_agent_runtime_tasks = _session_uses_workspace_agent_runtime(
+            cwd,
+            workspace_profile=workspace_profile,
+            runtime_profile=runtime_profile,
+            preset_profile=preset_profile,
+        )
         factory_kwargs.update(
             _workspace_skill_factory_options(
                 cwd,
@@ -607,9 +620,13 @@ class GatewaySessionManager:
             )
         )
         checkpoint_service = None
-        if _session_supports_checkpoints(runtime_profile, preset_profile):
+        if (
+            _session_supports_checkpoints(runtime_profile, preset_profile)
+            or workspace_agent_runtime_tasks
+        ):
             checkpoint_options, checkpoint_service = _checkpoint_persistence_options(
                 cwd=cwd,
+                enable_runtime_tasks=workspace_agent_runtime_tasks,
             )
             if checkpoint_options is not None:
                 factory_kwargs["persistence_options"] = checkpoint_options
@@ -2263,9 +2280,13 @@ def _session_supports_checkpoints(
     return runtime_profile.tools in {"file", "project"}
 
 
-def _checkpoint_persistence_options(*, cwd: str) -> tuple[object | None, object | None]:
+def _checkpoint_persistence_options(
+    *,
+    cwd: str,
+    enable_runtime_tasks: bool = False,
+) -> tuple[object | None, object | None]:
     service = _build_checkpoint_service(cwd)
-    if service is None:
+    if service is None and not enable_runtime_tasks:
         return None, None
     try:
         sdk_module = importlib.import_module("raygent_harness.sdk")
@@ -2275,7 +2296,12 @@ def _checkpoint_persistence_options(*, cwd: str) -> tuple[object | None, object 
     if not callable(options_factory):
         return None, None
     try:
-        return options_factory(snapshot_service=service), service
+        kwargs: dict[str, object] = {}
+        if service is not None:
+            kwargs["snapshot_service"] = service
+        if enable_runtime_tasks:
+            kwargs["enable_runtime_tasks"] = True
+        return options_factory(**kwargs), service
     except Exception:
         return None, None
 
@@ -2559,7 +2585,7 @@ def _runtime_task_payload(task: object) -> dict[str, Any]:
     task_id = _non_empty_str(getattr(task, "task_id", None)) or "local_agent"
     status = _runtime_task_status_for_ui(getattr(task, "status", None))
     payload: dict[str, Any] = {
-        "agent_type": _non_empty_str(getattr(task, "agent_id", None)),
+        "agent_type": _runtime_task_agent_type(task),
         "depth": (_optional_int(getattr(task, "query_depth", None)) or 0) + 1,
         "durable": True,
         "goal": _bounded_ui_text(getattr(task, "description", "")),
@@ -2578,6 +2604,15 @@ def _runtime_task_payload(task: object) -> dict[str, Any]:
         for key, value in payload.items()
         if value is not None and value != ""
     }
+
+
+def _runtime_task_agent_type(task: object) -> str | None:
+    metadata = getattr(task, "metadata", None)
+    if isinstance(metadata, Mapping):
+        selected = _non_empty_str(metadata.get("agent_type"))
+        if selected is not None:
+            return selected
+    return _non_empty_str(getattr(task, "agent_id", None))
 
 
 def _runtime_task_status_for_ui(value: object) -> str:
@@ -4709,6 +4744,7 @@ def _preset_profile_from_params(params: Mapping[str, Any]) -> GatewayPresetProfi
         disable_prompt_fragment=parsed_options.disable_prompt_fragment,
         enable_session_index=parsed_options.enable_session_index,
         enable_runtime_events=parsed_options.enable_runtime_events,
+        enable_runtime_tasks=parsed_options.enable_runtime_tasks,
         enable_compaction=parsed_options.enable_compaction,
         legacy_preset=(
             preset_migration.legacy_preset
@@ -4762,6 +4798,7 @@ def _preset_options_from_params(value: object) -> _ParsedPresetOptions:
         "enable_compaction",
         "enable_runtime_events",
         "enable_session_index",
+        "enable_runtime_tasks",
         "memory_dir",
         "prompt_fragment",
     }
@@ -4802,6 +4839,7 @@ def _preset_options_from_params(value: object) -> _ParsedPresetOptions:
         disable_prompt_fragment=value.get("disable_prompt_fragment") is True,
         enable_session_index=value.get("enable_session_index", True) is not False,
         enable_runtime_events=value.get("enable_runtime_events", True) is not False,
+        enable_runtime_tasks=value.get("enable_runtime_tasks", True) is not False,
         enable_compaction=value.get("enable_compaction", True) is not False,
     )
 
@@ -4913,6 +4951,23 @@ def _workspace_skill_factory_options(
     if provider is not None:
         options["tool_catalog_provider"] = provider
     return options
+
+
+def _session_uses_workspace_agent_runtime(
+    cwd: str,
+    *,
+    workspace_profile: WorkspaceProfile,
+    runtime_profile: GatewayRuntimeProfile,
+    preset_profile: GatewayPresetProfile,
+) -> bool:
+    if not _session_runtime_supports_model_visible_skills(
+        runtime_profile,
+        preset_profile,
+    ):
+        return False
+    if preset_profile.enabled and not preset_profile.enable_runtime_tasks:
+        return False
+    return build_workspace_agent_runtime(cwd, profile=workspace_profile) is not None
 
 
 def _preset_acknowledged(preset_profile: GatewayPresetProfile, name: str) -> bool:
@@ -5085,6 +5140,7 @@ def _raygent_preset_options(
         "enable_compaction": preset_profile.enable_compaction,
         "enable_runtime_events": preset_profile.enable_runtime_events,
         "enable_session_index": preset_profile.enable_session_index,
+        "enable_runtime_tasks": preset_profile.enable_runtime_tasks,
     }
     if preset_profile.prompt_fragment is not None:
         kwargs["prompt_fragment"] = preset_profile.prompt_fragment

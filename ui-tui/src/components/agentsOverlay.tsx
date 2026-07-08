@@ -803,6 +803,15 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
     }
   }
 
+  const refreshDelegationStatus = () =>
+    gw.request<DelegationStatusResponse>('delegation.status', {})
+      .then(raw => {
+        const r = asRpcResult<DelegationStatusResponse>(raw)
+        applyDelegationStatus(r)
+        mergeDelegationActiveRows(r)
+      })
+      .catch(() => {})
+
   const interrupt = (id: string) => gw.request<SubagentInterruptResponse>('subagent.interrupt', { subagent_id: id })
 
   const killOne = (id: string) =>
@@ -811,6 +820,7 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
         .then(raw => {
           const r = asRpcResult<SubagentInterruptResponse>(raw)
           setFlash(r?.found ? `killing ${id}` : `not found: ${id}`)
+          void refreshDelegationStatus()
         })
         .catch(() => setFlash(`kill failed: ${id}`))
     })
@@ -818,7 +828,7 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
   const killSubtree = (node: SubagentNode) =>
     guardLive(() => {
       const ids = [node.item.id, ...descendantIds(node)]
-      ids.forEach(id => interrupt(id).catch(() => {}))
+      Promise.all(ids.map(id => interrupt(id).catch(() => undefined))).then(refreshDelegationStatus)
       setFlash(`killing subtree · ${ids.length} node${ids.length === 1 ? '' : 's'}`)
     })
 
