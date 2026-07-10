@@ -205,6 +205,27 @@ export const promptSessionCreateParamsFromModelArg = (value?: string): SessionCr
       continue
     }
 
+    if (part === '--mcp-trust') {
+      const digest = parts[i + 1]?.trim()
+
+      if (digest && /^[0-9a-f]{64}$/.test(digest)) {
+        params.mcp_trust_digest = digest
+      }
+
+      i++
+      continue
+    }
+
+    if (part.startsWith('--mcp-trust=')) {
+      const digest = part.split('=', 2)[1]?.trim()
+
+      if (digest && /^[0-9a-f]{64}$/.test(digest)) {
+        params.mcp_trust_digest = digest
+      }
+
+      continue
+    }
+
     const presetOption = PRESET_OPTION_FLAGS[part]
 
     if (presetOption) {

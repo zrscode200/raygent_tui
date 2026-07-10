@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { approvalAction } from '../components/prompts.js'
+import { approvalAction, approvalChoiceIsAvailable } from '../components/prompts.js'
 
 describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
   it('maps Esc to deny — parity with global Ctrl+C cancellation', () => {
@@ -78,5 +78,13 @@ describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
     expect(approvalAction('5', {}, 0, opts)).toEqual({ kind: 'choose', choice: 'deny_always' })
     expect(approvalAction('6', {}, 0, opts)).toEqual({ kind: 'choose', choice: 'deny_with_feedback' })
     expect(approvalAction('', { return: true }, 5, opts)).toEqual({ kind: 'choose', choice: 'deny_with_feedback' })
+  })
+
+  it('blocks allow choices until every command page was reviewed', () => {
+    expect(approvalChoiceIsAvailable('once', 10, 11)).toBe(false)
+    expect(approvalChoiceIsAvailable('session', 10, 11)).toBe(false)
+    expect(approvalChoiceIsAvailable('always', 11, 11)).toBe(true)
+    expect(approvalChoiceIsAvailable('deny', 0, 11)).toBe(true)
+    expect(approvalChoiceIsAvailable('deny_with_feedback', 0, 11)).toBe(true)
   })
 })

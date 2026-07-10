@@ -133,17 +133,25 @@ Workspace profile metadata:
   only through this structured path and still require the gateway permission
   bridge before Raygent construction;
 - public `workspace_profile` payloads redact structured preset prompt bodies
-  and expose only bounded presence metadata;
+  and expose only bounded presence metadata; repository authority declarations
+  are labeled `requested_acknowledgements`, not applied acknowledgements;
 - workspace profiles do not support preset `memory_dir`; that remains an
   explicit session-create option;
 - legacy `long_running_task` and `full_developer` profile values are mapped at
-  read time to `durable_session` and acknowledged `developer`, respectively;
+  read time to `durable_session` and `developer`, respectively; repository
+  acknowledgement fields are capability requests and do not grant executable
+  authority;
 - `[session].preset`, structured `[preset]`, and manual `[runtime]` defaults
   cannot be combined in one profile.
 - `[mcp]` profile entries are parsed as bounded local MCP status metadata.
   The current gateway accepts stdio server entries and reports configured,
   disabled, or failed rows. Acknowledged tool-capable sessions can attach live
-  MCP tools through Raygent's MCP catalog-provider seam.
+  MCP tools through Raygent's MCP catalog-provider seam only after a
+  current-session operator confirmation names and binds the exact server
+  command/argument set. Missing or stale trust is rejected before process
+  start, and provider credentials are not inherited by MCP subprocesses. Stdio
+  MCP process launch fails closed on Windows until Job Object tree cleanup is
+  supported.
 
 Workspace capability metadata:
 
@@ -259,12 +267,14 @@ Permission bridge:
 - gateway-created Raygent sessions install a `PermissionHandler`-compatible
   approval bridge;
 - if Raygent calls the handler, the gateway emits an `approval.request` event
-  with `request_id`, bounded `command`/`description`, and
-  `allow_permanent: false` plus `allow_session: false`;
-- the Ink approval prompt preserves `request_id` and sends it back through
-  `approval.respond`;
-- allow choices resolve only the current request; session-wide or durable
-  allow/deny rules and `bypassPermissions` are not implemented in this gateway.
+  with `request_id`, a bounded description, the authoritative redacted Bash or
+  MCP operation, and only the choices supported by Raygent's suggestions;
+- the Ink approval prompt preserves `request_id` and the originating session id
+  and sends both back through `approval.respond`;
+- wrong-session responses are rejected, and operations above 4096 characters
+  are denied rather than displayed incompletely;
+- the bridge carries Raygent-owned current-request, session, or durable rule
+  replies when offered; it does not expose `bypassPermissions`.
 
 ## Emitted Events
 

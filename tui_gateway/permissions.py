@@ -8,6 +8,8 @@ semantics; this module only carries a bounded ask/answer over the gateway.
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
@@ -30,6 +32,19 @@ _CHOICE_ALIASES = {
 }
 _TEXT_LIMIT = 500
 _FEEDBACK_LIMIT = 1000
+APPROVAL_OPERATION_MAX_CHARS = 4096
+_SECRET_KEY_RE = re.compile(r"(?i)(api[_-]?key|authorization|credential|password|secret|token)")
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"(?i)\b([a-z0-9_-]*(?:api[_-]?key|authorization|credential|password|secret|token)[a-z0-9_-]*)"
+    r"\s*[:=]\s*(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^\s,;]+)"
+)
+_BEARER_RE = re.compile(
+    r"(?i)\bbearer\s+(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^\s,;]+)"
+)
+_AUTHORIZATION_RE = re.compile(
+    r"(?i)\bauthorization\s*[:=]\s*(?:"
+    r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|(?:bearer\s+)?[^\s,;]+)"
+)
 
 
 @dataclass(frozen=True)
@@ -122,9 +137,27 @@ class GatewayPermissionBridge:
             return len(self._pending)
 
     async def ask(self, request: object) -> object:
+        operation = _authoritative_operation(request)
+        if len(operation) > APPROVAL_OPERATION_MAX_CHARS:
+            reason = _decision_reason("approval operation exceeds the safe display limit")
+            return _deny_decision(
+                reason,
+                message=(
+                    "operator approval denied because the authoritative operation "
+                    f"exceeds {APPROVAL_OPERATION_MAX_CHARS} characters"
+                ),
+                permission_reply=_permission_reply("deny"),
+            )
+        session_id = _request_session_id(request)
+        if session_id is None:
+            reason = _decision_reason("approval request is missing its originating session")
+            return _deny_decision(
+                reason,
+                message="operator approval denied because the originating session is missing",
+                permission_reply=_permission_reply("deny"),
+            )
         loop = asyncio.get_running_loop()
         request_id = _request_id(request, self._next_sequence())
-        session_id = _request_session_id(request)
         choices = _permission_choices(request)
         future: asyncio.Future[_PermissionResponse] = loop.create_future()
         with self._lock:
@@ -166,6 +199,8 @@ class GatewayPermissionBridge:
             if pending is None:
                 target = request_id or session_id or "request"
                 raise LookupError(f"no pending approval request for {target}")
+            if pending.session_id is not None and session_id != pending.session_id:
+                raise LookupError("approval request does not belong to the supplied session")
             if choice not in pending.choices:
                 raise ValueError(
                     "approval choice is not available for this request: "
@@ -250,8 +285,7 @@ def _approval_payload(
     choices: Mapping[str, _PermissionChoice],
 ) -> dict[str, Any]:
     tool_name = _tool_name(request)
-    scope = _affected_scope(request)
-    command = _bounded(f"{tool_name} {scope}".strip() or tool_name)
+    command = _authoritative_operation(request)
     description = _bounded(
         _str(_get(request, "description"))
         or _str(_get(_get(request, "decision"), "message"))
@@ -263,6 +297,7 @@ def _approval_payload(
         "choices": [choice.payload() for choice in choices.values()],
         "command": command,
         "description": description,
+        "operation_kind": _operation_kind(request),
         "request_id": request_id,
     }
 
@@ -495,6 +530,61 @@ def _affected_scope(request: object) -> str:
     return _str(_get(tool_use_context, "cwd")) or ""
 
 
+def _authoritative_operation(request: object) -> str:
+    tool_name = _tool_name(request)
+    input_mapping = _input_mapping(_get(request, "input"))
+    for key in ("command", "cmd", "script"):
+        value = _str(input_mapping.get(key))
+        if value is not None:
+            return _redact_operation_text(value)
+
+    if _operation_kind(request) == "mcp":
+        safe_input = _redacted_json_value(input_mapping)
+        rendered = json.dumps(
+            safe_input,
+            ensure_ascii=True,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        return f"{tool_name} {rendered}" if rendered != "{}" else tool_name
+
+    scope = _affected_scope(request)
+    return f"{tool_name} {scope}".strip() or tool_name
+
+
+def _operation_kind(request: object) -> str:
+    tool_name = _tool_name(request).lower()
+    if tool_name == "bash" or "shell" in tool_name:
+        return "shell"
+    if tool_name == "mcp" or tool_name.startswith("mcp__"):
+        return "mcp"
+    return "tool"
+
+
+def _redacted_json_value(value: object, *, key: str = "") -> object:
+    if key and _SECRET_KEY_RE.search(key):
+        return "[redacted]"
+    if isinstance(value, Mapping):
+        return {
+            str(child_key): _redacted_json_value(child, key=str(child_key))
+            for child_key, child in value.items()
+        }
+    if isinstance(value, list | tuple):
+        return [_redacted_json_value(child) for child in value]
+    if isinstance(value, str):
+        return _redact_operation_text(value)
+    if isinstance(value, bool | int | float) or value is None:
+        return value
+    return str(value)
+
+
+def _redact_operation_text(value: str) -> str:
+    text = value.replace("\x00", "")
+    text = _AUTHORIZATION_RE.sub("Authorization=[redacted]", text)
+    text = _SECRET_ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}=[redacted]", text)
+    return _BEARER_RE.sub("Bearer [redacted]", text)
+
+
 def _choice(value: object) -> str:
     choice = (_str(value) or "").strip().lower()
     normalized = _CHOICE_ALIASES.get(choice)
@@ -574,4 +664,4 @@ def _bounded(value: str) -> str:
     return squashed[: _TEXT_LIMIT - 3] + "..."
 
 
-__all__ = ["GatewayPermissionBridge"]
+__all__ = ["APPROVAL_OPERATION_MAX_CHARS", "GatewayPermissionBridge"]

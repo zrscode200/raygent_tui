@@ -802,7 +802,8 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           choices,
           command: String(ev.payload.command ?? ''),
           description,
-          requestId: ev.payload.request_id ? String(ev.payload.request_id) : undefined
+          requestId: ev.payload.request_id ? String(ev.payload.request_id) : undefined,
+          sessionId: ev.session_id ? String(ev.session_id) : undefined
         }
 
         patchOverlayState(state => {

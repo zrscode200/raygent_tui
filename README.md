@@ -135,9 +135,11 @@ transcript-hydration arc:
   recovery, and `session.delete` only removes non-live catalog rows.
 - For tool-enabled runtime profiles, the gateway installs a Raygent
   `PermissionHandler`-compatible approval bridge and the UI carries
-  `approval.request` request ids back through `approval.respond`. This resolves
-  current-request allow/deny prompts without persistent rule mutation or an
-  exposed `bypassPermissions` path.
+  `approval.request` request and session ids back through `approval.respond`.
+  Prompts show the authoritative Bash command or MCP operation with secret
+  values redacted. Operations above 4096 characters are denied instead of
+  being approved from a truncated preview, and a response from another session
+  cannot resolve the request.
 - The gateway advertises current rendering capability in `gateway.ready` and
   `gateway.info`. Completed assistant messages, compact-boundary/result status,
   metadata-only/redacted kernel activity, live assistant text deltas, reasoning
@@ -287,17 +289,30 @@ args = ["mcp", "serve"]
 `[session].preset` is the compatibility shorthand for simple preset defaults:
 `minimal`, `chat`, `durable_session`, and `developer`. Legacy stored values
 `long_running_task` and `full_developer` are mapped at read time to
-`durable_session` and acknowledged `developer`, respectively.
+`durable_session` and `developer`, respectively; authority acknowledgements
+must be supplied by the current-session operator flow.
 Workspace MCP server entries are status-parsed first: the current gateway
 reports configured/disabled/failed stdio rows, and acknowledged tool-capable
 sessions can attach live MCP tools through Raygent's MCP catalog-provider seam.
+Repository configuration may request MCP capability but cannot grant executable
+trust. The preset confirmation names the exact configured server set and binds
+the current-session decision to a digest of its commands and arguments; missing
+or stale trust is rejected before process start. MCP subprocesses receive only a
+small non-secret environment allowlist.
 `/reload-mcp` refreshes those rows in the visible session, reports failed
 refreshes as failed, redacts common local paths and secret forms before
-truncation, and bounds stdio requests with a whole-request deadline.
+truncation, and uses newline-delimited UTF-8 JSON-RPC. One deadline covers
+process start, initialize, write, read, tool call, and close (8 seconds by
+default, configured values capped at 60 seconds); messages are capped at 8 MiB
+and process groups are terminated on failure or cancellation.
+Stdio MCP process launch currently fails closed on Windows until equivalent
+Job Object process-tree cleanup is available.
 
 For structured Raygent preset specs, use a top-level `[preset]` table. This
-table is validated through the Raygent kernel's preset-spec helper and can be
-used for acknowledged `full_agent` workspace defaults:
+table is validated through the Raygent kernel's preset-spec helper. Its
+acknowledgements describe requested capability only; executable authority must
+be confirmed explicitly for the current session. A repository-authored
+`full_agent` default therefore cannot start without a separate operator choice:
 
 ```toml
 [session]

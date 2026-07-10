@@ -34,6 +34,7 @@ from tui_gateway.mcp_gateway import (
     _StdioMcpSession,
     load_mcp_server_configs,
     mcp_status_payload_from_snapshot,
+    mcp_trust_payload,
 )
 
 from tui_gateway.permissions import GatewayPermissionBridge
@@ -335,6 +336,12 @@ def _full_agent_acknowledgements() -> dict[str, dict[str, bool]]:
     acknowledgements = _developer_acknowledgements()["acknowledgements"].copy()
     acknowledgements["full_agent"] = True
     return {"acknowledgements": acknowledgements}
+
+
+def _mcp_trust_digest(root: Path) -> str:
+    payload = mcp_trust_payload(root)
+    assert payload is not None
+    return str(payload["config_digest"])
 
 
 class AbortAwareSlowSession(FakeRaygentSession):
@@ -849,6 +856,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "method": "session.create",
                     "params": {
                         "cwd": str(root),
+                        "mcp_trust_digest": _mcp_trust_digest(root),
                         "preset": "developer",
                         "preset_options": {"mcp": True},
                         "session_id": "mcp-session",
@@ -945,6 +953,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "method": "session.create",
                     "params": {
                         "cwd": str(root),
+                        "mcp_trust_digest": _mcp_trust_digest(root),
                         "preset": "developer",
                         "preset_options": {"mcp": True},
                         "session_id": "mcp-session",
@@ -976,6 +985,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                         "Authorization: Bearer AUTH123 token=SECRET123 bearer PLAIN456 "
                         "OPENAI_API_KEY=OPENAI123 GITHUB_TOKEN=GITHUB123 "
                         "AWS_SECRET_ACCESS_KEY=AWS123 ANTHROPIC_API_KEY=ANTHROPIC123 "
+                        "token=\"alpha beta gamma\" /workspace/project/key /opt/app/config "
                         "/home/alice/.raygent ~/.raygent/.env C:/Users/Alice/key.txt "
                         "/Users/alice/key.txt"
                     ),
@@ -1005,6 +1015,9 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertNotIn("GITHUB123", warning)
         self.assertNotIn("AWS123", warning)
         self.assertNotIn("ANTHROPIC123", warning)
+        self.assertNotIn("alpha beta gamma", warning)
+        self.assertNotIn("/workspace/project", warning)
+        self.assertNotIn("/opt/app", warning)
         self.assertNotIn("/home/alice", warning)
         self.assertNotIn("~/.raygent", warning)
         self.assertNotIn("C:/Users/Alice", warning)
@@ -1121,6 +1134,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             request_timeout_s=0.01,
         )
         session._next_id = 1
+        session._timeout = 0.01
         reads = 0
 
         async def fake_write(_payload: Mapping[str, object]) -> None:
@@ -1135,8 +1149,12 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         session._write = fake_write  # type: ignore[method-assign]
         session._read = fake_read  # type: ignore[method-assign]
 
-        with self.assertRaisesRegex(TimeoutError, "MCP request timed out"):
-            asyncio.run(session.request("tools/list", {}))
+        async def run() -> None:
+            session._deadline = asyncio.get_running_loop().time() + 0.01
+            with self.assertRaisesRegex(TimeoutError, "MCP request timed out"):
+                await session.request("tools/list", {})
+
+        asyncio.run(run())
 
         self.assertGreater(reads, 1)
 
@@ -1175,6 +1193,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "method": "session.create",
                     "params": {
                         "cwd": str(root),
+                        "mcp_trust_digest": _mcp_trust_digest(root),
                         "preset": "developer",
                         "preset_options": {"mcp": True},
                         "session_id": "mcp-provider-session",
@@ -1325,7 +1344,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 model = "deepseek-v4-pro"
 
                 [preset]
-                base = "full_agent"
+                base = "developer"
                 overlays = ["session_index"]
                 prompt_fragment = "Persist useful local facts."
                 disable_prompt_fragment = true
@@ -1335,7 +1354,6 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 enable_compaction = false
 
                 [preset.acknowledgements]
-                full_agent = true
                 filesystem_mutation = true
                 shell = true
                 agents = true
@@ -1363,17 +1381,17 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             )
 
         self.assertEqual(captured["model"], "deepseek-v4-pro")
-        self.assertEqual(captured["preset"], "full_agent")
+        self.assertEqual(captured["preset"], "developer")
         self.assertEqual(captured["overlays"], ("session_index",))
-        self.assertIs(captured["permission_handler"], bridge)
+        self.assertNotIn("permission_handler", captured)
         self.assertEqual(
             provider_specs,
             ["raygent_tui.providers.deepseek:build_provider"],
         )
         preset_options = captured["preset_options"]
         acknowledgements = getattr(preset_options, "acknowledgements")
-        for key in _full_agent_acknowledgements()["acknowledgements"]:
-            self.assertTrue(getattr(acknowledgements, key))
+        for key in _developer_acknowledgements()["acknowledgements"]:
+            self.assertFalse(getattr(acknowledgements, key))
         self.assertEqual(getattr(preset_options, "prompt_fragment"), "Persist useful local facts.")
         self.assertTrue(getattr(preset_options, "disable_prompt_fragment"))
         self.assertFalse(getattr(preset_options, "enable_session_index"))
@@ -1381,7 +1399,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertFalse(getattr(preset_options, "enable_runtime_tasks"))
         self.assertFalse(getattr(preset_options, "enable_compaction"))
         info = response["result"]["info"]
-        self.assertEqual(info["runtime_profile"]["preset"], "full_agent")
+        self.assertEqual(info["runtime_profile"]["preset"], "developer")
         self.assertFalse(info["runtime_profile"]["preset_options"]["enable_runtime_tasks"])
         self.assertNotIn("Persist useful local facts", json.dumps(info["workspace_profile"]))
         self.assertTrue(
@@ -1549,7 +1567,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(calls, 0)
         self.assertEqual(provider_calls, 0)
         self.assertEqual(response["error"]["code"], -32602)
-        self.assertIn("requires a permission handler", response["error"]["message"])
+        self.assertIn("requires acknowledgements", response["error"]["message"])
 
     def test_session_create_explicit_runtime_wins_over_workspace_preset_default(self) -> None:
         captured: dict[str, Any] = {}
@@ -4599,7 +4617,11 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 self.assertEqual(approval["params"]["session_id"], "session-permission")
                 self.assertEqual(payload["request_id"], "tool-use-1")
                 server._permission_bridge.respond(
-                    {"request_id": "tool-use-1", "choice": "deny"}
+                    {
+                        "request_id": "tool-use-1",
+                        "choice": "deny",
+                        "session_id": "session-permission",
+                    }
                 )
                 await ask_task
             finally:
@@ -4954,8 +4976,20 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             self.assertEqual(request_ids[0], "tool-use-1")
             self.assertNotEqual(request_ids[1], "tool-use-1")
 
-            bridge.respond({"choice": "deny", "request_id": request_ids[0]})
-            bridge.respond({"choice": "deny", "request_id": request_ids[1]})
+            bridge.respond(
+                {
+                    "choice": "deny",
+                    "request_id": request_ids[0],
+                    "session_id": "session-permission",
+                }
+            )
+            bridge.respond(
+                {
+                    "choice": "deny",
+                    "request_id": request_ids[1],
+                    "session_id": "session-permission",
+                }
+            )
             decisions = await asyncio.gather(first, second)
             self.assertEqual([getattr(decision, "behavior", None) for decision in decisions], ["deny", "deny"])
 
@@ -7766,25 +7800,15 @@ import sys
 
 
 def read_message():
-    headers = {}
-    while True:
-        line = sys.stdin.buffer.readline()
-        if not line:
-            return None
-        stripped = line.strip()
-        if not stripped:
-            break
-        key, value = stripped.split(b":", 1)
-        headers[key.decode("ascii").lower()] = value.decode("ascii").strip()
-    length = int(headers.get("content-length", "0"))
-    if length <= 0:
+    line = sys.stdin.buffer.readline()
+    if not line:
         return None
-    return json.loads(sys.stdin.buffer.read(length).decode("utf-8"))
+    return json.loads(line.decode("utf-8"))
 
 
 def write_message(message):
     body = json.dumps(message, separators=(",", ":")).encode("utf-8")
-    sys.stdout.buffer.write(b"Content-Length: " + str(len(body)).encode("ascii") + b"\\r\\n\\r\\n" + body)
+    sys.stdout.buffer.write(body + b"\\n")
     sys.stdout.buffer.flush()
 
 
@@ -7817,25 +7841,15 @@ import sys
 
 
 def read_message():
-    headers = {}
-    while True:
-        line = sys.stdin.buffer.readline()
-        if not line:
-            return None
-        stripped = line.strip()
-        if not stripped:
-            break
-        key, value = stripped.split(b":", 1)
-        headers[key.decode("ascii").lower()] = value.decode("ascii").strip()
-    length = int(headers.get("content-length", "0"))
-    if length <= 0:
+    line = sys.stdin.buffer.readline()
+    if not line:
         return None
-    return json.loads(sys.stdin.buffer.read(length).decode("utf-8"))
+    return json.loads(line.decode("utf-8"))
 
 
 def write_message(message):
     body = json.dumps(message, separators=(",", ":")).encode("utf-8")
-    sys.stdout.buffer.write(b"Content-Length: " + str(len(body)).encode("ascii") + b"\\r\\n\\r\\n" + body)
+    sys.stdout.buffer.write(body + b"\\n")
     sys.stdout.buffer.flush()
 
 

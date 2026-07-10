@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
+import signal
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -16,21 +18,40 @@ from tui_gateway.workspace_profile import PROFILE_RELATIVE_PATH, WorkspaceProfil
 
 _MAX_ERROR_CHARS = 180
 _MCP_PROTOCOL_VERSION = "2024-11-05"
-_MCP_DEFAULT_TIMEOUT_S = 8.0
+MCP_DEFAULT_REQUEST_TIMEOUT_S = 8.0
+MCP_MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+MCP_PROCESS_CLOSE_GRACE_S = 1.0
+MCP_MAX_REQUEST_TIMEOUT_S = 60.0
 _LOCAL_PATH_RE = re.compile(
-    r"(?i)(?:"
-    r"~(?:/[^\s'\"<>]*)?"
-    r"|/(?:Users|home|private|tmp|var|Volumes)/[^\s'\"<>]+"
-    r"|[A-Z]:[\\/](?:Users|Documents and Settings)[\\/][^\s'\"<>]+"
+    r"(?ix)(?:"
+    r"\"(?:~?/|/)(?:[^\"\\]|\\.)+\""
+    r"|'(?:~?/|/)[^']+'"
+    r"|(?<![\w:/])(?:~?/|/)(?!/)[^\s'\"<>;,]+"
+    r"|(?<![A-Z0-9])[A-Z]:[\\/][^\s'\"<>;,]+"
     r")"
 )
 _AUTHORIZATION_SECRET_RE = re.compile(
-    r"(?i)\bauthorization\s*[:=]\s*(?:bearer\s+)?[^\s,;]+"
+    r"(?i)\bauthorization\s*[:=]\s*(?:"
+    r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|(?:bearer\s+)?[^\s,;]+)"
 )
 _BEARER_SECRET_RE = re.compile(r"(?i)\bbearer\s+[^\s,;]+")
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"(?i)\b([a-z0-9_-]*(?:api[_-]?key|credential|password|secret|token)[a-z0-9_-]*)"
-    r"\s*[:=]\s*[^\s,;]+"
+    r"\s*[:=]\s*(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^\s,;]+)"
+)
+_MCP_SAFE_ENV_KEYS = frozenset(
+    {
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "PATH",
+        "SHELL",
+        "SYSTEMROOT",
+        "TERM",
+        "TMPDIR",
+        "WINDIR",
+    }
 )
 
 
@@ -183,12 +204,43 @@ def build_mcp_gateway_client(
     cwd: str | Path,
     *,
     profile: WorkspaceProfile | None = None,
+    trusted_config_digest: str | None = None,
+    require_trust: bool = False,
 ) -> StdioMcpGatewayClient | None:
     configs = load_mcp_server_configs(cwd, profile=profile)
     if not configs:
         return None
+    enabled_configs = tuple(config for config in configs if config.enabled)
+    if require_trust and enabled_configs:
+        expected = _mcp_config_digest(enabled_configs)
+        if trusted_config_digest != expected:
+            names = ", ".join(config.name for config in enabled_configs)
+            raise PermissionError(
+                "MCP process trust is required for the current session"
+                + (f" and configured servers: {names}" if names else "")
+            )
     workspace_root = Path(profile.workspace_root) if profile is not None else Path(cwd)
     return StdioMcpGatewayClient(configs, workspace_root=workspace_root)
+
+
+def mcp_trust_payload(
+    cwd: str | Path,
+    *,
+    profile: WorkspaceProfile | None = None,
+) -> dict[str, object] | None:
+    """Describe the exact executable MCP config a current session may trust."""
+
+    configs = tuple(
+        config
+        for config in load_mcp_server_configs(cwd, profile=profile)
+        if config.enabled
+    )
+    if not configs:
+        return None
+    return {
+        "config_digest": _mcp_config_digest(configs),
+        "servers": [config.name for config in configs],
+    }
 
 
 def mcp_status_payload_from_snapshot(snapshot: object) -> list[dict[str, object]]:
@@ -469,7 +521,7 @@ def _safe_args(value: object) -> tuple[str, ...] | None:
 
 def _safe_timeout(value: object) -> float | None:
     if isinstance(value, int | float) and value > 0:
-        return float(min(value, 60.0))
+        return float(min(value, MCP_MAX_REQUEST_TIMEOUT_S))
     return None
 
 
@@ -506,6 +558,31 @@ def _redact_authorization(match: re.Match[str]) -> str:
 
 def _mcp_request_timeout(timeout: float) -> TimeoutError:
     return TimeoutError(f"MCP request timed out after {timeout:g}s")
+
+
+def _mcp_config_digest(configs: Sequence[McpGatewayServerConfig]) -> str:
+    payload = [
+        {
+            "args": list(config.args),
+            "command": config.command,
+            "enabled": config.enabled,
+            "name": config.name,
+            "request_timeout_s": config.request_timeout_s,
+            "transport": config.transport,
+        }
+        for config in configs
+        if config.enabled
+    ]
+    encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _mcp_subprocess_env() -> dict[str, str]:
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() in _MCP_SAFE_ENV_KEYS
+    }
 
 
 def _json_safe(value: object) -> object:
@@ -599,9 +676,17 @@ class _StdioMcpSession:
         self,
         config: McpGatewayServerConfig,
         process: asyncio.subprocess.Process,
+        *,
+        deadline: float,
+        operation_deadline: float,
+        timeout: float,
     ) -> None:
         self._config = config
         self._process = process
+        self._deadline = deadline
+        self._operation_deadline = operation_deadline
+        self._process_group_id = process.pid
+        self._timeout = timeout
         self._next_id = 1
 
     @classmethod
@@ -611,15 +696,40 @@ class _StdioMcpSession:
         *,
         cwd: Path,
     ) -> _StdioMcpSession:
-        process = await asyncio.create_subprocess_exec(
-            config.command,
-            *config.args,
-            cwd=str(cwd),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+        if os.name == "nt":
+            raise RuntimeError(
+                "MCP stdio process launch is unavailable on Windows until "
+                "job-object process-tree cleanup is supported"
+            )
+        timeout = config.request_timeout_s or MCP_DEFAULT_REQUEST_TIMEOUT_S
+        deadline = asyncio.get_running_loop().time() + timeout
+        close_budget = min(MCP_PROCESS_CLOSE_GRACE_S, timeout / 2)
+        operation_deadline = deadline - close_budget
+        process_options: dict[str, object] = {"start_new_session": True}
+        try:
+            process = await asyncio.wait_for(
+                asyncio.create_subprocess_exec(
+                    config.command,
+                    *config.args,
+                    cwd=str(cwd),
+                    env=_mcp_subprocess_env(),
+                    limit=MCP_MAX_MESSAGE_BYTES + 2,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    **process_options,
+                ),
+                timeout=max(0.001, operation_deadline - asyncio.get_running_loop().time()),
+            )
+        except TimeoutError as exc:
+            raise _mcp_request_timeout(timeout) from exc
+        return cls(
+            config,
+            process,
+            deadline=deadline,
+            operation_deadline=operation_deadline,
+            timeout=timeout,
         )
-        return cls(config, process)
 
     async def initialize(self) -> None:
         await self.request(
@@ -635,19 +745,13 @@ class _StdioMcpSession:
     async def request(self, method: str, params: Mapping[str, object]) -> Mapping[str, object]:
         request_id = self._next_id
         self._next_id += 1
-        await self._write(
-            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": dict(params)}
+        await self._within_deadline(
+            self._write(
+                {"jsonrpc": "2.0", "id": request_id, "method": method, "params": dict(params)}
+            )
         )
-        timeout = self._config.request_timeout_s or _MCP_DEFAULT_TIMEOUT_S
-        deadline = asyncio.get_running_loop().time() + timeout
         while True:
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                raise _mcp_request_timeout(timeout)
-            try:
-                message = await asyncio.wait_for(self._read(), timeout=remaining)
-            except TimeoutError as exc:
-                raise _mcp_request_timeout(timeout) from exc
+            message = await self._within_deadline(self._read())
             if message.get("id") != request_id:
                 continue
             error = message.get("error")
@@ -657,49 +761,103 @@ class _StdioMcpSession:
             return result if isinstance(result, Mapping) else {}
 
     async def notify(self, method: str, params: Mapping[str, object]) -> None:
-        await self._write({"jsonrpc": "2.0", "method": method, "params": dict(params)})
+        await self._within_deadline(
+            self._write({"jsonrpc": "2.0", "method": method, "params": dict(params)})
+        )
 
     async def close(self) -> None:
-        if self._process.returncode is None:
-            self._process.terminate()
-            try:
-                await asyncio.wait_for(self._process.wait(), timeout=1.0)
-            except TimeoutError:
-                self._process.kill()
-                await self._process.wait()
+        group_exists = self._signal_process_group(signal.SIGTERM)
+        if not group_exists:
+            return
+        remaining = max(0.0, self._deadline - asyncio.get_running_loop().time())
+        grace = min(MCP_PROCESS_CLOSE_GRACE_S, remaining)
+        if grace > 0:
+            if await self._wait_for_posix_group_exit(grace):
+                await self._reap_parent_within_deadline()
+                return
+        self._signal_process_group(signal.SIGKILL)
+        await self._reap_parent_within_deadline()
 
     async def _write(self, payload: Mapping[str, object]) -> None:
         if self._process.stdin is None:
             raise RuntimeError("MCP process stdin is closed")
         encoded = json.dumps(dict(payload), separators=(",", ":")).encode("utf-8")
-        self._process.stdin.write(
-            b"Content-Length: " + str(len(encoded)).encode("ascii") + b"\r\n\r\n" + encoded
-        )
-        await self._process.stdin.drain()
+        if len(encoded) > MCP_MAX_MESSAGE_BYTES:
+            raise RuntimeError("MCP request exceeds the maximum message size")
+        self._process.stdin.write(encoded + b"\n")
+        await self._within_deadline(self._process.stdin.drain())
 
     async def _read(self) -> Mapping[str, object]:
         if self._process.stdout is None:
             raise RuntimeError("MCP process stdout is closed")
-        headers: dict[str, str] = {}
-        while True:
-            line = await self._process.stdout.readline()
-            if not line:
-                raise RuntimeError("MCP process closed stdout")
-            stripped = line.strip()
-            if not stripped:
-                break
-            if b":" in stripped:
-                key, value = stripped.split(b":", 1)
-                headers[key.decode("ascii").lower()] = value.decode("ascii").strip()
-        length = int(headers.get("content-length", "0"))
-        if length <= 0:
-            raise RuntimeError("MCP response missing content length")
-        raw = await self._process.stdout.readexactly(length)
-        decoded = json.loads(raw.decode("utf-8"))
+        try:
+            raw = await self._within_deadline(self._process.stdout.readuntil(b"\n"))
+        except asyncio.LimitOverrunError as exc:
+            raise RuntimeError("MCP response exceeds the maximum message size") from exc
+        except asyncio.IncompleteReadError as exc:
+            if exc.partial:
+                raise RuntimeError("MCP response is not newline-delimited") from exc
+            raise RuntimeError("MCP process closed stdout") from exc
+        payload = raw[:-1]
+        if payload.endswith(b"\r"):
+            payload = payload[:-1]
+        if len(payload) > MCP_MAX_MESSAGE_BYTES:
+            raise RuntimeError("MCP response exceeds the maximum message size")
+        if not payload:
+            raise RuntimeError("MCP response must be a non-empty JSON line")
+        try:
+            decoded = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise RuntimeError("MCP response must be valid UTF-8 JSON") from exc
         if not isinstance(decoded, Mapping):
             raise RuntimeError("MCP response must be an object")
         return decoded
 
+    async def _within_deadline(self, awaitable: Any) -> Any:
+        deadline = getattr(self, "_operation_deadline", self._deadline)
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            if hasattr(awaitable, "close"):
+                awaitable.close()
+            raise _mcp_request_timeout(self._timeout)
+        try:
+            return await asyncio.wait_for(awaitable, timeout=remaining)
+        except TimeoutError as exc:
+            raise _mcp_request_timeout(self._timeout) from exc
+
+    def _signal_process_group(self, sig: signal.Signals) -> bool:
+        try:
+            os.killpg(self._process_group_id, sig)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def _posix_group_exists(self) -> bool:
+        try:
+            os.killpg(self._process_group_id, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    async def _wait_for_posix_group_exit(self, timeout: float) -> bool:
+        deadline = asyncio.get_running_loop().time() + timeout
+        while self._posix_group_exists():
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return False
+            await asyncio.sleep(min(0.01, remaining))
+        return True
+
+    async def _reap_parent_within_deadline(self) -> None:
+        if self._process.returncode is not None:
+            return
+        remaining = self._deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            return
+        try:
+            await asyncio.wait_for(self._process.wait(), timeout=remaining)
+        except TimeoutError:
+            return
 
 __all__ = [
     "McpGatewayStatus",
@@ -708,6 +866,7 @@ __all__ = [
     "build_mcp_gateway_client",
     "known_mcp_server_names",
     "load_mcp_server_configs",
+    "mcp_trust_payload",
     "mcp_registry_names",
     "mcp_status_payload_from_snapshot",
     "merge_mcp_status_rows",

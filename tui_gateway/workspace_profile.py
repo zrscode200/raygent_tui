@@ -612,6 +612,8 @@ def _public_session_defaults(defaults: Mapping[str, object]) -> dict[str, object
                 safe_options["prompt_fragment_present"] = True
             elif key_text == "memory_dir":
                 safe_options["memory_dir_present"] = True
+            elif key_text == "acknowledgements" and isinstance(value, Mapping):
+                safe_options["requested_acknowledgements"] = dict(value)
             elif isinstance(value, Mapping):
                 safe_options[key_text] = dict(value)
             else:

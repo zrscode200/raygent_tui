@@ -1197,6 +1197,7 @@ describe('createGatewayEventHandler', () => {
         description: 'write request',
         request_id: 'approval-3'
       },
+      session_id: 'session-a',
       type: 'approval.request'
     } as any)
     onEvent({
@@ -1205,6 +1206,7 @@ describe('createGatewayEventHandler', () => {
         description: 'shell request',
         request_id: 'approval-4'
       },
+      session_id: 'session-b',
       type: 'approval.request'
     } as any)
 
@@ -1220,13 +1222,15 @@ describe('createGatewayEventHandler', () => {
         }
       ],
       queueDepth: 1,
-      requestId: 'approval-3'
+      requestId: 'approval-3',
+      sessionId: 'session-a'
     })
     expect(getOverlayState().approvalQueue).toMatchObject([
       {
         command: 'Bash npm test',
         description: 'shell request',
-        requestId: 'approval-4'
+        requestId: 'approval-4',
+        sessionId: 'session-b'
       }
     ])
   })

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   applyVoiceRecordResponse,
+  approvalDenyParams,
   hasComposerText,
   handleIdleHotkeyExit,
   isComposerInteractionActive,
@@ -10,6 +11,18 @@ import {
   shouldAllowQueueEditDelete,
   shouldFallThroughForScroll
 } from '../app/useInputHandlers.js'
+
+describe('approval Ctrl+C routing', () => {
+  it('denies through the approval originating session after a session switch', () => {
+    expect(
+      approvalDenyParams({ requestId: 'approval-1', sessionId: 'origin-session' })
+    ).toEqual({
+      choice: 'deny',
+      request_id: 'approval-1',
+      session_id: 'origin-session'
+    })
+  })
+})
 
 const baseKey = {
   downArrow: false,

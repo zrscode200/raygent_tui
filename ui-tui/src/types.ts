@@ -99,6 +99,7 @@ export interface ApprovalReq {
   description: string
   queueDepth?: number
   requestId?: string
+  sessionId?: string
 }
 
 export interface ApprovalChoice {

@@ -12,6 +12,7 @@ from __future__ import annotations
 import concurrent.futures
 import hashlib
 import os
+import re
 import shlex
 import struct
 import tempfile
@@ -74,6 +75,23 @@ _MAX_SLASH_COMPLETIONS = 30
 _MAX_ERROR_MESSAGE_CHARS = 500
 _MAX_DROP_NOTE_CHARS = 1000
 _MAX_PASTE_COLLAPSE_BYTES = 4 * 1024 * 1024
+_LOCAL_ERROR_PATH_RE = re.compile(
+    r"(?ix)(?:"
+    r"\"(?:~?/|/)(?:[^\"\\]|\\.)+\""
+    r"|'(?:~?/|/)[^']+'"
+    r"|(?<![\w:/])(?:~?/|/)(?!/)[^\s'\"<>;,]+"
+    r"|(?<![A-Z0-9])[A-Z]:[\\/][^\s'\"<>;,]+"
+    r")"
+)
+_AUTHORIZATION_ERROR_RE = re.compile(
+    r"(?i)\bauthorization\s*[:=]\s*(?:"
+    r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|(?:bearer\s+)?[^\s,;]+)"
+)
+_BEARER_ERROR_RE = re.compile(r"(?i)\bbearer\s+[^\s,;]+")
+_SECRET_ERROR_RE = re.compile(
+    r"(?i)\b([a-z0-9_-]*(?:api[_-]?key|credential|password|secret|token)[a-z0-9_-]*)"
+    r"\s*[:=]\s*(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^\s,;]+)"
+)
 _SUPPORTED_IMAGE_MEDIA = {
     ".gif": "image/gif",
     ".jpeg": "image/jpeg",
@@ -139,7 +157,7 @@ def _error(
     *,
     data: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    error: dict[str, Any] = {"code": code, "message": message}
+    error: dict[str, Any] = {"code": code, "message": _bounded_error_message(message)}
     if data is not None:
         error["data"] = dict(data)
     return {"jsonrpc": "2.0", "error": error, "id": req_id}
@@ -147,6 +165,10 @@ def _error(
 
 def _bounded_error_message(message: object, *, fallback: str = "request failed") -> str:
     text = str(message or fallback).replace("\x00", "").strip() or fallback
+    text = _AUTHORIZATION_ERROR_RE.sub("Authorization=[redacted]", text)
+    text = _BEARER_ERROR_RE.sub("Bearer [redacted]", text)
+    text = _SECRET_ERROR_RE.sub(lambda match: f"{match.group(1)}=[redacted]", text)
+    text = _LOCAL_ERROR_PATH_RE.sub("[path]", text)
     return text if len(text) <= _MAX_ERROR_MESSAGE_CHARS else f"{text[: _MAX_ERROR_MESSAGE_CHARS - 1]}…"
 
 
@@ -782,10 +804,10 @@ class GatewayServer:
                 return response
             except _SESSION_BUSY_ERROR_TYPES as exc:
                 busy_rejected = True
-                self._emit("error", {"message": str(exc)})
+                self._emit("error", {"message": _bounded_error_message(exc)})
                 raise
             except Exception as exc:
-                self._emit("error", {"message": str(exc)})
+                self._emit("error", {"message": _bounded_error_message(exc)})
                 raise
             finally:
                 if not busy_rejected:

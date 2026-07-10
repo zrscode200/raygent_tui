@@ -12,10 +12,13 @@ import type { Theme } from '../theme.js'
 import { OverlayHint, useOverlayKeys, windowItems } from './overlayControls.js'
 
 const VISIBLE = 12
+const MCP_REVIEW_VISIBLE = 8
 const MIN_WIDTH = 40
 const MAX_WIDTH = 90
 
 type Stage = 'preset' | 'provider' | 'model'
+
+export const mcpTrustReviewComplete = (reviewed: number, servers: readonly string[]) => reviewed >= servers.length
 
 export interface RaygentPresetChoice {
   acknowledgementText?: string
@@ -24,6 +27,7 @@ export interface RaygentPresetChoice {
   flags: string
   id: string
   label: string
+  mcpServers?: string[]
   requiresAcknowledgement?: boolean
 }
 
@@ -149,10 +153,36 @@ export const presetChoiceFromDescriptor = (descriptor: RaygentPresetDescriptor):
   }
 }
 
-export const presetChoicesFromDescriptors = (descriptors?: readonly RaygentPresetDescriptor[]) => {
+const withMcpTrust = (
+  choice: RaygentPresetChoice,
+  trust?: ModelOptionsResponse['mcp_trust']
+): RaygentPresetChoice => {
+  if (!trust?.config_digest || !choice.flags.includes('--ack mcp')) {
+    return choice
+  }
+
+  const acknowledgementText = [
+    choice.acknowledgementText,
+    'Review every configured MCP server below before granting executable trust for this session.'
+  ]
+    .filter(Boolean)
+    .join(' ')
+
+  return {
+    ...choice,
+    acknowledgementText,
+    flags: `${choice.flags} --mcp-trust ${trust.config_digest}`,
+    mcpServers: [...trust.servers]
+  }
+}
+
+export const presetChoicesFromDescriptors = (
+  descriptors?: readonly RaygentPresetDescriptor[],
+  mcpTrust?: ModelOptionsResponse['mcp_trust']
+) => {
   const choices = (descriptors ?? []).map(presetChoiceFromDescriptor)
 
-  return choices.length ? choices : RAYGENT_PRESET_CHOICES
+  return (choices.length ? choices : RAYGENT_PRESET_CHOICES).map(choice => withMcpTrust(choice, mcpTrust))
 }
 
 export const presetRequiresAcknowledgement = (choice?: null | RaygentPresetChoice) =>
@@ -262,6 +292,8 @@ export function ModelPicker({
   const [modelIdx, setModelIdx] = useState(0)
   const [presetIdx, setPresetIdx] = useState(0)
   const [acknowledgingPresetId, setAcknowledgingPresetId] = useState('')
+  const [mcpReviewOffset, setMcpReviewOffset] = useState(0)
+  const [reviewedMcpServers, setReviewedMcpServers] = useState(0)
   const [selectedModel, setSelectedModel] = useState('')
   const [stage, setStage] = useState<Stage>('provider')
   // Type-to-filter query, scoped per stage (cleared on stage change).
@@ -288,7 +320,7 @@ export function ModelPicker({
 
         const next = r.providers ?? []
         setProviders(next)
-        setPresets(presetChoicesFromDescriptors(r.presets))
+        setPresets(presetChoicesFromDescriptors(r.presets, r.mcp_trust))
         const nextCurrentModel = String(r.model ?? '')
 
         setCurrentModel(nextCurrentModel)
@@ -362,6 +394,8 @@ export function ModelPicker({
 
   useEffect(() => {
     setAcknowledgingPresetId('')
+    setMcpReviewOffset(0)
+    setReviewedMcpServers(0)
   }, [presetIdx, stage])
 
   const back = () => {
@@ -419,6 +453,27 @@ export function ModelPicker({
       return
     }
 
+    if (stage === 'preset' && acknowledgingPresetId === presets[presetIdx]?.id) {
+      const servers = presets[presetIdx]?.mcpServers ?? []
+      const maxOffset = Math.max(0, servers.length - MCP_REVIEW_VISIBLE)
+
+      if (key.pageUp) {
+        setMcpReviewOffset(offset => Math.max(0, offset - MCP_REVIEW_VISIBLE))
+        return
+      }
+
+      if (key.pageDown) {
+        setMcpReviewOffset(offset => {
+          const next = Math.min(maxOffset, offset + MCP_REVIEW_VISIBLE)
+          setReviewedMcpServers(reviewed =>
+            Math.max(reviewed, Math.min(servers.length, next + MCP_REVIEW_VISIBLE))
+          )
+          return next
+        })
+        return
+      }
+    }
+
     const count =
       stage === 'provider'
         ? filteredProviderRows.length
@@ -468,7 +523,13 @@ export function ModelPicker({
 
         if (presetRequiresAcknowledgement(choice) && acknowledgingPresetId !== choice?.id) {
           setAcknowledgingPresetId(choice?.id ?? '')
+          setMcpReviewOffset(0)
+          setReviewedMcpServers(Math.min(MCP_REVIEW_VISIBLE, choice?.mcpServers?.length ?? 0))
 
+          return
+        }
+
+        if (!mcpTrustReviewComplete(reviewedMcpServers, choice?.mcpServers ?? [])) {
           return
         }
 
@@ -638,6 +699,9 @@ export function ModelPicker({
     const { items, offset } = windowItems(presetRows, presetIdx, VISIBLE)
     const selectedPreset = presets[presetIdx]
     const acknowledging = presetRequiresAcknowledgement(selectedPreset) && acknowledgingPresetId === selectedPreset?.id
+    const mcpServers = selectedPreset?.mcpServers ?? []
+    const visibleMcpServers = mcpServers.slice(mcpReviewOffset, mcpReviewOffset + MCP_REVIEW_VISIBLE)
+    const mcpReviewComplete = mcpTrustReviewComplete(reviewedMcpServers, mcpServers)
 
     return (
       <Box flexDirection="column" width={width}>
@@ -648,7 +712,7 @@ export function ModelPicker({
         <Text color={t.color.muted} wrap="truncate-end">
           {presetOnly ? 'new runtime boundary · Esc close' : `${selectedModel || '(unknown model)'} · Esc back`}
         </Text>
-        <Text color={t.color.label} wrap="truncate-end">
+        <Text color={t.color.label} wrap="wrap">
           {acknowledging
             ? selectedPreset?.acknowledgementText || presetAcknowledgementText
             : selectedPreset?.disabledReason
@@ -657,11 +721,22 @@ export function ModelPicker({
                 ? 'Raygent-owned construction profile for a new runtime boundary'
                 : 'Raygent-owned construction profile for the new session'}
         </Text>
-        <Text color={t.color.muted} wrap="truncate-end">
-          {offset > 0 ? ` ↑ ${offset} more` : ' '}
-        </Text>
-
-        {Array.from({ length: VISIBLE }, (_, i) => {
+        {acknowledging && mcpServers.length ? (
+          <Box flexDirection="column">
+            <Text color={t.color.muted}>
+              MCP servers {mcpReviewOffset + 1}-{Math.min(mcpServers.length, mcpReviewOffset + visibleMcpServers.length)} of{' '}
+              {mcpServers.length} · PgUp/PgDn review
+            </Text>
+            {visibleMcpServers.map((name, index) => (
+              <Text color={t.color.text} key={`${mcpReviewOffset + index}:${name}`} wrap="wrap">
+                {mcpReviewOffset + index + 1}. {name}
+              </Text>
+            ))}
+            {!mcpReviewComplete ? (
+              <Text color={t.color.label}>Review every MCP server page before Enter can grant trust.</Text>
+            ) : null}
+          </Box>
+        ) : Array.from({ length: VISIBLE }, (_, i) => {
           const row = items[i]
           const idx = offset + i
 
@@ -683,16 +758,20 @@ export function ModelPicker({
           )
         })}
 
-        <Text color={t.color.muted} wrap="truncate-end">
-          {offset + VISIBLE < presetRows.length ? ` ↓ ${presetRows.length - offset - VISIBLE} more` : ' '}
-        </Text>
+        {!acknowledging ? (
+          <Text color={t.color.muted} wrap="truncate-end">
+            {offset + VISIBLE < presetRows.length ? ` ↓ ${presetRows.length - offset - VISIBLE} more` : ' '}
+          </Text>
+        ) : null}
 
         <Text color={t.color.muted} wrap="truncate-end">
           preset: {runtimeProfileLabelFromArg(presets[presetIdx]?.flags ?? '')}
         </Text>
         <OverlayHint t={t}>
           {acknowledging
-            ? 'Enter acknowledge · Esc back · q close'
+            ? mcpReviewComplete
+              ? 'Enter acknowledge · PgUp/PgDn review · Esc back'
+              : 'PgUp/PgDn review all servers · Esc back'
             : presetOnly
               ? '↑/↓ select · Enter switch preset · Esc/q close'
               : '↑/↓ select · Enter start preset · Esc back · q close'}

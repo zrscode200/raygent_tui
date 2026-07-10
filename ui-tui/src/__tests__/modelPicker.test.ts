@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   RAYGENT_PRESET_CHOICES,
+  mcpTrustReviewComplete,
   modelPickerSelectionValue,
   presetChoiceFromDescriptor,
   presetChoicesFromDescriptors,
@@ -120,6 +121,29 @@ describe('model picker helpers', () => {
     expect(choices[3]?.detail).toContain('1 required wiring')
     expect(choices[3]?.acknowledgementText).toContain('full-agent capability ceiling')
     expect(presetRequiresAcknowledgement(choices[3])).toBe(true)
+  })
+
+  it('names and binds the exact MCP server set in preset confirmation', () => {
+    const digest = 'b'.repeat(64)
+    const [choice] = presetChoicesFromDescriptors(
+      [
+        {
+          create_flags: '--preset developer --ack mcp',
+          id: 'developer',
+          label: 'Developer',
+          requires_acknowledgement: true,
+          source: 'raygent',
+          supported: true
+        }
+      ],
+      { config_digest: digest, servers: ['github', 'docs'] }
+    )
+
+    expect(choice?.flags).toContain(`--mcp-trust ${digest}`)
+    expect(choice?.mcpServers).toEqual(['github', 'docs'])
+    expect(choice?.acknowledgementText).toContain('Review every configured MCP server')
+    expect(mcpTrustReviewComplete(1, choice?.mcpServers ?? [])).toBe(false)
+    expect(mcpTrustReviewComplete(2, choice?.mcpServers ?? [])).toBe(true)
   })
 
   it('marks descriptor presets without create flags as disabled', () => {

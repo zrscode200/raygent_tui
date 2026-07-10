@@ -14,6 +14,7 @@ import type {
 import { isAction, isCopyShortcut, isMac, isVoiceToggleKey } from '../lib/platform.js'
 import { computePrecisionWheelStep, initPrecisionWheel } from '../lib/precisionWheel.js'
 import { computeWheelStep, initWheelAccelForHost } from '../lib/wheelAccel.js'
+import type { ApprovalReq } from '../types.js'
 
 import { getInputSelection } from './inputSelectionStore.js'
 import type { ComposerState, InputHandlerActions, InputHandlerContext, InputHandlerResult } from './interfaces.js'
@@ -44,6 +45,12 @@ export function shouldAllowGlobalActionShortcut(state: ComposerShortcutState): b
 export function shouldAllowQueueEditDelete(state: Pick<ComposerState, 'queueEditIdx'>): boolean {
   return state.queueEditIdx !== null
 }
+
+export const approvalDenyParams = (approval: Pick<ApprovalReq, 'requestId' | 'sessionId'>) => ({
+  choice: 'deny',
+  request_id: approval.requestId,
+  session_id: approval.sessionId
+})
 
 export function handleIdleHotkeyExit(
   actions: Pick<InputHandlerActions, 'die' | 'sys'>,
@@ -163,11 +170,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
     if (overlay.approval) {
       return gateway
-        .rpc<ApprovalRespondResponse>('approval.respond', {
-          choice: 'deny',
-          request_id: overlay.approval.requestId,
-          session_id: getUiState().sid
-        })
+        .rpc<ApprovalRespondResponse>('approval.respond', approvalDenyParams(overlay.approval))
         .then(
           r =>
             r &&

@@ -174,6 +174,25 @@ describe('startPromptLiveSession', () => {
     expect(presetActivityLine(params)).toBe('developer · explicit authority acknowledgements')
   })
 
+  it('carries an exact current-session MCP trust digest', () => {
+    const digest = 'a'.repeat(64)
+
+    expect(
+      promptSessionCreateParamsFromModelArg(
+        `deepseek-v4-flash --preset developer --ack mcp --mcp-trust ${digest}`
+      )
+    ).toMatchObject({
+      mcp_trust_digest: digest,
+      preset: 'developer',
+      preset_options: { acknowledgements: { mcp: true } }
+    })
+    expect(
+      promptSessionCreateParamsFromModelArg(
+        'deepseek-v4-flash --preset developer --ack mcp --mcp-trust stale'
+      )
+    ).not.toHaveProperty('mcp_trust_digest')
+  })
+
   it('parses full-agent preset acknowledgements and memory dir', () => {
     const params = promptSessionCreateParamsFromModelArg(
       [

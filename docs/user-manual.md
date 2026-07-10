@@ -190,17 +190,25 @@ Supported profile keys:
   accepts `name`, `enabled`, `transport = "stdio"`, `command`, and string
   `args`; it exposes configured/disabled/failed status rows, and acknowledged
   tool-capable sessions can attach live MCP tools through Raygent's MCP
-  catalog-provider seam. `/reload-mcp` refreshes visible status rows, reports
-  failed refreshes as failed, redacts common secret/path forms before
-  truncation, and uses a whole-request deadline for stdio requests.
+  catalog-provider seam. Workspace config requests capability but cannot grant
+  executable trust: the preset confirmation names the exact server set for the
+  current session, and stale or missing trust is rejected before launch.
+  `/reload-mcp` refreshes visible status rows, reports failed refreshes as
+  failed, redacts common secret/path forms before truncation, and uses bounded
+  newline-delimited JSON-RPC. The whole lifecycle defaults to 8 seconds (capped
+  at 60 seconds when configured), messages are capped at 8 MiB, subprocesses do
+  not inherit provider credentials, and process groups are cleaned up on exit.
+  Windows stdio MCP launch currently fails closed until equivalent Job Object
+  process-tree cleanup is supported.
 
 Use one runtime-default path: `[session].preset`, structured `[preset]`, or
 manual `[runtime]`. `[preset]` may combine with `[session].provider_profile`
 and `[session].model`, but not with `[session].preset`, `[session].overlays`,
 or `[runtime]`.
 Legacy stored preset values `long_running_task` and `full_developer` are mapped
-at read time to `durable_session` and acknowledged `developer`, respectively,
-with visible workspace-profile warnings.
+at read time to `durable_session` and `developer`, respectively, with visible
+workspace-profile warnings. Authority acknowledgements still require the
+current-session operator flow.
 
 Structured workspace preset example:
 

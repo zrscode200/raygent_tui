@@ -40,6 +40,9 @@ type ApprovalKey = {
 
 type ApprovalAction = { kind: 'choose'; choice: ApprovalChoiceId } | { kind: 'move'; delta: -1 | 1 } | { kind: 'noop' }
 
+export const approvalChoiceIsAvailable = (choice: string, reviewedLines: number, totalLines: number) =>
+  choice.startsWith('deny') || reviewedLines >= totalLines
+
 /**
  * Pure key-dispatch for the approval prompt — exported so the regression
  * matrix (Esc, Ctrl+C-equivalent, number keys, Enter, ↑↓) is testable
@@ -109,15 +112,26 @@ export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptPr
   const [sel, setSel] = useState(0)
   const [feedbackChoice, setFeedbackChoice] = useState<null | ApprovalOption>(null)
   const [feedback, setFeedback] = useState('')
+  const [commandOffset, setCommandOffset] = useState(0)
+  const [reviewedCommandLines, setReviewedCommandLines] = useState(0)
   const options = approvalOptions(req)
   const opts = options.map(o => o.id)
   const requestKey = req.requestId ?? `${req.description}\n${req.command}`
+  // Border + paddingX + inner padding is approximately eight columns.
+  const innerWidth = Math.max(20, cols - 8)
+  const rawLines = req.command
+    .split('\n')
+    .flatMap(line => wrapAnsi(line, innerWidth, { hard: true, trim: false }).split('\n'))
+  const maxCommandOffset = Math.max(0, rawLines.length - CMD_PREVIEW_LINES)
+  const shown = rawLines.slice(commandOffset, commandOffset + CMD_PREVIEW_LINES)
 
   useEffect(() => {
     setSel(0)
     setFeedbackChoice(null)
     setFeedback('')
-  }, [requestKey])
+    setCommandOffset(0)
+    setReviewedCommandLines(Math.min(CMD_PREVIEW_LINES, rawLines.length))
+  }, [innerWidth, rawLines.length, requestKey])
 
   useEffect(() => {
     if (sel >= opts.length) {
@@ -134,9 +148,28 @@ export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptPr
       return
     }
 
+    if (key.pageUp) {
+      setCommandOffset(offset => Math.max(0, offset - CMD_PREVIEW_LINES))
+      return
+    }
+
+    if (key.pageDown) {
+      setCommandOffset(offset => {
+        const next = Math.min(maxCommandOffset, offset + CMD_PREVIEW_LINES)
+        setReviewedCommandLines(reviewed =>
+          Math.max(reviewed, Math.min(rawLines.length, next + CMD_PREVIEW_LINES))
+        )
+        return next
+      })
+      return
+    }
+
     const action = approvalAction(ch, key, sel, opts)
 
     if (action.kind === 'choose') {
+      if (!approvalChoiceIsAvailable(action.choice, reviewedCommandLines, rawLines.length)) {
+        return
+      }
       const selected = options.find(option => option.id === action.choice)
       if (selected?.requiresFeedback) {
         setFeedbackChoice(selected)
@@ -148,13 +181,6 @@ export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptPr
     }
   })
 
-  // Wrap long single-line commands to the panel width instead of clipping the
-  // tail (mirrors the CLI approval panel fix — the full command must be
-  // reviewable before approving). Border + paddingX + inner padding ≈ 8 cols.
-  const innerWidth = Math.max(20, cols - 8)
-  const rawLines = req.command.split('\n').flatMap(line => wrapAnsi(line, innerWidth, { hard: true, trim: false }).split('\n'))
-  const shown = rawLines.slice(0, CMD_PREVIEW_LINES)
-  const overflow = rawLines.length - shown.length
   const submitFeedback = (value: string) => {
     const text = value.trim()
     if (!feedbackChoice || !text) {
@@ -194,12 +220,17 @@ export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptPr
           </Text>
         ))}
 
-        {overflow > 0 ? (
+        {rawLines.length > CMD_PREVIEW_LINES ? (
           <Text color={t.color.muted}>
-            … +{overflow} more line{overflow === 1 ? '' : 's'} (full text above)
+            command lines {commandOffset + 1}-{Math.min(rawLines.length, commandOffset + shown.length)} of {rawLines.length}
+            {' · '}PgUp/PgDn review
           </Text>
         ) : null}
       </Box>
+
+      {reviewedCommandLines < rawLines.length ? (
+        <Text color={t.color.warn}>Review every command page before an allow choice is accepted.</Text>
+      ) : null}
 
       <Text />
 

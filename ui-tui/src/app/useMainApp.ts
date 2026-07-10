@@ -999,7 +999,15 @@ export function useMainApp(gw: GatewayClient) {
 
   const answerApproval = useCallback(
     (choice: string, feedback?: string) =>
-      respondWith('approval.respond', { choice, feedback, request_id: overlay.approval?.requestId, session_id: ui.sid }, () => {
+      respondWith(
+        'approval.respond',
+        {
+          choice,
+          feedback,
+          request_id: overlay.approval?.requestId,
+          session_id: overlay.approval?.sessionId
+        },
+        () => {
         patchOverlayState(state => {
           const [next, ...approvalQueue] = state.approvalQueue
           return {
@@ -1010,8 +1018,9 @@ export function useMainApp(gw: GatewayClient) {
         })
         patchTurnState({ outcome: choice.startsWith('deny') ? 'denied' : `approved (${choice})` })
         patchUiState({ status: 'running…' })
-      }),
-    [overlay.approval?.requestId, respondWith, ui.sid]
+        }
+      ),
+    [overlay.approval?.requestId, overlay.approval?.sessionId, respondWith]
   )
 
   const answerSudo = useCallback(

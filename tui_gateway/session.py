@@ -60,6 +60,7 @@ from tui_gateway.mcp_gateway import (
     mcp_registry_names,
     mcp_status_payload_from_snapshot,
     merge_mcp_status_rows,
+    mcp_trust_payload,
     resolve_mcp_gateway_status,
 )
 from tui_gateway.workspace_capabilities import (
@@ -268,6 +269,7 @@ _SECRET_VALUE_RE = re.compile(
     r"|\bAIza[0-9A-Za-z_-]{20,}\b"
     r")"
 )
+_MCP_TRUST_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
@@ -336,6 +338,7 @@ class GatewaySessionRecord:
     usage_call_count: int = 0
     last_result_subtype: str | None = None
     compressions: int = 0
+    mcp_trust_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -392,6 +395,7 @@ class GatewayPresetProfile:
     enable_compaction: bool = True
     legacy_preset: str | None = None
     mapping_notes: tuple[str, ...] = ()
+    mcp_trust_digest: str | None = None
 
     @property
     def enabled(self) -> bool:
@@ -679,6 +683,7 @@ class GatewaySessionManager:
             last_active_at=now,
             catalog_enabled=requested_cwd is not None,
             checkpoint_service=checkpoint_service,
+            mcp_trust_digest=preset_profile.mcp_trust_digest,
         )
         return record
 
@@ -1084,7 +1089,13 @@ class GatewaySessionManager:
             current_model = record.info.model if record is not None else "raygent-gateway-fake"
             current_profile = record.info.profile_name if record is not None else None
 
-        return {
+        cwd = (
+            record.info.cwd
+            if record is not None and record.info.cwd
+            else _non_empty_str(params.get("cwd")) or str(Path.cwd())
+        )
+        workspace_profile = resolve_workspace_profile(cwd)
+        response: dict[str, Any] = {
             "model": current_model,
             "provider": current_profile or "",
             "providers": _model_option_providers(
@@ -1093,6 +1104,10 @@ class GatewaySessionManager:
             ),
             "presets": _raygent_preset_descriptors(),
         }
+        trust = mcp_trust_payload(cwd, profile=workspace_profile)
+        if trust is not None:
+            response["mcp_trust"] = trust
+        return response
 
     def preset_options(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         _ = params
@@ -1596,7 +1611,12 @@ class GatewaySessionManager:
                 "message": "MCP live reload requires an acknowledged tool-capable MCP session",
                 "status": "unavailable",
             }
-        client = build_mcp_gateway_client(cwd, profile=workspace_profile)
+        client = build_mcp_gateway_client(
+            cwd,
+            profile=workspace_profile,
+            trusted_config_digest=record.mcp_trust_digest,
+            require_trust=True,
+        )
         rows = static_rows
         if client is not None:
             rows = merge_mcp_status_rows(
@@ -1645,6 +1665,8 @@ class GatewaySessionManager:
             client = build_mcp_gateway_client(
                 record.info.cwd or Path.cwd(),
                 profile=workspace_profile,
+                trusted_config_digest=record.mcp_trust_digest,
+                require_trust=True,
             )
             if client is not None:
                 registry_servers, known_tools = mcp_registry_names(
@@ -4910,6 +4932,9 @@ def _preset_profile_from_params(params: Mapping[str, Any]) -> GatewayPresetProfi
     overlays = _preset_overlays_from_params(params.get("overlays"))
     parsed_options = _preset_options_from_params(params.get("preset_options"))
     safety_acknowledgements = parsed_options.acknowledgements
+    mcp_trust_digest = _non_empty_str(params.get("mcp_trust_digest"))
+    if mcp_trust_digest is not None and _MCP_TRUST_DIGEST_RE.fullmatch(mcp_trust_digest) is None:
+        raise ValueError("mcp_trust_digest must be a lowercase SHA-256 digest")
     if preset is None:
         if overlays:
             raise ValueError("Raygent preset overlays require preset")
@@ -4932,6 +4957,8 @@ def _preset_profile_from_params(params: Mapping[str, Any]) -> GatewayPresetProfi
         raise ValueError(
             "Raygent preset acknowledgements are only supported for developer and full_agent"
         )
+    if mcp_trust_digest is not None and safety_acknowledgements.get("mcp") is not True:
+        raise ValueError("mcp_trust_digest requires the current-session MCP acknowledgement")
     if parsed_options.memory_dir is not None and preset != "full_agent":
         raise ValueError("Raygent preset_options.memory_dir is only supported for full_agent")
     if (
@@ -4971,6 +4998,7 @@ def _preset_profile_from_params(params: Mapping[str, Any]) -> GatewayPresetProfi
             else None
         ),
         mapping_notes=tuple(mapping_notes),
+        mcp_trust_digest=mcp_trust_digest,
     )
 
 
@@ -5106,7 +5134,12 @@ def _workspace_skill_factory_options(
     skill_runtime = build_workspace_skill_runtime(cwd, profile=workspace_profile)
     agent_runtime = build_workspace_agent_runtime(cwd, profile=workspace_profile)
     mcp_client = (
-        build_mcp_gateway_client(cwd, profile=workspace_profile)
+        build_mcp_gateway_client(
+            cwd,
+            profile=workspace_profile,
+            trusted_config_digest=preset_profile.mcp_trust_digest,
+            require_trust=True,
+        )
         if _preset_acknowledged(preset_profile, "mcp")
         else None
     )
@@ -5504,7 +5537,9 @@ def _session_params_with_workspace_defaults(
         and "preset_options" not in merged
         and "preset_options" in defaults
     ):
-        merged["preset_options"] = defaults["preset_options"]
+        safe_options = _workspace_safe_preset_options(defaults["preset_options"])
+        if safe_options:
+            merged["preset_options"] = safe_options
 
     if (
         "runtime_profile" in defaults
@@ -5514,6 +5549,19 @@ def _session_params_with_workspace_defaults(
         merged["runtime_profile"] = defaults["runtime_profile"]
 
     return merged
+
+
+def _workspace_safe_preset_options(value: object) -> dict[str, object]:
+    """Keep non-authority workspace defaults without accepting repo-authored trust."""
+
+    if not isinstance(value, Mapping):
+        return {}
+    unsafe = _ACKNOWLEDGEMENT_KEYS | _LEGACY_ACK_KEYS | {"acknowledgements"}
+    return {
+        str(key): item
+        for key, item in value.items()
+        if str(key) not in unsafe
+    }
 
 
 def _has_runtime_profile_request(params: Mapping[str, Any]) -> bool:

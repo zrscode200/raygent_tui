@@ -157,6 +157,7 @@ export interface SessionCreateParams {
   cols?: number
   cwd?: string
   model?: string
+  mcp_trust_digest?: string
   overlays?: RaygentPresetOverlay[]
   preset?: RaygentPreset
   preset_options?: RaygentPresetOptions
@@ -701,6 +702,10 @@ export interface ModelOptionProvider {
 }
 
 export interface ModelOptionsResponse {
+  mcp_trust?: {
+    config_digest: string
+    servers: string[]
+  }
   model?: string
   provider?: string
   providers?: ModelOptionProvider[]
