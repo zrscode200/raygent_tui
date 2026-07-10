@@ -63,6 +63,7 @@ CORE_CHAT_CAPABILITIES = [
     "session.usage",
     "session.compaction",
     "session.export_markdown",
+    "session.last_assistant",
     "session.artifact_browser",
     "completion.slash",
     "input.drop_detection",
@@ -712,6 +713,9 @@ class GatewayServer:
 
         if method == "session.save":
             return self._session_manager.save(params)
+
+        if method == "session.last_assistant":
+            return self._session_manager.last_assistant(params)
 
         if method == "artifact.list":
             return self._session_manager.artifact_list(params)

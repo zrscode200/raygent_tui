@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tui_gateway.session_catalog import (
-    CATALOG_RELATIVE_PATH,
     CATALOG_SCHEMA_VERSION,
     SessionCatalogError,
     SessionCatalogStore,
@@ -18,13 +19,23 @@ from tui_gateway.session_catalog import (
     to_json_dict,
     workspace_profile_fingerprint,
 )
+from tui_gateway.state_paths import legacy_session_catalog_path, session_catalog_path
 
 
 class SessionCatalogStoreTests(unittest.TestCase):
-    def test_catalog_path_stays_under_workspace(self) -> None:
+    def setUp(self) -> None:
+        self._state_tmp = tempfile.TemporaryDirectory()
+        self._env_patch = patch.dict(os.environ, {"RAYGENT_STATE_DIR": self._state_tmp.name})
+        self._env_patch.start()
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+        self._state_tmp.cleanup()
+
+    def test_catalog_path_defaults_to_state_root_and_explicit_path_stays_under_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            expected = root.resolve() / CATALOG_RELATIVE_PATH
+            expected = session_catalog_path(root)
 
             self.assertEqual(catalog_path_for_workspace(root), expected)
             with self.assertRaisesRegex(SessionCatalogError, "must stay under workspace"):
@@ -56,7 +67,7 @@ class SessionCatalogStoreTests(unittest.TestCase):
             result = store.upsert(record)
 
             self.assertTrue(result.ok)
-            raw_payload = json.loads((root / CATALOG_RELATIVE_PATH).read_text(encoding="utf-8"))
+            raw_payload = json.loads(session_catalog_path(root).read_text(encoding="utf-8"))
             self.assertEqual(raw_payload["schema_version"], CATALOG_SCHEMA_VERSION)
             [loaded] = store.list_records().records
             self.assertEqual(loaded.session_id, "session-1")
@@ -71,6 +82,37 @@ class SessionCatalogStoreTests(unittest.TestCase):
 
             encoded = to_json_dict(loaded)
             self.assertEqual(record_from_json_dict(encoded), loaded)
+
+    def test_store_reads_legacy_workspace_catalog_without_migrating(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            legacy_path = legacy_session_catalog_path(root)
+            legacy_path.parent.mkdir(parents=True)
+            legacy_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": CATALOG_SCHEMA_VERSION,
+                        "sessions": [
+                            to_json_dict(
+                                new_catalog_record(
+                                    session_id="legacy-session",
+                                    model="demo-model",
+                                )
+                            )
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            store = SessionCatalogStore(root)
+
+            result = store.list_records()
+
+            self.assertEqual(
+                [record.session_id for record in result.records],
+                ["legacy-session"],
+            )
+            self.assertFalse(session_catalog_path(root).exists())
 
     def test_list_records_sorts_by_last_active_descending(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -175,7 +217,7 @@ class SessionCatalogStoreTests(unittest.TestCase):
     def test_corrupt_catalog_degrades_to_empty_with_warning_and_can_be_replaced(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            path = root / CATALOG_RELATIVE_PATH
+            path = legacy_session_catalog_path(root)
             path.parent.mkdir(parents=True)
             path.write_text("{not-json", encoding="utf-8")
             store = SessionCatalogStore(root)
@@ -244,7 +286,7 @@ class SessionCatalogStoreTests(unittest.TestCase):
     def test_invalid_rows_are_skipped_with_warning(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            path = root / CATALOG_RELATIVE_PATH
+            path = legacy_session_catalog_path(root)
             path.parent.mkdir(parents=True)
             path.write_text(
                 json.dumps(

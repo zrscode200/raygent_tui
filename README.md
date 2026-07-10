@@ -122,15 +122,15 @@ transcript-hydration arc:
   a visible message.
 - The sessions overlay can switch among already-live gateway sessions and
   restores bounded in-memory prompt/assistant summaries for those live
-  sessions. It also reads the TUI-owned workspace session catalog under
-  `.raygent/tui/session-catalog.json` and shows catalog rows from the current
-  workspace after restart. Catalog rows are visibly not current-process live
-  sessions: Enter/click explicitly asks the gateway to recover eligible rows
-  through `session.resume`, creating a new replay-backed Raygent runtime when
-  the workspace transcript and safe creation snapshot are available. Recovered
-  rows hydrate bounded visible chat history from Raygent transcript facts into
-  the main transcript while skipping hidden reasoning, raw tool/provider
-  payloads, raw paths, secrets, and task-output/artifact bodies.
+  sessions. It also reads the TUI-owned workspace session catalog from the
+  Raygent state root and shows catalog rows from the current workspace after
+  restart. Catalog rows are visibly not current-process live sessions:
+  Enter/click explicitly asks the gateway to recover eligible rows through
+  `session.resume`, creating a new replay-backed Raygent runtime when the
+  workspace transcript and safe creation snapshot are available. Recovered rows
+  hydrate bounded visible chat history from Raygent transcript facts into the
+  main transcript while skipping hidden reasoning, raw tool/provider payloads,
+  raw paths, secrets, and task-output/artifact bodies.
   `session.most_recent` remains live-only, no provider/network turn runs during
   recovery, and `session.delete` only removes non-live catalog rows.
 - For tool-enabled runtime profiles, the gateway installs a Raygent
@@ -199,6 +199,21 @@ to select a different project directory. `--cwd` must point to an existing
 readable directory.
 If `raygent` is not found after running the path installer, reload your shell
 config or open a new terminal.
+
+## Runtime State
+
+Workspace profiles may still live under `.raygent/project.toml`, but Raygent
+runtime state no longer defaults to the source repository. Transcripts,
+runtime-events, runtime-tasks, task output, snapshots, permission records, TUI
+session catalog rows, and Markdown exports are stored under Raygent's per-user
+state root, keyed by workspace path.
+
+Set `RAYGENT_STATE_DIR=/path/to/state` to override that root. Without an
+override, macOS uses `~/Library/Application Support/Raygent`, Linux honors
+`XDG_STATE_HOME` before `~/.local/state/raygent`, and Windows uses
+`LOCALAPPDATA\\Raygent`. Existing legacy `.raygent/transcripts`,
+`.raygent/runtime-events`, `.raygent/runtime-tasks`, and
+`.raygent/tui/session-catalog.json` files remain readable for recovery.
 
 `raygent doctor` runs without a TTY and checks the TUI app root, workspace cwd,
 Node 20+, the built Ink bundle, gateway Python, `tui_gateway`, and

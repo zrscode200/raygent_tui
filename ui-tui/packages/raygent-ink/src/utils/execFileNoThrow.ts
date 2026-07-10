@@ -28,12 +28,12 @@ export function execFileNoThrow(
   error?: string
 }> {
   return new Promise(resolve => {
-    // When resolveOnExit is true, ignore stdout/stderr so the daemon
-    // doesn't inherit those pipe FDs — prevents handle leaks that can
-    // keep the parent process alive. No output data is collected in
-    // this mode; both stdout and stderr will be empty strings.
+    // When resolveOnExit is true, ignore output pipes and avoid opening stdin
+    // unless the caller supplies input. That prevents daemonized children from
+    // inheriting unnecessary FDs that can race timeout handling.
+    const hasInput = options.input !== undefined
     const stdioConfig: StdioOptions = options.resolveOnExit
-      ? ['pipe', 'ignore', 'ignore']
+      ? [hasInput ? 'pipe' : 'ignore', 'ignore', 'ignore']
       : 'pipe'
 
     const child: ChildProcess = spawn(file, args, {
@@ -106,7 +106,7 @@ export function execFileNoThrow(
       })
     }
 
-    if (options.input) {
+    if (hasInput) {
       child.stdin?.write(options.input)
     }
 

@@ -4,16 +4,27 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from tui_gateway.session_catalog import new_catalog_record
 from tui_gateway.session_recovery import plan_session_recovery
 
 
 class SessionRecoveryPlannerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._state_tmp = tempfile.TemporaryDirectory()
+        self._env_patch = patch.dict(os.environ, {"RAYGENT_STATE_DIR": self._state_tmp.name})
+        self._env_patch.start()
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+        self._state_tmp.cleanup()
+
     def test_plans_recoverable_preset_session_from_workspace_transcript(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)

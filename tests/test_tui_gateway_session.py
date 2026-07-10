@@ -39,7 +39,17 @@ from tui_gateway.mcp_gateway import (
 from tui_gateway.permissions import GatewayPermissionBridge
 from tui_gateway.server import GatewayServer, event_frame, SESSION_BUSY_ERROR_CODE
 from tui_gateway.session import GatewaySessionManager, StaticGatewayProvider
-from tui_gateway.session_catalog import SessionCatalogStore, new_catalog_record
+from tui_gateway.session_catalog import (
+    CATALOG_SCHEMA_VERSION,
+    SessionCatalogStore,
+    new_catalog_record,
+    to_json_dict,
+)
+from tui_gateway.state_paths import (
+    legacy_session_catalog_path,
+    permission_record_dir,
+    tui_export_dir,
+)
 
 
 def _wait_for_response(frames: list[dict[str, Any]], req_id: int, timeout: float = 2.0) -> dict[str, Any]:
@@ -557,6 +567,15 @@ class FakeCheckpointService:
 
 
 class GatewaySessionLifecycleTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._state_tmp = tempfile.TemporaryDirectory()
+        self._env_patch = patch.dict(os.environ, {"RAYGENT_STATE_DIR": self._state_tmp.name})
+        self._env_patch.start()
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+        self._state_tmp.cleanup()
+
     def test_setup_status_reports_workspace_profile_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
@@ -739,12 +758,66 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(event["params"]["payload"]["model"], "demo-model")
         self.assertEqual(event["params"]["payload"]["profile_name"], "fake")
 
-    def test_reload_mcp_and_tools_configure_use_workspace_status_rows(self) -> None:
+    def test_session_create_reports_effective_runtime_tool_inventory(self) -> None:
+        async def tool_catalog_provider(
+            _config: object,
+            _ctx: object,
+            _skills: object,
+        ) -> tuple[object, ...]:
+            return (
+                SimpleNamespace(name="Read"),
+                SimpleNamespace(name="Glob"),
+                SimpleNamespace(name="Grep"),
+            )
+
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
             return FakeRaygentSession(
                 session_id=str(kwargs["session_id"]),
                 model=str(kwargs["model"]),
                 cwd=str(kwargs["cwd"]),
+                ctx=SimpleNamespace(),
+                deps=SimpleNamespace(tool_catalog_provider=tool_catalog_provider),
+            )
+
+        server = GatewayServer(
+            event_sink=lambda _frame: None,
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {
+                    "model": "demo-model",
+                    "runtime_profile": {"tools": "project", "context": "project"},
+                    "session_id": "tool-session",
+                },
+            }
+        )
+
+        info = response["result"]["info"]
+        self.assertEqual(info["tools"], {"runtime": ["Read", "Glob", "Grep"]})
+        self.assertEqual(info["tool_inventory"]["available"], True)
+        self.assertEqual(info["tool_inventory"]["count"], 3)
+        self.assertEqual(info["tool_inventory"]["source"], "raygent_catalog_provider")
+
+    def test_reload_mcp_and_tools_configure_use_workspace_status_rows(self) -> None:
+        async def tool_catalog_provider(
+            _config: object,
+            _ctx: object,
+            _skills: object,
+        ) -> tuple[object, ...]:
+            return (SimpleNamespace(name="Read"),)
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+                ctx=SimpleNamespace(),
+                deps=SimpleNamespace(tool_catalog_provider=tool_catalog_provider),
             )
 
         with tempfile.TemporaryDirectory() as raw:
@@ -798,6 +871,14 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "params": {"confirm": True, "session_id": "mcp-session"},
                 }
             )
+            activated = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "session.activate",
+                    "params": {"session_id": "mcp-session"},
+                }
+            )
             configured = server.dispatch(
                 {
                     "jsonrpc": "2.0",
@@ -818,6 +899,15 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(reloaded_by_name["github"]["status"], "connected")
         self.assertEqual(reloaded_by_name["github"]["tools"], 1)
         self.assertEqual(reloaded_by_name["remote"]["status"], "failed")
+        self.assertEqual(created["result"]["info"]["tools"], {"runtime": ["Read"]})
+        self.assertEqual(
+            activated["result"]["info"]["tool_inventory"],
+            created["result"]["info"]["tool_inventory"],
+        )
+        self.assertEqual(
+            activated["result"]["info"]["tools"],
+            created["result"]["info"]["tools"],
+        )
         self.assertEqual(configured["result"]["changed"], ["github:search"])
         self.assertEqual(configured["result"]["missing_servers"], ["missing"])
         self.assertEqual(configured["result"]["unknown"], ["github:create_issue"])
@@ -4141,6 +4231,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             self.assertEqual(result["message_count"], 5)
             self.assertEqual(result["source"], "raygent_transcript")
             self.assertTrue(path.exists())
+            self.assertEqual(path.parent, tui_export_dir(tmpdir))
             content = path.read_text(encoding="utf-8")
             self.assertIn("# Raygent Transcript Export", content)
             self.assertIn("open [path]", content)
@@ -4153,6 +4244,57 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             self.assertNotIn("sk-proj-1234567890abcdef", content)
             self.assertNotIn("ghp_1234567890abcdef", content)
             self.assertNotIn("SECRET_TOOL_PAYLOAD", content)
+
+    def test_session_last_assistant_returns_full_visible_text_from_transcript_store(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            long_text = "visible " * 700
+            store = FakeTranscriptStore(
+                (
+                    SimpleNamespace(
+                        message={
+                            "role": "assistant",
+                            "content": [
+                                {"type": "thinking", "thinking": "internal trace"},
+                                {"type": "text", "text": long_text},
+                            ],
+                        }
+                    ),
+                )
+            )
+            session = FakeRaygentSession(
+                session_id="last-session",
+                model="demo-model",
+                cwd=tmpdir,
+                transcript_scope=object(),
+                transcript_store=store,
+            )
+            server = GatewayServer(
+                event_sink=lambda _frame: None,
+                session_manager=GatewaySessionManager(create_raygent=lambda **_kwargs: session),
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {"session_id": "last-session", "model": "demo-model"},
+                }
+            )
+
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.last_assistant",
+                    "params": {"session_id": "last-session"},
+                }
+            )
+
+            result = response["result"]
+            self.assertTrue(result["available"])
+            self.assertEqual(result["source"], "raygent_transcript")
+            self.assertEqual(result["text"], long_text.strip())
+            self.assertNotIn("internal trace", json.dumps(result))
 
     def test_prompt_forwards_stream_events_as_live_ui_frames(self) -> None:
         frames: list[dict[str, Any]] = []
@@ -4736,7 +4878,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             policy_store = session.deps.permission_policy_store
             self.assertIsNotNone(policy_store)
             self.assertIsNotNone(session.deps.permission_request_store)
-            self.assertIn(".raygent/permission-records", str(policy_store.base_dir))
+            self.assertEqual(Path(policy_store.base_dir), permission_record_dir(root))
             asyncio.run(
                 policy_store.save_rule(
                     PermissionPolicyRecord(
@@ -5377,12 +5519,21 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
     def test_config_set_model_updates_session_metadata_without_rebuilding_provider(self) -> None:
         create_calls: list[dict[str, Any]] = []
 
+        async def tool_catalog_provider(
+            _config: object,
+            _ctx: object,
+            _skills: object,
+        ) -> tuple[object, ...]:
+            return (SimpleNamespace(name="Read"), SimpleNamespace(name="Glob"))
+
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
             create_calls.append(dict(kwargs))
             return FakeRaygentSession(
                 session_id=str(kwargs["session_id"]),
                 model=str(kwargs["model"]),
                 cwd=str(kwargs["cwd"]),
+                ctx=SimpleNamespace(),
+                deps=SimpleNamespace(tool_catalog_provider=tool_catalog_provider),
             )
 
         server = GatewayServer(
@@ -5429,6 +5580,11 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(switched["result"]["value"], "deepseek-v4-flash")
         self.assertEqual(switched["result"]["info"]["model"], "deepseek-v4-flash")
         self.assertEqual(switched["result"]["info"]["profile_name"], "deepseek")
+        self.assertEqual(
+            switched["result"]["info"]["tools"],
+            {"runtime": ["Read", "Glob"]},
+        )
+        self.assertEqual(switched["result"]["info"]["tool_inventory"]["count"], 2)
         self.assertEqual(
             active_list["result"]["sessions"][0]["model"],
             "deepseek-v4-flash",
@@ -6062,6 +6218,65 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertIn("missing_transcript", resume["error"]["message"])
         self.assertEqual(delete["result"]["deleted"], "catalog-session")
         self.assertEqual(after_delete["result"]["sessions"], [])
+
+    def test_session_delete_tombstones_legacy_catalog_rows_without_mutating_legacy_file(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            legacy_path = legacy_session_catalog_path(root)
+            legacy_path.parent.mkdir(parents=True)
+            legacy_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": CATALOG_SCHEMA_VERSION,
+                        "sessions": [
+                            to_json_dict(
+                                new_catalog_record(
+                                    session_id="legacy-delete-session",
+                                    created_at=1.0,
+                                    last_active_at=2.0,
+                                    status="closed",
+                                    title="Legacy row",
+                                )
+                            )
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            server = GatewayServer()
+
+            listed = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+            delete = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.delete",
+                    "params": {"cwd": str(root), "session_id": "legacy-delete-session"},
+                }
+            )
+            after_delete = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+
+            self.assertEqual(
+                [row["id"] for row in listed["result"]["sessions"]],
+                ["legacy-delete-session"],
+            )
+            self.assertEqual(delete["result"]["deleted"], "legacy-delete-session")
+            self.assertEqual(after_delete["result"]["sessions"], [])
+            self.assertTrue(legacy_path.exists())
 
     def test_session_resume_recovers_catalog_row_with_real_raygent_replay(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

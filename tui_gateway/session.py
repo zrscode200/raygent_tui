@@ -31,6 +31,17 @@ from tui_gateway.session_catalog import (
     new_catalog_record,
 )
 from tui_gateway.session_recovery import SessionRecoveryPlan, plan_session_recovery
+from tui_gateway.state_paths import (
+    legacy_runtime_event_dir,
+    legacy_runtime_task_dir,
+    legacy_transcript_dir,
+    permission_record_dir,
+    runtime_event_dir,
+    runtime_task_dir,
+    snapshot_dir,
+    transcript_dir,
+    tui_export_dir,
+)
 from tui_gateway.preset_migration import (
     ACKNOWLEDGEMENT_NAMES,
     CURATED_PRESETS,
@@ -118,6 +129,7 @@ _MAX_ACTIVITY_ROWS = 200
 _DEFAULT_ACTIVITY_ROWS = 80
 _MAX_ACTIVITY_LABEL_CHARS = 160
 _MAX_ACTIVITY_PAYLOAD_TEXT = 240
+_MAX_TOOL_INVENTORY_NAMES = 80
 _SENSITIVE_ACTIVITY_KEY_PARTS = (
     "api_key",
     "body",
@@ -269,6 +281,8 @@ class GatewaySessionInfo:
     profile_name: str | None = None
     mcp_servers: list[dict[str, object]] | None = None
     runtime_profile: dict[str, Any] | None = None
+    tool_inventory: dict[str, Any] | None = None
+    tools: dict[str, list[str]] | None = None
     usage: dict[str, Any] | None = None
     workspace_capabilities: dict[str, object] | None = None
     workspace_profile: dict[str, object] | None = None
@@ -277,7 +291,7 @@ class GatewaySessionInfo:
         payload: dict[str, Any] = {
             "model": self.model,
             "skills": {},
-            "tools": {},
+            "tools": dict(self.tools or {}),
         }
         if self.cwd:
             payload["cwd"] = self.cwd
@@ -289,6 +303,8 @@ class GatewaySessionInfo:
             payload["mcp_servers"] = [dict(row) for row in self.mcp_servers]
         if self.runtime_profile:
             payload["runtime_profile"] = dict(self.runtime_profile)
+        if self.tool_inventory:
+            payload["tool_inventory"] = dict(self.tool_inventory)
         if self.usage:
             payload["usage"] = dict(self.usage)
         if self.workspace_capabilities:
@@ -636,6 +652,11 @@ class GatewaySessionManager:
         if "permission_handler" in factory_kwargs:
             _install_permission_record_stores(session, cwd=cwd)
         resolved_session_id = _session_id(session) or session_id
+        runtime_profile_payload = _session_runtime_profile_payload(
+            runtime_profile,
+            preset_profile,
+        )
+        tool_inventory = _session_tool_inventory(session, runtime_profile_payload)
         info = GatewaySessionInfo(
             session_id=resolved_session_id,
             model=_session_model(session) or model,
@@ -643,10 +664,9 @@ class GatewaySessionManager:
             version=_raygent_version(),
             profile_name=profile_name,
             mcp_servers=resolve_mcp_gateway_status(cwd, profile=workspace_profile),
-            runtime_profile=_session_runtime_profile_payload(
-                runtime_profile,
-                preset_profile,
-            ),
+            runtime_profile=runtime_profile_payload,
+            tool_inventory=tool_inventory,
+            tools=_tool_inventory_tools(tool_inventory),
             workspace_capabilities=workspace_capabilities.payload(),
             workspace_profile=workspace_profile.payload(),
         )
@@ -1047,7 +1067,7 @@ class GatewaySessionManager:
                     "live gateway sessions must be closed with session.close"
                 )
         cwd = _non_empty_str(params.get("cwd")) or str(Path.cwd())
-        result = self._catalog_store(cwd).delete(session_id)
+        result = self._catalog_store(cwd).delete(session_id, tombstone=True)
         if not result.ok:
             raise LookupError("session catalog row not found")
         response: dict[str, Any] = {"deleted": session_id}
@@ -1154,6 +1174,28 @@ class GatewaySessionManager:
         with self._lock:
             record = self._record_for(_non_empty_str(params.get("session_id")))
         return _export_record_markdown(record)
+
+    def last_assistant(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        row, source, warnings = _last_assistant_export_row(record)
+        if row is None:
+            response: dict[str, Any] = {
+                "available": False,
+                "session_id": record.session_id,
+                "source": source,
+            }
+        else:
+            response = {
+                "available": True,
+                "session_id": record.session_id,
+                "source": source,
+                "text": row["text"],
+            }
+        if warnings:
+            response["warnings"] = warnings[:8]
+        return response
 
     def artifact_list(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
@@ -1571,6 +1613,8 @@ class GatewaySessionManager:
             profile_name=record.info.profile_name,
             mcp_servers=rows,
             runtime_profile=record.info.runtime_profile,
+            tool_inventory=record.info.tool_inventory,
+            tools=record.info.tools,
             usage=record.info.usage,
             workspace_capabilities=record.info.workspace_capabilities,
             workspace_profile=record.info.workspace_profile,
@@ -1645,6 +1689,8 @@ class GatewaySessionManager:
                 version=record.info.version,
                 profile_name=parsed.provider or record.info.profile_name,
                 runtime_profile=record.info.runtime_profile,
+                tool_inventory=record.info.tool_inventory,
+                tools=record.info.tools,
                 usage=record.usage,
                 workspace_capabilities=record.info.workspace_capabilities,
                 workspace_profile=record.info.workspace_profile,
@@ -1773,12 +1819,16 @@ def _install_permission_record_stores(session: object, *, cwd: str) -> None:
         return
     if getattr(deps, "permission_request_store", None) is None:
         try:
-            deps.permission_request_store = JsonlPermissionRequestStore(project_root=cwd)
+            deps.permission_request_store = JsonlPermissionRequestStore(
+                base_dir=permission_record_dir(cwd)
+            )
         except Exception:
             pass
     if getattr(deps, "permission_policy_store", None) is None:
         try:
-            deps.permission_policy_store = JsonlPermissionPolicyStore(project_root=cwd)
+            deps.permission_policy_store = JsonlPermissionPolicyStore(
+                base_dir=permission_record_dir(cwd)
+            )
         except Exception:
             pass
 
@@ -2136,27 +2186,48 @@ def _export_transcript_rows(
                 )
             else:
                 entries = tuple(_run_blocking(store.read_entries(scope)))
-            rows = _rows_from_transcript_entries(entries)
+            rows = _rows_from_transcript_entries(entries, max_chars=None)
             if rows:
                 return rows, warnings, "raygent_transcript"
         except Exception as exc:
             warning = _safe_export_warning(f"transcript store export failed: {exc}")
             if warning:
                 warnings.append(warning)
-    rows = [_safe_live_export_row(row) for row in record.messages]
+    rows = [_safe_live_export_row(row, max_chars=None) for row in record.messages]
     return [row for row in rows if row is not None], warnings, "live_record"
 
 
-def _rows_from_transcript_entries(entries: tuple[object, ...]) -> list[dict[str, str]]:
+def _last_assistant_export_row(
+    record: GatewaySessionRecord,
+) -> tuple[dict[str, str] | None, str, list[str]]:
+    rows, warnings, source = _export_transcript_rows(record)
+    for row in reversed(rows):
+        if row.get("role") == "assistant" and row.get("text"):
+            return row, source, warnings
+    return None, source, warnings
+
+
+def _rows_from_transcript_entries(
+    entries: tuple[object, ...],
+    *,
+    max_chars: int | None = _MAX_HYDRATED_MESSAGE_CHARS,
+) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     for entry in entries:
-        row = _visible_transcript_row(_field_value(entry, "message"))
+        row = _visible_transcript_row(
+            _field_value(entry, "message"),
+            max_chars=max_chars,
+        )
         if row is not None:
             rows.append(row)
     return rows
 
 
-def _safe_live_export_row(row: Mapping[str, Any]) -> dict[str, str] | None:
+def _safe_live_export_row(
+    row: Mapping[str, Any],
+    *,
+    max_chars: int | None = _MAX_HYDRATED_MESSAGE_CHARS,
+) -> dict[str, str] | None:
     role = _non_empty_str(row.get("role"))
     if role not in {"assistant", "system", "tool", "user"}:
         return None
@@ -2166,7 +2237,7 @@ def _safe_live_export_row(row: Mapping[str, Any]) -> dict[str, str] | None:
             "name": _non_empty_str(row.get("name")) or "tool",
             "role": "tool",
         }
-    text = _safe_transcript_text(str(row.get("text") or ""))
+    text = _safe_transcript_text(str(row.get("text") or ""), max_chars=max_chars)
     if not text:
         return None
     return {"role": role, "text": text}
@@ -2176,7 +2247,7 @@ def _default_markdown_export_path(record: GatewaySessionRecord) -> Path:
     cwd = Path(record.info.cwd or ".").expanduser()
     name = _safe_filename_component(record.session_id)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    return cwd / ".raygent" / "tui" / "exports" / f"{name}-{stamp}.md"
+    return tui_export_dir(cwd) / f"{name}-{stamp}.md"
 
 
 def _render_markdown_export(
@@ -2329,7 +2400,7 @@ def _build_checkpoint_service(cwd: str) -> object | None:
     try:
         return GitSnapshotService(
             project_root=cwd,
-            state_dir=Path(cwd) / ".raygent" / "snapshots",
+            state_dir=snapshot_dir(cwd),
         )
     except Exception:
         return None
@@ -3340,6 +3411,37 @@ async def _read_session_index(
     query: str | None,
 ) -> _SessionIndexRead:
     root = Path(workspace_root).expanduser().resolve()
+    primary = await _read_session_index_from_dirs(
+        transcript_dir(root),
+        runtime_event_dir(root),
+        runtime_task_dir(root),
+        limit=limit,
+        query=query,
+    )
+    legacy_dirs = (
+        legacy_transcript_dir(root),
+        legacy_runtime_event_dir(root),
+        legacy_runtime_task_dir(root),
+    )
+    primary_dirs = (transcript_dir(root), runtime_event_dir(root), runtime_task_dir(root))
+    if legacy_dirs == primary_dirs:
+        return primary
+    legacy = await _read_session_index_from_dirs(
+        *legacy_dirs,
+        limit=limit,
+        query=query,
+    )
+    return _merge_session_index_reads(primary, legacy, limit=limit)
+
+
+async def _read_session_index_from_dirs(
+    transcript_base: Path,
+    runtime_event_base: Path,
+    runtime_task_base: Path,
+    *,
+    limit: int,
+    query: str | None,
+) -> _SessionIndexRead:
     try:
         from raygent_harness.services.runtime_tasks import JsonRuntimeTaskStore
         from raygent_harness.services.runtime_events import JsonlRuntimeEventStore
@@ -3353,9 +3455,9 @@ async def _read_session_index(
     except Exception as exc:
         return _SessionIndexRead(warnings=(_session_index_warning(exc),))
 
-    transcript_store = JsonlTranscriptStore(root / ".raygent" / "transcripts")
-    runtime_event_store = JsonlRuntimeEventStore(root / ".raygent" / "runtime-events")
-    runtime_task_store = JsonRuntimeTaskStore(root / ".raygent" / "runtime-tasks")
+    transcript_store = JsonlTranscriptStore(transcript_base)
+    runtime_event_store = JsonlRuntimeEventStore(runtime_event_base)
+    runtime_task_store = JsonRuntimeTaskStore(runtime_task_base)
     service = TranscriptSessionIndexService(
         transcript_store,
         runtime_event_store=runtime_event_store,
@@ -3407,6 +3509,54 @@ async def _read_session_index(
         return _SessionIndexRead(warnings=(_session_index_warning(exc),), searched=query is not None)
 
 
+def _merge_session_index_reads(
+    primary: _SessionIndexRead,
+    legacy: _SessionIndexRead,
+    *,
+    limit: int,
+) -> _SessionIndexRead:
+    records_by_id: dict[str, object] = {}
+    for record in legacy.records:
+        key = _session_index_record_key(record)
+        if key:
+            records_by_id[key] = record
+    for record in primary.records:
+        key = _session_index_record_key(record)
+        if key:
+            records_by_id[key] = record
+    records = tuple(records_by_id.values())
+    records = tuple(
+        sorted(
+            records,
+            key=lambda item: (
+                -(_optional_float(getattr(item, "last_entry_at", None)) or 0.0),
+                _non_empty_str(getattr(item, "session_id", None)) or "",
+            ),
+        )[:limit]
+    )
+    matches: dict[str, tuple[object, ...]] = {}
+    matches.update(dict(legacy.matches_by_branch_key))
+    matches.update(dict(primary.matches_by_branch_key))
+    return _SessionIndexRead(
+        records=records,
+        matches_by_branch_key=matches,
+        warnings=(*primary.warnings, *legacy.warnings),
+        truncated=primary.truncated or legacy.truncated or len(records_by_id) > limit,
+        searched=primary.searched or legacy.searched,
+    )
+
+
+def _session_index_record_key(record: object) -> str:
+    branch_key = _non_empty_str(getattr(record, "branch_key", None))
+    if branch_key:
+        return branch_key
+    session_id = _non_empty_str(getattr(record, "session_id", None))
+    agent_id = _non_empty_str(getattr(record, "agent_id", None))
+    if session_id and agent_id:
+        return f"{session_id}:agent:{agent_id}"
+    return session_id or ""
+
+
 async def _read_session_activity(
     workspace_root: str | Path,
     *,
@@ -3417,6 +3567,8 @@ async def _read_session_activity(
     limit: int,
 ) -> dict[str, Any]:
     root = Path(workspace_root).expanduser().resolve()
+    event_dirs = [runtime_event_dir(root), legacy_runtime_event_dir(root)]
+    unique_event_dirs = list(dict.fromkeys(event_dirs))
     try:
         from raygent_harness.services.runtime_events import (
             JsonlRuntimeEventStore,
@@ -3430,28 +3582,41 @@ async def _read_session_activity(
             "warning": _activity_warning(exc),
         }
 
-    store = JsonlRuntimeEventStore(root / ".raygent" / "runtime-events")
     scope = RuntimeEventScope(
         session_id=session_id,
         agent_id=agent_id,
         runtime_session_id=runtime_session_id,
     )
-    try:
-        read_limit = min(limit + 1, _MAX_ACTIVITY_ROWS + 1)
-        result = await store.read_result(
-            scope,
-            after_sequence=after_sequence,
-            limit=read_limit,
-        )
-    except Exception as exc:
+    last_warning: str | None = None
+    result = None
+    raw_entries: tuple[object, ...] = ()
+    for event_dir in unique_event_dirs:
+        store = JsonlRuntimeEventStore(event_dir)
+        try:
+            read_limit = min(limit + 1, _MAX_ACTIVITY_ROWS + 1)
+            result = await store.read_result(
+                scope,
+                after_sequence=after_sequence,
+                limit=read_limit,
+            )
+        except Exception as exc:
+            last_warning = _activity_warning(exc)
+            continue
+
+        raw_entries = tuple(result.entries)
+        if raw_entries or event_dir == unique_event_dirs[-1]:
+            break
+    else:
+        raw_entries = ()
+        result = None
+    if result is None:
         return {
             "events": [],
             "session_id": session_id,
             "truncated": False,
-            "warning": _activity_warning(exc),
+            "warning": last_warning or "runtime activity unavailable",
         }
 
-    raw_entries = tuple(result.entries)
     truncated = len(raw_entries) > limit
     entries = raw_entries[:limit]
     events = [_runtime_activity_payload(entry) for entry in entries]
@@ -3997,18 +4162,20 @@ async def _resume_raygent_session(
     ctx = getattr(session, "ctx", None)
     if config is None or deps is None or ctx is None:
         raise TypeError("attached Raygent session does not expose recovery handles")
+    recovery_deps = _deps_for_recovery_state_dirs(deps, plan)
 
     handles = getattr(session, "handles", None)
     result = await resume_runtime_session(
         RuntimeRecoveryRequest(
             config=config,
-            deps=deps,
+            deps=recovery_deps,
             ctx=ctx,
             transcript_scope=TranscriptScope(session_id=session_id),
+            transcript_path=str(plan.transcript_path) if plan.transcript_path else None,
             task_output_store=getattr(handles, "task_output_store", None),
         )
     )
-    engine = result.build_query_engine(config, deps, ctx)
+    engine = result.build_query_engine(config, recovery_deps, ctx)
     recovered_handles = handles
     if recovered_handles is not None:
         try:
@@ -4023,7 +4190,7 @@ async def _resume_raygent_session(
     recovered_session = RaygentSession(
         engine=engine,
         config=config,
-        deps=deps,
+        deps=recovery_deps,
         ctx=ctx,
         _handles=recovered_handles,
     )
@@ -4032,6 +4199,29 @@ async def _resume_raygent_session(
         _runtime_recovery_payload(result, plan=plan),
         _hydrated_transcript_messages(result),
     )
+
+
+def _deps_for_recovery_state_dirs(deps: object, plan: SessionRecoveryPlan) -> object:
+    replacements: dict[str, object] = {}
+    try:
+        from raygent_harness.services.runtime_events import JsonlRuntimeEventStore
+        from raygent_harness.services.runtime_tasks import JsonRuntimeTaskStore
+        from raygent_harness.services.transcript import JsonlTranscriptStore
+    except Exception:
+        return deps
+
+    if plan.transcript_base_dir is not None:
+        replacements["transcript_store"] = JsonlTranscriptStore(plan.transcript_base_dir)
+    if plan.runtime_event_base_dir is not None:
+        replacements["runtime_event_store"] = JsonlRuntimeEventStore(plan.runtime_event_base_dir)
+    if plan.runtime_task_base_dir is not None:
+        replacements["runtime_task_store"] = JsonRuntimeTaskStore(plan.runtime_task_base_dir)
+    if not replacements:
+        return deps
+    try:
+        return replace(deps, **replacements)
+    except Exception:
+        return deps
 
 
 def _runtime_recovery_payload(
@@ -4130,7 +4320,11 @@ def _hydrated_transcript_messages(result: object) -> tuple[dict[str, str], ...]:
     return tuple(rows[-_MAX_HYDRATED_TRANSCRIPT_MESSAGES:])
 
 
-def _visible_transcript_row(message: object) -> dict[str, str] | None:
+def _visible_transcript_row(
+    message: object,
+    *,
+    max_chars: int | None = _MAX_HYDRATED_MESSAGE_CHARS,
+) -> dict[str, str] | None:
     if not isinstance(message, Mapping):
         return None
 
@@ -4145,15 +4339,19 @@ def _visible_transcript_row(message: object) -> dict[str, str] | None:
             "role": "tool",
         }
 
-    text = _visible_message_text(message.get("content"))
+    text = _visible_message_text(message.get("content"), max_chars=max_chars)
     if not text:
         return None
     return {"role": role, "text": text}
 
 
-def _visible_message_text(content: object) -> str:
+def _visible_message_text(
+    content: object,
+    *,
+    max_chars: int | None = _MAX_HYDRATED_MESSAGE_CHARS,
+) -> str:
     if isinstance(content, str):
-        return _safe_transcript_text(content)
+        return _safe_transcript_text(content, max_chars=max_chars)
 
     if not isinstance(content, (list, tuple)):
         return ""
@@ -4168,18 +4366,22 @@ def _visible_message_text(content: object) -> str:
         if isinstance(text, str) and text.strip():
             chunks.append(text)
 
-    return _safe_transcript_text("\n".join(chunks))
+    return _safe_transcript_text("\n".join(chunks), max_chars=max_chars)
 
 
-def _safe_transcript_text(value: str) -> str:
+def _safe_transcript_text(
+    value: str,
+    *,
+    max_chars: int | None = _MAX_HYDRATED_MESSAGE_CHARS,
+) -> str:
     text = value.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not text:
         return ""
     text = _LOCAL_PATH_RE.sub("[path]", text)
     if _contains_secret_like_text(text):
         return "[redacted transcript message]"
-    if len(text) > _MAX_HYDRATED_MESSAGE_CHARS:
-        return text[: _MAX_HYDRATED_MESSAGE_CHARS - 1].rstrip() + "…"
+    if max_chars is not None and len(text) > max_chars:
+        return text[: max_chars - 1].rstrip() + "…"
     return text
 
 
@@ -5176,6 +5378,92 @@ def _session_runtime_profile_payload(
     if preset_profile.enabled:
         return preset_profile.payload()
     return runtime_profile.payload()
+
+
+def _session_tool_inventory(
+    session: object,
+    runtime_profile: Mapping[str, Any],
+) -> dict[str, Any]:
+    config = getattr(session, "config", None)
+    deps = getattr(session, "deps", None)
+    ctx = getattr(session, "ctx", None)
+    configured_tools = tuple(getattr(config, "tools", ()) or ())
+    provider = getattr(deps, "tool_catalog_provider", None)
+    tools = configured_tools
+    source = "config"
+    expects_runtime_tools = _runtime_profile_expects_tools(runtime_profile)
+
+    if callable(provider) and config is not None and ctx is not None:
+        try:
+            provided = _run_blocking(provider(config, ctx, ()))
+        except Exception as exc:
+            return {
+                "available": False,
+                "count": None,
+                "names": [],
+                "source": "raygent_catalog_provider",
+                "warning": _catalog_warning_text(
+                    f"tool inventory unavailable: {exc}"
+                ),
+            }
+        if provided is not None:
+            tools = tuple(provided)
+            source = "raygent_catalog_provider"
+    elif not configured_tools and expects_runtime_tools:
+        return {
+            "available": False,
+            "count": None,
+            "names": [],
+            "source": "raygent_catalog_provider",
+        }
+
+    names = _tool_names_from_objects(tools)
+    return {
+        "available": True,
+        "count": len(names),
+        "names": list(names[:_MAX_TOOL_INVENTORY_NAMES]),
+        "source": source,
+        "truncated": len(names) > _MAX_TOOL_INVENTORY_NAMES,
+    }
+
+
+def _tool_inventory_tools(inventory: Mapping[str, Any]) -> dict[str, list[str]]:
+    if inventory.get("available") is not True:
+        return {}
+    names = [
+        name
+        for name in (str(value).strip() for value in inventory.get("names", ()))
+        if name
+    ]
+    return {"runtime": names} if names else {}
+
+
+def _tool_names_from_objects(tools: tuple[object, ...]) -> tuple[str, ...]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for tool in tools:
+        name = getattr(tool, "name", None)
+        if not isinstance(name, str) or not name.strip():
+            continue
+        stripped = name.strip()
+        if stripped in seen:
+            continue
+        seen.add(stripped)
+        names.append(stripped)
+    return tuple(names)
+
+
+def _runtime_profile_expects_tools(profile: Mapping[str, Any]) -> bool:
+    tools = _non_empty_str(profile.get("tools"))
+    if tools is not None and tools != "none":
+        return True
+    capabilities = profile.get("preset_capabilities")
+    if isinstance(capabilities, list):
+        return any(
+            str(capability) in {"project_tools", "readonly_tools", "file_tools"}
+            for capability in capabilities
+        )
+    return False
 
 
 def _session_params_with_workspace_defaults(

@@ -440,6 +440,14 @@ export interface SessionSaveResponse {
   warnings?: string[]
 }
 
+export interface SessionLastAssistantResponse {
+  available?: boolean
+  session_id?: string
+  source?: string
+  text?: string
+  warnings?: string[]
+}
+
 export interface SessionUndoResponse {
   removed?: number
 }

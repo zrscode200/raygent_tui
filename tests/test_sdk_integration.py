@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import unittest
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from raygent_tui.adapters.permissions import OperatorPermissionDecisionFlow
 from raygent_tui.adapters.sdk import create_raygent_sdk_session
@@ -27,6 +29,7 @@ try:
         TokenCountRequest,
     )
     from raygent_harness.sdk import RaygentRunCallbacks
+    from raygent_harness.services.state_paths import task_output_state_dir
 except ModuleNotFoundError as exc:  # pragma: no cover - depends on optional group
     if exc.name != "raygent_harness" and not (
         exc.name is not None and exc.name.startswith("raygent_harness.")
@@ -94,7 +97,11 @@ class RaygentSDKIntegrationTests(unittest.TestCase):
         async def run() -> None:
             seen_messages: list[str] = []
 
-            with TemporaryDirectory() as tmp_dir:
+            with (
+                TemporaryDirectory() as tmp_dir,
+                TemporaryDirectory() as state_dir,
+                patch.dict(os.environ, {"RAYGENT_STATE_DIR": state_dir}),
+            ):
                 attached = create_raygent_sdk_session(
                     provider=StaticModelProvider(),
                     model="demo-model",
@@ -116,7 +123,7 @@ class RaygentSDKIntegrationTests(unittest.TestCase):
                 self.assertEqual(attached.session_id, "rtui-smoke")
                 self.assertEqual(
                     attached.output_dir,
-                    Path(tmp_dir).resolve() / ".raygent" / "tasks",
+                    task_output_state_dir(tmp_dir),
                 )
                 self.assertIsNone(attached.transcript_path)
 

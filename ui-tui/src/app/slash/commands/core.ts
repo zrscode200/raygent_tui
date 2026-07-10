@@ -8,6 +8,7 @@ import type {
   ConfigGetValueResponse,
   ConfigSetResponse,
   RollbackRestoreResponse,
+  SessionLastAssistantResponse,
   SessionSaveResponse,
   SessionStatusResponse,
   SessionTitleResponse,
@@ -20,7 +21,7 @@ import type { Msg, PanelSection } from '../../../types.js'
 import type { StatusBarMode } from '../../interfaces.js'
 import { patchOverlayState } from '../../overlayStore.js'
 import { patchUiState } from '../../uiStore.js'
-import type { SlashCommand } from '../types.js'
+import type { SlashCommand, SlashRunCtx } from '../types.js'
 
 const flagFromArg = (arg: string, current: boolean): boolean | null => {
   if (!arg) {
@@ -94,6 +95,38 @@ export const DASHBOARD_EXIT_DISABLED_MESSAGE =
 
 export const DASHBOARD_UPDATE_DISABLED_MESSAGE =
   'update is disabled in hosted dashboard chat — the hosted environment is managed separately'
+
+const copyTextToClipboard = (text: string, ctx: SlashRunCtx) => {
+  void writeClipboardText(text)
+    .then(nativeOk => {
+      if (ctx.stale()) {
+        return
+      }
+
+      if (nativeOk) {
+        ctx.transcript.sys('copied to clipboard')
+      } else {
+        writeOsc52Clipboard(text)
+        ctx.transcript.sys('sent OSC52 copy sequence (terminal support required)')
+      }
+    })
+    .catch(error => {
+      if (!ctx.stale()) {
+        ctx.transcript.sys(`copy failed: ${String(error)}`)
+      }
+    })
+}
+
+const copyLocalAssistant = (arg: string, ctx: SlashRunCtx) => {
+  const all = ctx.local.getHistoryItems().filter(m => m.role === 'assistant')
+  const target = all[arg ? Math.min(parseInt(arg, 10), all.length) - 1 : all.length - 1]
+
+  if (!target) {
+    return ctx.transcript.sys('nothing to copy — start a conversation first')
+  }
+
+  copyTextToClipboard(target.text, ctx)
+}
 
 export const coreCommands: SlashCommand[] = [
   {
@@ -406,31 +439,69 @@ export const coreCommands: SlashCommand[] = [
         return sys('usage: /copy [number]')
       }
 
-      const all = ctx.local.getHistoryItems().filter(m => m.role === 'assistant')
-      const target = all[arg ? Math.min(parseInt(arg, 10), all.length) - 1 : all.length - 1]
+      if (!arg && ctx.sid) {
+        ctx.gateway
+          .rpc<SessionLastAssistantResponse>('session.last_assistant', { session_id: ctx.sid })
+          .then(
+            ctx.guarded<SessionLastAssistantResponse>(r => {
+              const text = r?.text
+              if (!text) {
+                sys('nothing to copy — start a conversation first')
+                return
+              }
+              void writeClipboardText(text)
+                .then(nativeOk => {
+                  if (ctx.stale()) {
+                    return
+                  }
 
-      if (!target) {
-        return sys('nothing to copy — start a conversation first')
+                  if (nativeOk) {
+                    sys('copied to clipboard')
+                  } else {
+                    writeOsc52Clipboard(text)
+                    sys('sent OSC52 copy sequence (terminal support required)')
+                  }
+                })
+                .catch(error => {
+                  if (!ctx.stale()) {
+                    sys(`copy failed: ${String(error)}`)
+                  }
+                })
+            })
+          )
+          .catch(() => {
+            copyLocalAssistant(arg, ctx)
+          })
+        return
       }
 
-      void writeClipboardText(target.text)
-        .then(nativeOk => {
-          if (ctx.stale()) {
-            return
-          }
+      return copyLocalAssistant(arg, ctx)
+    }
+  },
 
-          if (nativeOk) {
-            sys('copied to clipboard')
-          } else {
-            writeOsc52Clipboard(target.text)
-            sys('sent OSC52 copy sequence (terminal support required)')
-          }
-        })
-        .catch(error => {
-          if (!ctx.stale()) {
-            sys(`copy failed: ${String(error)}`)
-          }
-        })
+  {
+    help: 'show the last persisted assistant message',
+    name: 'last',
+    run: (arg, ctx) => {
+      if (arg.trim()) {
+        return ctx.transcript.sys('usage: /last')
+      }
+      if (!ctx.sid) {
+        return ctx.transcript.sys('no active session — nothing to show')
+      }
+      ctx.gateway
+        .rpc<SessionLastAssistantResponse>('session.last_assistant', { session_id: ctx.sid })
+        .then(
+          ctx.guarded<SessionLastAssistantResponse>(r => {
+            const text = r?.text?.trim()
+            if (!text) {
+              ctx.transcript.sys('no assistant message persisted yet')
+              return
+            }
+            ctx.transcript.page(text, 'Last Assistant')
+          })
+        )
+        .catch(ctx.guardedErr)
     }
   },
 

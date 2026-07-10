@@ -22,6 +22,14 @@ from tui_gateway.preset_migration import (
     migrate_preset_name,
 )
 from tui_gateway.session_catalog import SessionCatalogRecord
+from tui_gateway.state_paths import (
+    legacy_runtime_event_dir,
+    legacy_runtime_task_dir,
+    legacy_transcript_dir,
+    runtime_event_dir,
+    runtime_task_dir,
+    transcript_dir,
+)
 
 _TRANSCRIPT_RELATIVE_DIR = Path(".raygent") / "transcripts"
 _REPLAYABLE_PROVIDER_PROFILES = frozenset({"", "anthropic", "deepseek", "fake", "openai"})
@@ -51,6 +59,10 @@ class SessionRecoveryPlan:
     create_params: Mapping[str, Any]
     transcript: Mapping[str, Any]
     warnings: tuple[str, ...] = ()
+    transcript_path: Path | None = None
+    transcript_base_dir: Path | None = None
+    runtime_event_base_dir: Path | None = None
+    runtime_task_base_dir: Path | None = None
 
     def payload(self) -> dict[str, Any]:
         """Return a UI/RPC-safe JSON-compatible representation."""
@@ -79,9 +91,17 @@ async def plan_session_recovery(
 
     warnings: list[str] = []
     create_params = _create_params_from_catalog(record, warnings)
-    transcript = await _probe_transcript(record.session_id, workspace_root, warnings)
+    transcript, transcript_path, transcript_base_dir = await _probe_transcript(
+        record.session_id,
+        workspace_root,
+        warnings,
+    )
     status = _plan_status(transcript, warnings)
     recoverable = status in {"recoverable", "recoverable_with_warnings"}
+    runtime_event_base_dir, runtime_task_base_dir = _matching_runtime_state_dirs(
+        workspace_root,
+        transcript_base_dir,
+    )
     return SessionRecoveryPlan(
         session_id=record.session_id,
         status=status,
@@ -89,6 +109,10 @@ async def plan_session_recovery(
         create_params=create_params,
         transcript=transcript,
         warnings=tuple(warnings),
+        transcript_path=transcript_path,
+        transcript_base_dir=transcript_base_dir,
+        runtime_event_base_dir=runtime_event_base_dir,
+        runtime_task_base_dir=runtime_task_base_dir,
     )
 
 
@@ -162,7 +186,7 @@ async def _probe_transcript(
     session_id: str,
     workspace_root: str | Path,
     warnings: list[str],
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], Path | None, Path | None]:
     root = Path(workspace_root).expanduser().resolve()
     try:
         from raygent_harness.services.transcript import (
@@ -179,34 +203,84 @@ async def _probe_transcript(
             "probe_status": "unavailable",
             "store_kind": "jsonl",
             "workspace_default_store": True,
-        }
+        }, None, None
 
     scope = TranscriptScope(session_id=session_id)
-    store = JsonlTranscriptStore(root / _TRANSCRIPT_RELATIVE_DIR)
-    path = Path(store.path_for(scope))
-    try:
-        result = await store.read_result(scope)
-    except Exception as exc:
-        warnings.append(_safe_warning(f"transcript probe failed: {exc}"))
-        return {
-            "available": False,
-            "entry_count": 0,
-            "message_count": 0,
-            "path_present": path.exists(),
-            "probe_status": "unreadable",
-            "store_kind": "jsonl",
-            "workspace_default_store": True,
-        }
+    dirs = [transcript_dir(root), legacy_transcript_dir(root)]
+    unique_dirs = list(dict.fromkeys(dirs))
+    path_present = False
+    last_missing_path: Path | None = None
+    collected_warnings: list[str] = []
+    for directory in unique_dirs:
+        store = JsonlTranscriptStore(directory)
+        path = Path(store.path_for(scope))
+        last_missing_path = path
+        path_present = path_present or path.exists()
+        try:
+            result = await store.read_result(scope)
+        except Exception as exc:
+            collected_warnings.append(_safe_warning(f"transcript probe failed: {exc}"))
+            continue
 
-    entries = tuple(result.entries)
-    transcript_warnings = tuple(getattr(result, "warnings", ()) or ())
-    warnings.extend(_safe_warning(str(warning)) for warning in transcript_warnings[:5])
-    message_entries = [
-        entry for entry in entries if getattr(entry, "type", None) == "message"
-    ]
-    compact_boundaries = [
-        entry for entry in entries if getattr(entry, "type", None) == "compact_boundary"
-    ]
+        entries = tuple(result.entries)
+        transcript_warnings = tuple(getattr(result, "warnings", ()) or ())
+        collected_warnings.extend(
+            _safe_warning(str(warning)) for warning in transcript_warnings[:5]
+        )
+        if entries or transcript_warnings:
+            warnings.extend(collected_warnings)
+            return (
+                _transcript_probe_payload(
+                    entries,
+                    transcript_warnings=transcript_warnings,
+                    path_present=path.exists(),
+                ),
+                path if entries else None,
+                directory if entries else None,
+            )
+    warnings.extend(collected_warnings[:5])
+    path = last_missing_path or root / _TRANSCRIPT_RELATIVE_DIR / f"{session_id}.jsonl"
+    return {
+        "available": False,
+        "entry_count": 0,
+        "message_count": 0,
+        "path_present": path_present or path.exists(),
+        "probe_status": "missing" if not collected_warnings else "unreadable",
+        "store_kind": "jsonl",
+        "workspace_default_store": True,
+    }, None, None
+
+
+def _matching_runtime_state_dirs(
+    workspace_root: str | Path,
+    transcript_base_dir: Path | None,
+) -> tuple[Path | None, Path | None]:
+    if transcript_base_dir is None:
+        return None, None
+    root = Path(workspace_root).expanduser().resolve()
+    if transcript_base_dir == legacy_transcript_dir(root):
+        return legacy_runtime_event_dir(root), legacy_runtime_task_dir(root)
+    return runtime_event_dir(root), runtime_task_dir(root)
+
+
+def _transcript_probe_payload(
+    entries: tuple[object, ...],
+    *,
+    transcript_warnings: tuple[object, ...],
+    path_present: bool,
+) -> dict[str, Any]:
+    try:
+        message_entries = [
+            entry for entry in entries if getattr(entry, "type", None) == "message"
+        ]
+        compact_boundaries = [
+            entry
+            for entry in entries
+            if getattr(entry, "type", None) == "compact_boundary"
+        ]
+    except Exception:
+        message_entries = []
+        compact_boundaries = []
     last_message_entry_present = bool(message_entries)
     runtime_session_id_present = any(
         bool(getattr(entry, "runtime_session_id", None)) for entry in message_entries
@@ -223,7 +297,7 @@ async def _probe_transcript(
         "entry_count": len(entries),
         "last_message_entry_present": last_message_entry_present,
         "message_count": len(message_entries),
-        "path_present": path.exists(),
+        "path_present": path_present,
         "probe_status": probe_status,
         "runtime_session_id_present": runtime_session_id_present,
         "store_kind": "jsonl",

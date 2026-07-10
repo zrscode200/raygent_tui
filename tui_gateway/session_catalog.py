@@ -19,6 +19,11 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from tui_gateway.state_paths import (
+    legacy_session_catalog_path,
+    session_catalog_path,
+)
+
 CATALOG_SCHEMA_VERSION = 1
 CATALOG_RELATIVE_PATH = Path(".raygent") / "tui" / "session-catalog.json"
 MAX_CATALOG_RECORD_CHARS = 20_000
@@ -127,6 +132,7 @@ class SessionCatalogStore:
             self.workspace_root,
             catalog_path=catalog_path,
         )
+        self.legacy_path = legacy_catalog_path_for_workspace(self.workspace_root)
 
     def list_records(
         self,
@@ -201,10 +207,24 @@ class SessionCatalogStore:
         return SessionCatalogWriteResult(ok=found, warnings=current.warnings)
 
     def _read_all(self) -> SessionCatalogReadResult:
-        if not self.path.exists():
+        paths = [self.legacy_path, self.path] if self.legacy_path != self.path else [self.path]
+        merged: dict[str, SessionCatalogRecord] = {}
+        warnings: list[str] = []
+        for path in paths:
+            result = self._read_path(path)
+            warnings.extend(result.warnings)
+            for record in result.records:
+                merged[record.session_id] = record
+        return SessionCatalogReadResult(
+            records=tuple(merged.values()),
+            warnings=tuple(warnings),
+        )
+
+    def _read_path(self, path: Path) -> SessionCatalogReadResult:
+        if not path.exists():
             return SessionCatalogReadResult(records=())
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             return SessionCatalogReadResult(
                 records=(),
@@ -258,19 +278,21 @@ def catalog_path_for_workspace(
     *,
     catalog_path: str | Path | None = None,
 ) -> Path:
-    """Return the catalog path, requiring it to stay under ``workspace_root``."""
+    """Return the primary catalog path for one workspace."""
 
     root = _resolve_workspace_root(workspace_root)
-    path = (
-        (root / CATALOG_RELATIVE_PATH)
-        if catalog_path is None
-        else Path(catalog_path).expanduser().resolve()
-    )
+    if catalog_path is None:
+        return session_catalog_path(root)
+    path = Path(catalog_path).expanduser().resolve()
     try:
         path.relative_to(root)
     except ValueError as exc:
         raise SessionCatalogError("session catalog path must stay under workspace") from exc
     return path
+
+
+def legacy_catalog_path_for_workspace(workspace_root: str | Path) -> Path:
+    return legacy_session_catalog_path(_resolve_workspace_root(workspace_root))
 
 
 def new_catalog_record(

@@ -350,10 +350,11 @@ Important command detail:
 ## Sessions And Catalog Rows
 
 Raygent TUI keeps a workspace-scoped product catalog for sessions it creates
-from an explicit workspace cwd. The catalog file lives under:
+from an explicit workspace cwd. The catalog file lives under Raygent's
+per-user state root, keyed by workspace path:
 
 ```text
-.raygent/tui/session-catalog.json
+$RAYGENT_STATE_DIR/workspaces/<workspace-name-hash>/tui/session-catalog.json
 ```
 
 This file is TUI product state, not Raygent kernel state. It stores bounded
@@ -362,6 +363,14 @@ model, preset/runtime profile facts, workspace profile hash, timestamps, and
 safe runtime-identity summary facts when Raygent exposes them. It must not
 store API keys, provider payloads, raw prompts, hidden reasoning, tool
 inputs/results, task-output bytes, or broad raw local paths.
+
+If `RAYGENT_STATE_DIR` is unset, macOS uses
+`~/Library/Application Support/Raygent`, Linux honors `XDG_STATE_HOME` before
+`~/.local/state/raygent`, and Windows uses `LOCALAPPDATA\\Raygent`. Existing
+legacy `.raygent/tui/session-catalog.json` rows are still read for recovery,
+but new catalog writes use the external state root. Workspace configuration can
+still live at `.raygent/project.toml`; that profile file is separate from
+runtime state.
 
 When you reopen `raygent` in the same workspace, `/sessions` can show catalog
 rows from prior TUI runs. Those rows are labeled as cataloged or as recovery

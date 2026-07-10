@@ -115,8 +115,10 @@ export const presetToolFallbackLines = (info: SessionInfo): string[] => {
 
   if (!profile.tools || profile.tools === 'none') {
     lines[0] = 'preset: no tools enabled'
+  } else if (info.tool_inventory?.available === false) {
+    lines.push('effective tool inventory unavailable')
   } else {
-    lines.push('concrete tool inventory is not exposed yet')
+    lines.push('effective tool inventory pending')
   }
 
   lines.push(`context: ${contextProfileLabel(profile.context)}`)
@@ -572,6 +574,15 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
   // ── Collapsible tools section ──
   const toolEntries = Object.entries(info.tools).sort()
   const toolsTotal = flat(info.tools).length
+  const toolInventoryKnown = info.tool_inventory?.available === true
+  const toolFooter =
+    toolsTotal > 0
+      ? plural(toolsTotal, 'tool')
+      : sessionSupportsWorkspaceRuntimeTools(info)
+        ? toolInventoryKnown
+          ? '0 tools'
+          : 'tools pending'
+        : '0 tools'
   const presetName = presetDisplayName(info.runtime_profile?.preset)
   const presetLines = presetCapabilityLines(info)
   const presetToolLines = presetToolFallbackLines(info)
@@ -593,7 +604,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
       return (
         <>
           {presetToolLines.map(line => (
-            <Text color={line.includes('not exposed') ? t.color.muted : t.color.text} key={line} wrap="truncate">
+            <Text color={line.includes('pending') || line.includes('unavailable') ? t.color.muted : t.color.text} key={line} wrap="truncate">
               {line}
             </Text>
           ))}
@@ -824,7 +835,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
         <Text />
 
         <Text color={t.color.text}>
-          {toolsTotal} tools{' · '}
+          {toolFooter}{' · '}
           {skillsTotal} skills
           {mcpConnected ? ` · ${mcpConnected} MCP` : ''}
           {' · '}

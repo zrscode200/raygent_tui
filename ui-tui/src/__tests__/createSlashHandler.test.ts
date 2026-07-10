@@ -1643,6 +1643,46 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('/copy without an argument uses the persisted last assistant message', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn((method: string) => {
+      if (method === 'session.last_assistant') {
+        return Promise.resolve({ available: false })
+      }
+
+      return Promise.resolve({})
+    })
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), rpc }
+    })
+
+    createSlashHandler(ctx)('/copy')
+
+    await vi.waitFor(() => {
+      expect(rpc).toHaveBeenCalledWith('session.last_assistant', { session_id: 'sid-abc' })
+    })
+  })
+
+  it('/last pages the persisted last assistant message', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn((method: string) => {
+      if (method === 'session.last_assistant') {
+        return Promise.resolve({ available: true, text: 'persisted answer' })
+      }
+
+      return Promise.resolve({})
+    })
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), rpc }
+    })
+
+    createSlashHandler(ctx)('/last')
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.page).toHaveBeenCalledWith('persisted answer', 'Last Assistant')
+    })
+  })
+
   it('/save without an active session tells the user instead of hitting the RPC', () => {
     const rpc = vi.fn(() => Promise.resolve({}))
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })

@@ -200,8 +200,8 @@ Session lifecycle:
 - `session.activate`;
 - `session.list`, returning workspace catalog rows for the selected cwd;
 - `session.activity`, returning bounded, cursor-pageable Raygent runtime-event
-  rows for a selected session from that session's workspace
-  `.raygent/runtime-events`;
+  rows for a selected session from Raygent's per-user state root, with legacy
+  `.raygent/runtime-events` rows still readable for recovery;
 - `session.most_recent`, reflecting only current live gateway state;
 - `session.resume`, which activates an already-live session or explicitly
   recovers an eligible catalog-only row into a new replay-backed Raygent
@@ -220,6 +220,11 @@ Session lifecycle:
   gateway reads Raygent transcript-store rows when available, falls back to
   bounded live rows, redacts local paths and secret-like content, and does not
   include raw tool/provider payloads;
+- `session.last_assistant`, returning the last persisted visible assistant
+  message for copy/review affordances. The gateway reads Raygent transcript
+  rows without truncating the message, redacts local paths and secret-like
+  content, and excludes hidden reasoning, tool-use blocks, provider payloads,
+  and internal stream payloads;
 - `artifact.list` and `artifact.open`, listing and opening bounded
   Raygent-owned task-output artifacts and checkpoint-diff artifacts for the
   active session. Task output opens read through Raygent task-output stores with
@@ -336,10 +341,11 @@ live session record stores:
 - transient title;
 - running status for the current in-process prompt.
 
-The workspace catalog lives under:
+The workspace catalog lives under Raygent's per-user state root, keyed by
+workspace path:
 
 ```text
-.raygent/tui/session-catalog.json
+$RAYGENT_STATE_DIR/workspaces/<workspace-name-hash>/tui/session-catalog.json
 ```
 
 Catalog rows are schema-versioned TUI product records. They store bounded
@@ -350,6 +356,15 @@ summary facts when public Raygent descriptors are available. The catalog must
 not store secret values, raw provider payloads, raw prompt bodies, hidden
 reasoning, raw tool input/result bodies, task-output bytes, or broad raw local
 paths.
+
+If `RAYGENT_STATE_DIR` is unset, macOS uses
+`~/Library/Application Support/Raygent`, Linux honors `XDG_STATE_HOME` before
+`~/.local/state/raygent`, and Windows uses `LOCALAPPDATA\\Raygent`. Existing
+legacy `.raygent/tui/session-catalog.json`, `.raygent/transcripts`,
+`.raygent/runtime-events`, and `.raygent/runtime-tasks` are read for
+compatibility; new runtime state writes use the external root. Workspace
+profiles under `.raygent/project.toml` are product configuration, not runtime
+state.
 
 `session.activate` can switch to already-live gateway sessions. `session.list`
 returns current-workspace catalog rows sorted by last use; catalog rows whose

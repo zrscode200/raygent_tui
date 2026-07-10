@@ -210,7 +210,7 @@ describe('branding Raygent preset summary', () => {
     expect(frame).not.toContain('concrete tool inventory is not exposed yet')
   })
 
-  it('shows preset tool profile when concrete tool inventory is not exposed', async () => {
+  it('shows preset tool profile when concrete tool inventory is pending', async () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
@@ -236,9 +236,39 @@ describe('branding Raygent preset summary', () => {
     expect(presetToolFallbackLines(info)).toContain('preset tool profile: project tools')
     expect(frame).toContain('Developer')
     expect(frame).toContain('preset tool profile: project tools')
-    expect(frame).toContain('concrete tool inventory is not exposed yet')
+    expect(frame).toContain('effective tool inventory pending')
+    expect(frame).toContain('tools pending')
     expect(frame).toContain('capabilities: project tools')
     expect(frame).not.toContain('allow_shell')
+    expect(frame).not.toContain('0 tools')
+  })
+
+  it('shows concrete runtime tool count when the gateway exposes effective tools', async () => {
+    const info = {
+      ...baseInfo([]),
+      runtime_profile: {
+        context: 'project',
+        preset: 'developer',
+        preset_capabilities: ['project_tools', 'transcripts', 'artifacts'],
+        tools: 'project'
+      },
+      tool_inventory: {
+        available: true,
+        count: 4,
+        names: ['Read', 'Glob', 'Grep', 'ToolSearch'],
+        source: 'raygent_catalog_provider'
+      },
+      tools: {
+        runtime: ['Read', 'Glob', 'Grep', 'ToolSearch']
+      }
+    } satisfies SessionInfo
+
+    const frame = await renderFooter(info)
+
+    expect(frame).toContain('runtime:')
+    expect(frame).toContain('Read')
+    expect(frame).toContain('4 tools')
+    expect(frame).not.toContain('effective tool inventory pending')
   })
 
   it('renders a readable fallback for future preset ids', async () => {
