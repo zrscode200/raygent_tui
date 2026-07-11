@@ -2598,11 +2598,15 @@ def _active_subagent_rows(record: GatewaySessionRecord) -> list[dict[str, Any]]:
     for task in tasks.values():
         if _non_empty_str(getattr(task, "type", None)) != "local_agent":
             continue
+        task_id = _non_empty_str(getattr(task, "id", None))
+        if task_id is None:
+            continue
         status = _non_empty_str(getattr(task, "status", None)) or "unknown"
         if status in {"completed", "failed", "killed"}:
+            rows_by_id.pop(task_id, None)
             continue
         row = _subagent_task_payload(task)
-        rows_by_id[str(row["subagent_id"])] = row
+        rows_by_id[task_id] = row
     rows = list(rows_by_id.values())
     rows.sort(key=lambda row: float(row.get("started_at") or 0.0), reverse=True)
     return rows
@@ -2728,18 +2732,26 @@ def _stop_subagent_task(record: GatewaySessionRecord, subagent_id: str) -> dict[
     try:
         _run_blocking(stop_task(subagent_id, store))
     except Exception as exc:
+        current = _task_store_tasks(record)
+        current_task = current.get(subagent_id) if current is not None else None
+        current_status = (
+            _non_empty_str(getattr(current_task, "status", None)) or status
+        )
         return {
             "found": True,
             "message": _bounded_ui_text(str(exc)),
-            "status": status,
+            "status": current_status,
             "subagent_id": subagent_id,
-            "stopped": False,
+            "stopped": current_status == "killed",
         }
+    current = _task_store_tasks(record)
+    current_task = current.get(subagent_id) if current is not None else None
+    current_status = _non_empty_str(getattr(current_task, "status", None)) or "unknown"
     return {
         "found": True,
-        "status": "killed",
+        "status": current_status,
         "subagent_id": subagent_id,
-        "stopped": True,
+        "stopped": current_status == "killed",
     }
 
 

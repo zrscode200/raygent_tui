@@ -44,12 +44,26 @@ const normalizeSubagentStatus = (status: unknown, fallback: SubagentStatus): Sub
 export const $spawnHistory = atom<SpawnSnapshot[]>([])
 export const $spawnDiff = atom<null | SpawnDiffPair>(null)
 
-export const getSpawnHistory = () => $spawnHistory.get()
+export const getSpawnHistory = (sessionId?: null | string) =>
+  sessionId === undefined
+    ? $spawnHistory.get()
+    : $spawnHistory.get().filter(snapshot => snapshot.sessionId === sessionId)
 export const getSpawnDiff = () => $spawnDiff.get()
 
 export const clearSpawnHistory = () => $spawnHistory.set([])
 export const clearDiffPair = () => $spawnDiff.set(null)
-export const setDiffPair = (pair: SpawnDiffPair) => $spawnDiff.set(pair)
+export const setDiffPair = (pair: SpawnDiffPair, sessionId?: null | string): boolean => {
+  if (
+    sessionId !== undefined &&
+    (pair.baseline.sessionId !== sessionId || pair.candidate.sessionId !== sessionId)
+  ) {
+    return false
+  }
+
+  $spawnDiff.set(pair)
+
+  return true
+}
 
 /**
  * Commit a finished turn's spawn tree to history.  Keeps the last 10
@@ -80,7 +94,16 @@ export const pushSnapshot = (
     subagents: subagents.map(item => ({ ...item }))
   }
 
-  const next = [snap, ...$spawnHistory.get()].slice(0, HISTORY_LIMIT)
+  let visibleCount = 0
+  const next = [snap, ...$spawnHistory.get()].filter(item => {
+    if (item.sessionId !== snap.sessionId) {
+      return true
+    }
+
+    visibleCount += 1
+
+    return visibleCount <= HISTORY_LIMIT
+  })
   $spawnHistory.set(next)
 }
 
@@ -100,12 +123,20 @@ function summarizeLabel(subagents: readonly SubagentProgress[]): string {
  * server payload (arbitrary list) into the same SubagentProgress shape
  * used for live data — defensive against cross-version reads.
  */
-export const pushDiskSnapshot = (r: SpawnTreeLoadResponse, path: string) => {
+export const pushDiskSnapshot = (
+  r: SpawnTreeLoadResponse,
+  path: string,
+  expectedSessionId?: null | string
+): boolean => {
+  if (expectedSessionId !== undefined && (!expectedSessionId || r.session_id !== expectedSessionId)) {
+    return false
+  }
+
   const raw = Array.isArray(r.subagents) ? r.subagents : []
   const normalised = raw.map(normaliseSubagent)
 
   if (!normalised.length) {
-    return
+    return false
   }
 
   const snap: SpawnSnapshot = {
@@ -119,8 +150,19 @@ export const pushDiskSnapshot = (r: SpawnTreeLoadResponse, path: string) => {
     subagents: normalised
   }
 
-  const next = [snap, ...$spawnHistory.get()].slice(0, HISTORY_LIMIT)
+  let visibleCount = 0
+  const next = [snap, ...$spawnHistory.get()].filter(item => {
+    if (item.sessionId !== snap.sessionId) {
+      return true
+    }
+
+    visibleCount += 1
+
+    return visibleCount <= HISTORY_LIMIT
+  })
   $spawnHistory.set(next)
+
+  return true
 }
 
 function normaliseSubagent(raw: unknown): SubagentProgress {
@@ -130,6 +172,7 @@ function normaliseSubagent(raw: unknown): SubagentProgress {
   const arr = <T>(v: unknown): T[] | undefined => (Array.isArray(v) ? (v as T[]) : undefined)
 
   return {
+    agentType: s(o.agentType) ?? s(o.agent_type),
     apiCalls: n(o.apiCalls),
     costUsd: n(o.costUsd),
     depth: typeof o.depth === 'number' ? o.depth : 0,

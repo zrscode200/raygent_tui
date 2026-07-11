@@ -11,13 +11,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import uuid
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, Iterator
 
 from tui_gateway.state_paths import (
     legacy_session_catalog_path,
@@ -29,6 +31,8 @@ CATALOG_RELATIVE_PATH = Path(".raygent") / "tui" / "session-catalog.json"
 MAX_CATALOG_RECORD_CHARS = 20_000
 MAX_CATALOG_STRING_CHARS = 2_000
 MAX_CATALOG_ITEMS = 200
+CATALOG_LOCK_TIMEOUT_S = 5.0
+_CATALOG_LOCK_POLL_S = 0.01
 
 _STATUSES = frozenset({"cataloged", "closed", "deleted", "live", "recovery_staged"})
 _SECRET_KEY_RE = re.compile(r"(api[_-]?key|apikey|credential|password|secret|token)", re.I)
@@ -37,6 +41,8 @@ _SECRET_VALUE_RE = re.compile(
     re.I,
 )
 _ABSOLUTE_PATH_RE = re.compile(r"^(?:~(?:/|$)|/|[A-Za-z]:\\)")
+_THREAD_LOCKS_GUARD = threading.Lock()
+_THREAD_LOCKS: dict[Path, threading.RLock] = {}
 
 JsonPrimitive = str | int | float | bool | None
 JsonValue = JsonPrimitive | list["JsonValue"] | dict[str, "JsonValue"]
@@ -168,16 +174,26 @@ class SessionCatalogStore:
         return None
 
     def upsert(self, record: SessionCatalogRecord) -> SessionCatalogWriteResult:
-        current = self._read_all()
-        records = {
-            existing.session_id: existing
-            for existing in current.records
-            if existing.status != "deleted"
-        }
-        records[record.session_id] = record
-        warnings = current.warnings
-        self._write_all(tuple(records.values()))
-        return SessionCatalogWriteResult(ok=True, warnings=warnings)
+        with _catalog_mutation_lock(self.path):
+            current = self._read_all()
+            records = {existing.session_id: existing for existing in current.records}
+            existing = records.get(record.session_id)
+            if (
+                existing is not None
+                and existing.status == "deleted"
+                and record.status != "deleted"
+            ):
+                return SessionCatalogWriteResult(
+                    ok=False,
+                    warnings=(
+                        *current.warnings,
+                        "session catalog tombstone preserved; use an explicit "
+                        "migration before reusing the deleted session id",
+                    ),
+                )
+            records[record.session_id] = record
+            self._write_all(tuple(records.values()))
+            return SessionCatalogWriteResult(ok=True, warnings=current.warnings)
 
     def delete(
         self,
@@ -186,25 +202,26 @@ class SessionCatalogStore:
         tombstone: bool = False,
     ) -> SessionCatalogWriteResult:
         session_id = _non_empty_safe_string(session_id, "session_id")
-        current = self._read_all()
-        next_records: list[SessionCatalogRecord] = []
-        found = False
-        for record in current.records:
-            if record.session_id != session_id:
-                next_records.append(record)
-                continue
-            found = True
-            if tombstone:
-                next_records.append(
-                    record.with_updates(
-                        status="deleted",
-                        closed_at=record.closed_at or time.time(),
-                        last_active_at=time.time(),
+        with _catalog_mutation_lock(self.path):
+            current = self._read_all()
+            next_records: list[SessionCatalogRecord] = []
+            found = False
+            for record in current.records:
+                if record.session_id != session_id:
+                    next_records.append(record)
+                    continue
+                found = True
+                if tombstone:
+                    next_records.append(
+                        record.with_updates(
+                            status="deleted",
+                            closed_at=record.closed_at or time.time(),
+                            last_active_at=time.time(),
+                        )
                     )
-                )
-        if found:
-            self._write_all(tuple(next_records))
-        return SessionCatalogWriteResult(ok=found, warnings=current.warnings)
+            if found:
+                self._write_all(tuple(next_records))
+            return SessionCatalogWriteResult(ok=found, warnings=current.warnings)
 
     def _read_all(self) -> SessionCatalogReadResult:
         paths = [self.legacy_path, self.path] if self.legacy_path != self.path else [self.path]
@@ -271,6 +288,82 @@ class SessionCatalogStore:
             encoding="utf-8",
         )
         tmp.replace(self.path)
+
+
+def _thread_lock_for(path: Path) -> threading.RLock:
+    key = path.expanduser().resolve()
+    with _THREAD_LOCKS_GUARD:
+        lock = _THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _THREAD_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def _catalog_mutation_lock(path: Path) -> Iterator[None]:
+    thread_lock = _thread_lock_for(path)
+    deadline = time.monotonic() + CATALOG_LOCK_TIMEOUT_S
+    if not thread_lock.acquire(timeout=_remaining_lock_time(deadline)):
+        raise SessionCatalogError("timed out waiting for session catalog thread lock")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = path.with_name(f".{path.name}.lock")
+        with lock_path.open("a+b") as handle:
+            _prepare_lock_file(handle)
+            _acquire_file_lock(handle, deadline=deadline)
+            try:
+                yield
+            finally:
+                _release_file_lock(handle)
+    finally:
+        thread_lock.release()
+
+
+def _prepare_lock_file(handle: BinaryIO) -> None:
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
+        handle.write(b"\0")
+        handle.flush()
+    handle.seek(0)
+
+
+def _remaining_lock_time(deadline: float) -> float:
+    return max(0.0, deadline - time.monotonic())
+
+
+def _acquire_file_lock(handle: BinaryIO, *, deadline: float) -> None:
+    while True:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except (BlockingIOError, OSError):
+            if time.monotonic() >= deadline:
+                raise SessionCatalogError(
+                    "timed out waiting for session catalog process lock"
+                ) from None
+            time.sleep(_CATALOG_LOCK_POLL_S)
+
+
+def _release_file_lock(handle: BinaryIO) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+
+    import fcntl
+
+    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def catalog_path_for_workspace(

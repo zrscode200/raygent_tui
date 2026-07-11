@@ -69,6 +69,7 @@ describe('turnStore live progress helpers', () => {
     mergeDelegationActiveRows({
       active: [
         {
+          agent_type: 'reviewer',
           depth: 2,
           goal: 'Review changes',
           model: 'demo-model',
@@ -84,6 +85,7 @@ describe('turnStore live progress helpers', () => {
 
     expect(getTurnState().subagents).toMatchObject([
       {
+        agentType: 'reviewer',
         depth: 2,
         goal: 'Review changes',
         id: 'agent-one',
@@ -174,5 +176,57 @@ describe('turnStore live progress helpers', () => {
       id: 'agent-interrupted',
       status: 'interrupted'
     })
+  })
+
+  it('removes absent nonterminal rows from a non-empty authoritative response', () => {
+    patchTurnState({
+      subagents: [
+        {
+          depth: 1,
+          goal: 'Stale running row',
+          id: 'agent-stale',
+          index: 0,
+          notes: [],
+          parentId: null,
+          status: 'running',
+          taskCount: 1,
+          thinking: [],
+          toolCount: 0,
+          tools: []
+        },
+        {
+          depth: 1,
+          goal: 'Current running row',
+          id: 'agent-current',
+          index: 1,
+          notes: [],
+          parentId: null,
+          status: 'running',
+          taskCount: 1,
+          thinking: [],
+          toolCount: 0,
+          tools: []
+        }
+      ]
+    })
+
+    mergeDelegationActiveRows({
+      active: [
+        {
+          agent_type: 'writer',
+          goal: 'Current running row',
+          status: 'running',
+          subagent_id: 'agent-current'
+        }
+      ]
+    })
+
+    expect(getTurnState().subagents).toMatchObject([
+      {
+        agentType: 'writer',
+        id: 'agent-current',
+        status: 'running'
+      }
+    ])
   })
 })

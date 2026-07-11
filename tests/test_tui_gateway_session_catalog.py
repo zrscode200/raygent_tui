@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,6 +24,27 @@ from tui_gateway.session_catalog import (
     workspace_profile_fingerprint,
 )
 from tui_gateway.state_paths import legacy_session_catalog_path, session_catalog_path
+
+
+def _process_catalog_upsert(
+    workspace_root: str,
+    catalog_path: str,
+    start: multiprocessing.synchronize.Event,
+    session_id: str,
+) -> None:
+    store = SessionCatalogStore(workspace_root, catalog_path=catalog_path)
+    original_write = store._write_all
+
+    def delayed_write(records: tuple[object, ...]) -> None:
+        time.sleep(0.1)
+        original_write(records)  # type: ignore[arg-type]
+
+    store._write_all = delayed_write  # type: ignore[method-assign]
+    if not start.wait(timeout=5.0):
+        raise RuntimeError("catalog process start was not released")
+    result = store.upsert(new_catalog_record(session_id=session_id))
+    if not result.ok:
+        raise RuntimeError(f"catalog process upsert failed: {result.warnings}")
 
 
 class SessionCatalogStoreTests(unittest.TestCase):
@@ -262,6 +287,129 @@ class SessionCatalogStoreTests(unittest.TestCase):
             [deleted] = store.list_records(include_deleted=True).records
             self.assertEqual(deleted.session_id, "old")
             self.assertEqual(deleted.status, "deleted")
+
+    def test_independent_thread_writers_retain_every_row(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            catalog_path = root / ".state" / "session-catalog.json"
+            stores = [
+                SessionCatalogStore(root, catalog_path=catalog_path)
+                for _ in range(8)
+            ]
+            start = threading.Barrier(len(stores))
+            original_write = SessionCatalogStore._write_all
+
+            def delayed_write(
+                store: SessionCatalogStore,
+                records: tuple[object, ...],
+            ) -> None:
+                time.sleep(0.05)
+                original_write(store, records)  # type: ignore[arg-type]
+
+            def write(index: int) -> None:
+                start.wait(timeout=5.0)
+                result = stores[index].upsert(
+                    new_catalog_record(session_id=f"thread-{index}")
+                )
+                self.assertTrue(result.ok)
+
+            with patch.object(SessionCatalogStore, "_write_all", delayed_write):
+                with ThreadPoolExecutor(max_workers=len(stores)) as pool:
+                    list(pool.map(write, range(len(stores))))
+
+            payload = json.loads(catalog_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["schema_version"], CATALOG_SCHEMA_VERSION)
+            self.assertEqual(
+                {record.session_id for record in stores[0].list_records().records},
+                {f"thread-{index}" for index in range(len(stores))},
+            )
+
+    def test_independent_process_writers_retain_every_row(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            catalog_path = root / ".state" / "session-catalog.json"
+            context = multiprocessing.get_context("spawn")
+            start = context.Event()
+            processes = [
+                context.Process(
+                    target=_process_catalog_upsert,
+                    args=(str(root), str(catalog_path), start, f"process-{index}"),
+                )
+                for index in range(8)
+            ]
+            for process in processes:
+                process.start()
+            start.set()
+            for process in processes:
+                process.join(timeout=10.0)
+                self.assertFalse(process.is_alive())
+                self.assertEqual(process.exitcode, 0)
+
+            payload = json.loads(catalog_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["schema_version"], CATALOG_SCHEMA_VERSION)
+            self.assertEqual(
+                {
+                    record.session_id
+                    for record in SessionCatalogStore(
+                        root,
+                        catalog_path=catalog_path,
+                    ).list_records().records
+                },
+                {f"process-{index}" for index in range(len(processes))},
+            )
+
+    def test_primary_tombstone_survives_unrelated_and_same_id_upserts(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            legacy_path = legacy_session_catalog_path(root)
+            legacy_path.parent.mkdir(parents=True)
+            legacy_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": CATALOG_SCHEMA_VERSION,
+                        "sessions": [
+                            to_json_dict(
+                                new_catalog_record(
+                                    session_id="legacy-session",
+                                    last_active_at=1.0,
+                                )
+                            )
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            store = SessionCatalogStore(root)
+
+            self.assertTrue(store.delete("legacy-session", tombstone=True).ok)
+            self.assertTrue(
+                store.upsert(
+                    new_catalog_record(
+                        session_id="unrelated",
+                        last_active_at=2.0,
+                    )
+                ).ok
+            )
+            rejected = store.upsert(
+                new_catalog_record(
+                    session_id="legacy-session",
+                    last_active_at=3.0,
+                )
+            )
+
+            self.assertFalse(rejected.ok)
+            self.assertIn("tombstone preserved", rejected.warnings[-1])
+            restarted = SessionCatalogStore(root)
+            self.assertIsNone(restarted.get("legacy-session"))
+            self.assertEqual(
+                {record.session_id for record in restarted.list_records().records},
+                {"unrelated"},
+            )
+            records = {
+                record.session_id: record
+                for record in restarted.list_records(include_deleted=True).records
+            }
+            self.assertEqual(records["legacy-session"].status, "deleted")
 
     def test_rejects_secret_like_catalog_metadata(self) -> None:
         with self.assertRaisesRegex(SessionCatalogError, "secret field"):

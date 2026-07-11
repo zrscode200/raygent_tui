@@ -291,7 +291,12 @@ duplicate definitions, and secret-like content stay visible as disabled
 reasons instead of silently enabling agent authority. `/agents` shows live
 task-backed status and cancel controls for active in-memory tasks, plus
 restart-surviving rows from Raygent runtime-task handles when available. Replay
-snapshots persist as bounded TUI artifacts.
+snapshots persist as bounded TUI artifacts. Agent rows show their configured
+agent type when the runtime provides it. Status refreshes are authoritative:
+terminal rows from the current turn remain visible, while absent active rows
+are removed. Status, pause, interrupt, replay, and disk-load operations remain
+bound to the selected session, and delayed responses from another session are
+ignored.
 
 ## Provider Setup
 
@@ -382,6 +387,11 @@ legacy `.raygent/tui/session-catalog.json` rows are still read for recovery,
 but new catalog writes use the external state root. Workspace configuration can
 still live at `.raygent/project.toml`; that profile file is separate from
 runtime state.
+
+Catalog writes lock the complete read/merge/replace transaction across threads
+and gateway processes. A deleted primary row remains as a tombstone, including
+after unrelated writes and restart, so a legacy catalog row cannot silently
+reappear. A deleted session id is not reused without an explicit migration.
 
 When you reopen `raygent` in the same workspace, `/sessions` can show catalog
 rows from prior TUI runs. Those rows are labeled as cataloged or as recovery

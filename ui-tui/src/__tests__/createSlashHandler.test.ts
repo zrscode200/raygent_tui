@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createSlashHandler } from '../app/createSlashHandler.js'
+import { resetDelegationState } from '../app/delegationStore.js'
 import { getOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { clearSessionDraftCreateParams, getSessionDraftCreateParams } from '../app/sessionDraftStore.js'
 import { DASHBOARD_EXIT_DISABLED_MESSAGE, DASHBOARD_UPDATE_DISABLED_MESSAGE } from '../app/slash/commands/core.js'
+import { clearSpawnHistory, pushSnapshot } from '../app/spawnHistoryStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { TUI_SESSION_MODEL_FLAG } from '../domain/slash.js'
 import { LIGHT_THEME } from '../theme.js'
@@ -27,6 +29,8 @@ describe('createSlashHandler', () => {
   beforeEach(() => {
     resetOverlayState()
     resetUiState()
+    resetDelegationState()
+    clearSpawnHistory()
     clearSessionDraftCreateParams()
     envState.dashboardTuiMode = false
   })
@@ -36,6 +40,83 @@ describe('createSlashHandler', () => {
 
     expect(createSlashHandler(ctx)('/resume')).toBe(true)
     expect(getOverlayState().sessions).toBe(true)
+  })
+
+  it('/agents pause sends and accepts only the active session', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    resetDelegationState('sid-abc')
+    const request = vi.fn(() =>
+      Promise.resolve({
+        pause_supported: false,
+        paused: false,
+        session_id: 'sid-abc'
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), gw: { ...buildGateway().gw, request } } })
+
+    createSlashHandler(ctx)('/agents pause')
+
+    expect(request).toHaveBeenCalledWith('delegation.pause', {
+      paused: true,
+      session_id: 'sid-abc'
+    })
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith('delegation · pause unsupported by runtime')
+    })
+  })
+
+  it('/replay ignores snapshots from another session', () => {
+    pushSnapshot(
+      [
+        {
+          depth: 1,
+          goal: 'Other session',
+          id: 'agent-a',
+          index: 0,
+          notes: [],
+          parentId: null,
+          status: 'completed',
+          taskCount: 1,
+          thinking: [],
+          toolCount: 0,
+          tools: []
+        }
+      ],
+      { sessionId: 'session-a' }
+    )
+    patchUiState({ sid: 'session-b' })
+    const ctx = buildCtx()
+
+    createSlashHandler(ctx)('/replay')
+
+    expect(getOverlayState().agents).toBe(false)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith(
+      'no completed spawn trees this session · try /replay list'
+    )
+  })
+
+  it('/replay list rejects a response for another session', async () => {
+    patchUiState({ sid: 'session-b' })
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        entries: [{ count: 1, path: '.raygent/tui/spawn-trees/session-a/snap.json' }],
+        session_id: 'session-a'
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    createSlashHandler(ctx)('/replay list')
+
+    expect(rpc).toHaveBeenCalledWith('spawn_tree.list', {
+      limit: 30,
+      session_id: 'session-b'
+    })
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(
+        'archived spawn-tree response belongs to a different session'
+      )
+    })
+    expect(ctx.transcript.panel).not.toHaveBeenCalled()
   })
 
   it('resumes a prior session by id when /resume has an argument', () => {
@@ -1721,6 +1802,36 @@ describe('createSlashHandler', () => {
     await vi.waitFor(() => {
       expect(rpc).toHaveBeenCalledWith('session.last_assistant', { session_id: 'sid-abc' })
     })
+  })
+
+  it('/copy does not fall back to the newly active session after a delayed RPC failure', async () => {
+    patchUiState({ sid: 'sid-old' })
+    let rejectLookup: ((reason?: unknown) => void) | undefined
+    const rpc = vi.fn((method: string) => {
+      if (method === 'session.last_assistant') {
+        return new Promise((_resolve, reject) => {
+          rejectLookup = reject
+        })
+      }
+
+      return Promise.resolve({})
+    })
+    const getHistoryItems = vi.fn(() => [
+      { role: 'assistant' as const, text: 'new session answer' }
+    ])
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), rpc },
+      local: { ...buildLocal(), getHistoryItems }
+    })
+
+    createSlashHandler(ctx)('/copy')
+    patchUiState({ sid: 'sid-new' })
+    rejectLookup?.(new Error('gateway unavailable'))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(getHistoryItems).not.toHaveBeenCalled()
+    expect(ctx.transcript.sys).not.toHaveBeenCalledWith('copied to clipboard')
   })
 
   it('/last pages the persisted last assistant message', async () => {

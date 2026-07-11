@@ -120,6 +120,11 @@ transcript-hydration arc:
   available. Only the current model, workspace cwd, and built-in provider
   profile are replayed; custom/non-built-in provider profiles are blocked with
   a visible message.
+- Delegation status, pause, interrupt, and spawn-tree replay requests are bound
+  to the active session. Delayed responses from a prior session are ignored,
+  session switches clear request-scoped overlays, and `/agents` displays the
+  runtime-provided agent type when available. In-memory replay history keeps a
+  separate bounded window for each live session.
 - The sessions overlay can switch among already-live gateway sessions and
   restores bounded in-memory prompt/assistant summaries for those live
   sessions. It also reads the TUI-owned workspace session catalog from the
@@ -216,6 +221,10 @@ override, macOS uses `~/Library/Application Support/Raygent`, Linux honors
 `LOCALAPPDATA\\Raygent`. Existing legacy `.raygent/transcripts`,
 `.raygent/runtime-events`, `.raygent/runtime-tasks`, and
 `.raygent/tui/session-catalog.json` files remain readable for recovery.
+Catalog mutations serialize the complete read/merge/replace transaction across
+threads and gateway processes. Deletion tombstones remain in the primary
+catalog so a legacy row cannot reappear after an unrelated write or restart;
+reusing a deleted session id requires an explicit migration.
 
 `raygent doctor` runs without a TTY and checks the TUI app root, workspace cwd,
 Node 20+, the built Ink bundle, gateway Python, `tui_gateway`, and

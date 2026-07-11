@@ -2969,7 +2969,129 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         )["result"]
         self.assertTrue(stopped["found"])
         self.assertTrue(stopped["stopped"])
+        self.assertEqual(stopped["status"], "killed")
         self.assertEqual(task_store.tasks["agent-one"].status, "killed")
+
+    def test_delegation_status_terminal_memory_state_evicts_stale_durable_row(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            runtime_task_store = JsonRuntimeTaskStore(root / ".raygent" / "runtime-tasks")
+            runtime_task_scope = RuntimeTaskScope(session_id="terminal-reconcile")
+            asyncio.run(
+                runtime_task_store.upsert(
+                    RuntimeTaskRecord(
+                        task_id="agent-terminal",
+                        task_type="local_agent",
+                        session_id="terminal-reconcile",
+                        status="running",
+                        description="Stale durable state",
+                        agent_id="agent-terminal",
+                        metadata={"agent_type": "reviewer"},
+                    )
+                )
+            )
+            task_store = AppStateStore()
+            task_store.register_task(
+                LocalAgentState(
+                    id="agent-terminal",
+                    type="local_agent",
+                    description="Finished in memory",
+                    status="completed",
+                    start_time=123.0,
+                    agent_type="reviewer",
+                )
+            )
+
+            def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+                return FakeRaygentSession(
+                    session_id=str(kwargs["session_id"]),
+                    model=str(kwargs["model"]),
+                    cwd=str(kwargs["cwd"]),
+                    handles=SimpleNamespace(
+                        task_store=task_store,
+                        runtime_task_store=runtime_task_store,
+                        runtime_task_scope=runtime_task_scope,
+                    ),
+                )
+
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {"cwd": str(root), "session_id": "terminal-reconcile"},
+                }
+            )
+            status = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "delegation.status",
+                    "params": {"session_id": "terminal-reconcile"},
+                }
+            )["result"]
+
+        self.assertEqual(status["active"], [])
+
+    def test_subagent_interrupt_reports_actual_post_stop_state(self) -> None:
+        task_store = AppStateStore()
+        task_store.register_task(
+            LocalAgentState(
+                id="agent-race",
+                type="local_agent",
+                description="Completes while stopping",
+                status="running",
+                start_time=123.0,
+                agent_type="reviewer",
+            )
+        )
+
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+                handles=SimpleNamespace(task_store=task_store),
+            )
+
+        async def complete_instead_of_kill(task_id: str, store: AppStateStore) -> None:
+            store.tasks[task_id].status = "completed"
+
+        server = GatewayServer(
+            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "stop-race"},
+            }
+        )
+        with patch(
+            "raygent_harness.core.tasks.stop_task.stop_task",
+            side_effect=complete_instead_of_kill,
+        ):
+            stopped = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "subagent.interrupt",
+                    "params": {
+                        "session_id": "stop-race",
+                        "subagent_id": "agent-race",
+                    },
+                }
+            )["result"]
+
+        self.assertTrue(stopped["found"])
+        self.assertFalse(stopped["stopped"])
+        self.assertEqual(stopped["status"], "completed")
 
     def test_delegation_status_includes_durable_runtime_task_rows(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

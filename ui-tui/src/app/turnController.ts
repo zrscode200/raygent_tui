@@ -949,6 +949,7 @@ class TurnController {
       }
 
       const base: SubagentProgress = existing ?? {
+        agentType: p.agent_type,
         depth: p.depth ?? 0,
         goal: p.goal,
         id,
@@ -978,6 +979,7 @@ class TurnController {
 
       const next: SubagentProgress = {
         ...base,
+        agentType: p.agent_type ?? base.agentType,
         apiCalls: p.api_calls ?? base.apiCalls,
         costUsd: p.cost_usd ?? base.costUsd,
         depth: p.depth ?? base.depth,

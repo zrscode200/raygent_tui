@@ -91,6 +91,7 @@ export const mergeDelegationActiveRows = (r: DelegationStatusResponse | null | u
 
     return [
       {
+        agentType: row.agent_type ?? undefined,
         depth: row.depth ?? 1,
         goal: row.goal ?? 'subagent',
         id: row.subagent_id,
@@ -109,15 +110,16 @@ export const mergeDelegationActiveRows = (r: DelegationStatusResponse | null | u
     ]
   })
 
-  if (!liveRows.length) {
-    return
-  }
-
   patchTurnState(state => {
-    const byId = new Map(state.subagents.map(item => [item.id, item]))
+    const existingById = new Map(state.subagents.map(item => [item.id, item]))
+    const byId = new Map(
+      state.subagents
+        .filter(item => TERMINAL_SUBAGENT_STATUSES.has(item.status))
+        .map(item => [item.id, item])
+    )
 
     liveRows.forEach(row => {
-      const existing = byId.get(row.id)
+      const existing = existingById.get(row.id)
       if (!existing) {
         byId.set(row.id, row)
         return
@@ -125,6 +127,7 @@ export const mergeDelegationActiveRows = (r: DelegationStatusResponse | null | u
 
       byId.set(row.id, {
         ...existing,
+        agentType: row.agentType ?? existing.agentType,
         depth: row.depth,
         goal: row.goal || existing.goal,
         index: row.index,

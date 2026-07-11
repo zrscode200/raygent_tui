@@ -10,16 +10,18 @@ export interface DelegationState {
   pauseSupported: boolean
   // True when spawning is globally paused (see tools/delegate_tool.py).
   paused: boolean
+  sessionId: null | string
   // Monotonic clock of the last successful status fetch.
   updatedAt: null | number
 }
 
-const buildState = (): DelegationState => ({
+const buildState = (sessionId: null | string = null): DelegationState => ({
   durable: false,
   maxConcurrentChildren: null,
   maxSpawnDepth: null,
   pauseSupported: false,
   paused: false,
+  sessionId,
   updatedAt: null
 })
 
@@ -30,7 +32,8 @@ export const getDelegationState = () => $delegationState.get()
 export const patchDelegationState = (next: Partial<DelegationState>) =>
   $delegationState.set({ ...$delegationState.get(), ...next })
 
-export const resetDelegationState = () => $delegationState.set(buildState())
+export const resetDelegationState = (sessionId: null | string = null) =>
+  $delegationState.set(buildState(sessionId))
 
 // ── Overlay accordion open-state ──────────────────────────────────────
 //
@@ -58,9 +61,14 @@ export const getOverlaySectionOpen = (title: string, defaultOpen: boolean): bool
 }
 
 /** Merge a raw RPC response into the store.  Tolerant of partial/omitted fields. */
-export const applyDelegationStatus = (r: DelegationStatusResponse | null | undefined) => {
-  if (!r) {
-    return
+export const applyDelegationStatus = (
+  r: DelegationStatusResponse | null | undefined,
+  expectedSessionId: null | string
+): boolean => {
+  const state = $delegationState.get()
+
+  if (!r || !expectedSessionId || r.session_id !== expectedSessionId || state.sessionId !== expectedSessionId) {
+    return false
   }
 
   const patch: Partial<DelegationState> = { updatedAt: Date.now() }
@@ -86,4 +94,6 @@ export const applyDelegationStatus = (r: DelegationStatusResponse | null | undef
   }
 
   patchDelegationState(patch)
+
+  return true
 }

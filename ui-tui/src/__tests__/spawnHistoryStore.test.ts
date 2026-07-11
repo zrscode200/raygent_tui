@@ -1,6 +1,21 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { clearSpawnHistory, getSpawnHistory, pushDiskSnapshot } from '../app/spawnHistoryStore.js'
+import { clearSpawnHistory, getSpawnHistory, pushDiskSnapshot, pushSnapshot } from '../app/spawnHistoryStore.js'
+import type { SubagentProgress } from '../types.js'
+
+const subagent = (id: string): SubagentProgress => ({
+  depth: 1,
+  goal: id,
+  id,
+  index: 0,
+  notes: [],
+  parentId: null,
+  status: 'completed',
+  taskCount: 1,
+  thinking: [],
+  toolCount: 0,
+  tools: []
+})
 
 describe('spawnHistoryStore status normalization', () => {
   beforeEach(() => {
@@ -19,7 +34,8 @@ describe('spawnHistoryStore status normalization', () => {
           { goal: 'error child', id: 'sa-error', index: 1, status: 'error' }
         ]
       },
-      '/tmp/snap-timeout-error.json'
+      '/tmp/snap-timeout-error.json',
+      'sess-1'
     )
 
     const statuses = getSpawnHistory()[0]?.subagents.map(s => s.status)
@@ -36,11 +52,45 @@ describe('spawnHistoryStore status normalization', () => {
         started_at: 1_700_000_010,
         subagents: [{ goal: 'mystery child', id: 'sa-unknown', index: 0, status: 'mystery_status' }]
       },
-      '/tmp/snap-unknown.json'
+      '/tmp/snap-unknown.json',
+      'sess-2'
     )
 
     const status = getSpawnHistory()[0]?.subagents[0]?.status
 
     expect(status).toBe('completed')
+  })
+
+  it('partitions history and keeps ten snapshots per session', () => {
+    for (let index = 0; index < 12; index++) {
+      pushSnapshot([subagent(`a-${index}`)], { sessionId: 'session-a' })
+    }
+    for (let index = 0; index < 3; index++) {
+      pushSnapshot([subagent(`b-${index}`)], { sessionId: 'session-b' })
+    }
+
+    expect(getSpawnHistory('session-a')).toHaveLength(10)
+    expect(getSpawnHistory('session-b')).toHaveLength(3)
+    expect(getSpawnHistory('session-a').every(item => item.sessionId === 'session-a')).toBe(true)
+  })
+
+  it('rejects disk snapshots from another session and preserves agent type', () => {
+    const response = {
+      session_id: 'session-a',
+      subagents: [
+        {
+          agent_type: 'reviewer',
+          goal: 'Review',
+          id: 'reviewer-1',
+          index: 0,
+          status: 'completed'
+        }
+      ]
+    }
+
+    expect(pushDiskSnapshot(response, 'snapshot.json', 'session-b')).toBe(false)
+    expect(getSpawnHistory('session-b')).toEqual([])
+    expect(pushDiskSnapshot(response, 'snapshot.json', 'session-a')).toBe(true)
+    expect(getSpawnHistory('session-a')[0]?.subagents[0]?.agentType).toBe('reviewer')
   })
 })

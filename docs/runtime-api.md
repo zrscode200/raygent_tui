@@ -102,6 +102,17 @@ authoritative `output_tool_count` and at most 80 deduplicated display names.
 Provider-failure events report the fallback catalog Raygent actually used with
 a generic bounded warning.
 
+Delegation and replay controls are session-scoped:
+
+- `delegation.status`, `delegation.pause`, and `subagent.interrupt` accept and
+  return `session_id`; agent rows include `agent_type` when available, and stop
+  responses report the post-stop task status rather than assuming a kill;
+- `spawn_tree.list` and `spawn_tree.load` accept and return `session_id`;
+- the Ink client applies delegation responses only when request, response,
+  delegation-store, and active UI session ids agree. Replay/history/diff views
+  are filtered to that session and retain at most ten in-memory snapshots per
+  session.
+
 Model/provider metadata:
 
 - `model.options`, returning bounded static provider/profile rows for
@@ -364,6 +375,11 @@ workspace path:
 ```text
 $RAYGENT_STATE_DIR/workspaces/<workspace-name-hash>/tui/session-catalog.json
 ```
+
+Mutations hold a path-scoped thread lock and OS file lock across the complete
+read/merge/temporary-write/replace transaction, with a five-second acquisition
+bound. Primary tombstones are preserved across unrelated writes and rejected
+same-id live upserts so legacy rows cannot resurrect after restart.
 
 Catalog rows are schema-versioned TUI product records. They store bounded
 metadata such as Raygent session id, title, preview, message count,

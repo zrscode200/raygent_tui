@@ -4,14 +4,18 @@ import { join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { getDelegationState, resetDelegationState } from '../app/delegationStore.js'
+import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
+import { getSpawnDiff, setDiffPair, type SpawnSnapshot } from '../app/spawnHistoryStore.js'
 import { turnController } from '../app/turnController.js'
-import { getTurnState, resetTurnState } from '../app/turnStore.js'
+import { getTurnState, patchTurnState, resetTurnState } from '../app/turnStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import {
   createSessionThenClosePrevious,
   hydrateLiveSessionInflight,
   liveSessionInflightMessages,
   recoveryNotice,
+  resetSessionScopedStores,
   writeActiveSessionFile
 } from '../app/useSessionLifecycle.js'
 
@@ -130,5 +134,51 @@ describe('recoveryNotice', () => {
         }
       })
     ).toBe('recovered 3 messages · 7 runtime events · 2 interrupted work settled · last terminal completed')
+  })
+})
+
+describe('session-scoped store reset', () => {
+  it('clears flow overlays, turn state, and replay diff while binding delegation to the next session', () => {
+    const snapshot = (sessionId: string): SpawnSnapshot => ({
+      finishedAt: 2,
+      id: sessionId,
+      label: sessionId,
+      sessionId,
+      startedAt: 1,
+      subagents: []
+    })
+
+    resetOverlayState()
+    resetDelegationState('session-a')
+    patchOverlayState({
+      approval: { command: 'write', description: 'write file', sessionId: 'session-a' },
+      agents: true
+    })
+    setDiffPair({ baseline: snapshot('session-a'), candidate: snapshot('session-a') })
+    patchTurnState({
+      subagents: [
+        {
+          depth: 1,
+          goal: 'Old session',
+          id: 'old-agent',
+          index: 0,
+          notes: [],
+          parentId: null,
+          status: 'running',
+          taskCount: 1,
+          thinking: [],
+          toolCount: 0,
+          tools: []
+        }
+      ]
+    })
+
+    resetSessionScopedStores('session-b')
+
+    expect(getDelegationState().sessionId).toBe('session-b')
+    expect(getOverlayState().approval).toBeNull()
+    expect(getOverlayState().agents).toBe(true)
+    expect(getSpawnDiff()).toBeNull()
+    expect(getTurnState().subagents).toEqual([])
   })
 })

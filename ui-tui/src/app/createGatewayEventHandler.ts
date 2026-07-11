@@ -122,6 +122,10 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
   // Inject the disk-save callback into turnController so recordMessageComplete
   // can fire-and-forget a persist without having to plumb a gateway ref around.
   turnController.persistSpawnTree = async (subagents, sessionId) => {
+    if (!sessionId) {
+      return
+    }
+
     try {
       const startedAt = subagents.reduce<number>((min, s) => {
         if (!s.startedAt) {
@@ -141,7 +145,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       await rpc('spawn_tree.save', {
         finished_at: Date.now() / 1000,
         label: label.slice(0, 120),
-        session_id: sessionId ?? 'default',
+        session_id: sessionId,
         started_at: startedAt ? startedAt / 1000 : null,
         subagents
       })
@@ -224,16 +228,26 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
   const refreshDelegationStatus = (force = false) => {
     const now = Date.now()
+    const requestSessionId = getUiState().sid
+
+    if (!requestSessionId) {
+      return
+    }
 
     if (!force && now - lastDelegationFetchAt < 5000) {
       return
     }
 
     lastDelegationFetchAt = now
-    rpc<DelegationStatusResponse>('delegation.status', {})
+    rpc<DelegationStatusResponse>('delegation.status', { session_id: requestSessionId })
       .then(r => {
-        applyDelegationStatus(r)
-        mergeDelegationActiveRows(r)
+        if (getUiState().sid !== requestSessionId) {
+          return
+        }
+
+        if (applyDelegationStatus(r, requestSessionId)) {
+          mergeDelegationActiveRows(r)
+        }
       })
       .catch(() => {})
   }

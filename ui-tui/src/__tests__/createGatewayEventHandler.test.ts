@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createGatewayEventHandler } from '../app/createGatewayEventHandler.js'
+import { getDelegationState, resetDelegationState } from '../app/delegationStore.js'
 import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { turnController } from '../app/turnController.js'
 import { getTurnState, resetTurnState } from '../app/turnStore.js'
@@ -87,6 +88,57 @@ describe('createGatewayEventHandler', () => {
       role: 'assistant',
       text: 'Raygent gateway session is connected. Echo: hello from vitest'
     })
+  })
+
+  it('ignores a delayed delegation response after the active session changes', async () => {
+    const appended: Msg[] = []
+    const ctx = buildCtx(appended)
+    let resolveStatus: ((value: unknown) => void) | undefined
+    ctx.gateway.rpc = vi.fn((method: string) => {
+      if (method === 'delegation.status') {
+        return new Promise(resolve => {
+          resolveStatus = resolve
+        })
+      }
+
+      return Promise.resolve(null)
+    })
+    patchUiState({ sid: 'session-a' })
+    resetDelegationState('session-a')
+    const onEvent = createGatewayEventHandler(ctx)
+
+    onEvent({
+      payload: {
+        goal: 'Old session agent',
+        subagent_id: 'agent-a',
+        task_index: 0
+      },
+      session_id: 'session-a',
+      type: 'subagent.spawn_requested'
+    } as any)
+
+    expect(ctx.gateway.rpc).toHaveBeenCalledWith('delegation.status', {
+      session_id: 'session-a'
+    })
+
+    patchUiState({ sid: 'session-b' })
+    resetDelegationState('session-b')
+    resetTurnState()
+    resolveStatus?.({
+      active: [
+        {
+          goal: 'Old session agent',
+          status: 'running',
+          subagent_id: 'agent-a'
+        }
+      ],
+      session_id: 'session-a'
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(getDelegationState().sessionId).toBe('session-b')
+    expect(getTurnState().subagents).toEqual([])
   })
 
   it('merges usage.update without appending an assistant message', () => {

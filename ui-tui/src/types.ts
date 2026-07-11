@@ -21,6 +21,7 @@ export interface ActivityItem {
 export type SubagentStatus = 'completed' | 'error' | 'failed' | 'interrupted' | 'queued' | 'running' | 'timeout'
 
 export interface SubagentProgress {
+  agentType?: string
   apiCalls?: number
   costUsd?: number
   depth: number

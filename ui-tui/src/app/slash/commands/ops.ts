@@ -601,6 +601,10 @@ export const opsCommands: SlashCommand[] = [
     help: 'open the spawn-tree dashboard (live audit + kill/pause controls)',
     name: 'agents',
     run: (arg, ctx) => {
+      if (!ctx.sid) {
+        return ctx.transcript.sys('no active session')
+      }
+
       const sub = arg.trim().toLowerCase()
 
       // Stay compatible with the gateway `/agents [pause|resume|status]` CLI —
@@ -609,15 +613,21 @@ export const opsCommands: SlashCommand[] = [
       if (sub === 'pause' || sub === 'resume' || sub === 'unpause') {
         const paused = sub === 'pause'
         ctx.gateway.gw
-          .request<DelegationPauseResponse>('delegation.pause', { paused })
-          .then(r => {
-            applyDelegationStatus(r)
+          .request<DelegationPauseResponse>('delegation.pause', {
+            paused,
+            session_id: ctx.sid
+          })
+          .then(ctx.guarded<DelegationPauseResponse>(r => {
+            if (!applyDelegationStatus(r, ctx.sid)) {
+              return
+            }
+
             if (r?.pause_supported === false) {
               ctx.transcript.sys('delegation · pause unsupported by runtime')
               return
             }
             ctx.transcript.sys(`delegation · ${r?.paused ? 'paused' : 'resumed'}`)
-          })
+          }))
           .catch(ctx.guardedErr)
 
         return
@@ -625,6 +635,11 @@ export const opsCommands: SlashCommand[] = [
 
       if (sub === 'status') {
         const d = getDelegationState()
+
+        if (!ctx.sid || d.sessionId !== ctx.sid) {
+          return ctx.transcript.sys('no delegation status for the active session')
+        }
+
         const pause = d.pauseSupported ? (d.paused ? 'paused' : 'active') : 'pause unsupported'
         ctx.transcript.sys(
           `delegation · ${pause} · caps d${d.maxSpawnDepth ?? '?'}/${d.maxConcurrentChildren ?? '?'}`
@@ -641,7 +656,11 @@ export const opsCommands: SlashCommand[] = [
     help: 'replay a completed spawn tree · `/replay [N|last|list|load <path>]`',
     name: 'replay',
     run: (arg, ctx) => {
-      const history = getSpawnHistory()
+      if (!ctx.sid) {
+        return ctx.transcript.sys('no active session')
+      }
+
+      const history = getSpawnHistory(ctx.sid)
       const raw = arg.trim()
       const lower = raw.toLowerCase()
 
@@ -650,10 +669,14 @@ export const opsCommands: SlashCommand[] = [
         ctx.gateway
           .rpc<SpawnTreeListResponse>('spawn_tree.list', {
             limit: 30,
-            session_id: ctx.sid ?? 'default'
+            session_id: ctx.sid
           })
           .then(
             ctx.guarded<SpawnTreeListResponse>(r => {
+              if (r.session_id !== ctx.sid) {
+                return ctx.transcript.sys('archived spawn-tree response belongs to a different session')
+              }
+
               const entries = r.entries ?? []
 
               if (!entries.length) {
@@ -684,16 +707,26 @@ export const opsCommands: SlashCommand[] = [
         }
 
         ctx.gateway
-          .rpc<SpawnTreeLoadResponse>('spawn_tree.load', { path })
+          .rpc<SpawnTreeLoadResponse>('spawn_tree.load', {
+            path,
+            session_id: ctx.sid
+          })
           .then(
             ctx.guarded<SpawnTreeLoadResponse>(r => {
+              if (r.session_id !== ctx.sid) {
+                return ctx.transcript.sys('snapshot belongs to a different session')
+              }
+
               if (!r.subagents?.length) {
                 return ctx.transcript.sys('snapshot empty or unreadable')
               }
 
               // Push onto the in-memory history so the overlay picks it up
               // by index 1 just like any other snapshot.
-              pushDiskSnapshot(r, path)
+              if (!pushDiskSnapshot(r, path, ctx.sid)) {
+                return ctx.transcript.sys('snapshot belongs to a different session')
+              }
+
               patchOverlayState({ agents: true, agentsInitialHistoryIndex: 1 })
             })
           )
@@ -727,6 +760,10 @@ export const opsCommands: SlashCommand[] = [
     help: 'diff two completed spawn trees · `/replay-diff <baseline> <candidate>` (indexes from /replay list or history N)',
     name: 'replay-diff',
     run: (arg, ctx) => {
+      if (!ctx.sid) {
+        return ctx.transcript.sys('no active session')
+      }
+
       const parts = arg.trim().split(/\s+/).filter(Boolean)
 
       if (parts.length !== 2) {
@@ -734,7 +771,7 @@ export const opsCommands: SlashCommand[] = [
       }
 
       const [a, b] = parts
-      const history = getSpawnHistory()
+      const history = getSpawnHistory(ctx.sid)
 
       const resolve = (token: string): null | SpawnSnapshot => {
         const n = parseInt(token!, 10)
@@ -753,7 +790,10 @@ export const opsCommands: SlashCommand[] = [
         return ctx.transcript.sys(`replay-diff: could not resolve indices · history has ${history.length} entries`)
       }
 
-      setDiffPair({ baseline, candidate })
+      if (!setDiffPair({ baseline, candidate }, ctx.sid)) {
+        return ctx.transcript.sys('replay-diff: snapshots belong to a different session')
+      }
+
       patchOverlayState({ agents: true, agentsInitialHistoryIndex: 0 })
     }
   },

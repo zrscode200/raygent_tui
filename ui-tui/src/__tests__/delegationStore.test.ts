@@ -4,15 +4,16 @@ import { applyDelegationStatus, getDelegationState, resetDelegationState } from 
 
 describe('delegation store', () => {
   it('tracks unsupported pause honestly', () => {
-    resetDelegationState()
+    resetDelegationState('session-a')
 
-    applyDelegationStatus({
+    expect(applyDelegationStatus({
       durable: false,
       max_concurrent_children: 2,
       max_spawn_depth: 3,
       pause_supported: false,
-      paused: false
-    })
+      paused: false,
+      session_id: 'session-a'
+    }, 'session-a')).toBe(true)
 
     expect(getDelegationState()).toMatchObject({
       durable: false,
@@ -20,6 +21,22 @@ describe('delegation store', () => {
       maxSpawnDepth: 3,
       pauseSupported: false,
       paused: false
+    })
+  })
+
+  it('rejects delayed responses from another session', () => {
+    resetDelegationState('session-b')
+
+    expect(applyDelegationStatus({
+      max_spawn_depth: 9,
+      paused: true,
+      session_id: 'session-a'
+    }, 'session-a')).toBe(false)
+    expect(getDelegationState()).toMatchObject({
+      maxSpawnDepth: null,
+      paused: false,
+      sessionId: 'session-b',
+      updatedAt: null
     })
   })
 })

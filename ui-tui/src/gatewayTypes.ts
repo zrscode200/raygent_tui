@@ -862,6 +862,7 @@ export interface ArtifactOpenResponse {
 // ── Subagent events ──────────────────────────────────────────────────
 
 export interface SubagentEventPayload {
+  agent_type?: string
   api_calls?: number
   cost_usd?: number
   depth?: number
@@ -892,6 +893,7 @@ export interface SubagentEventPayload {
 
 export interface DelegationStatusResponse {
   active?: {
+    agent_type?: string
     depth?: number
     durable?: boolean
     goal?: string
@@ -910,12 +912,14 @@ export interface DelegationStatusResponse {
   max_spawn_depth?: number
   pause_supported?: boolean
   paused?: boolean
+  session_id?: string
 }
 
 export interface DelegationPauseResponse {
   pause_supported?: boolean
   paused?: boolean
   requested_paused?: boolean
+  session_id?: string
   warning?: string
 }
 
@@ -924,6 +928,7 @@ export interface SubagentInterruptResponse {
   status?: string
   stopped?: boolean
   subagent_id?: string
+  session_id?: string
   warning?: string
 }
 
@@ -940,6 +945,7 @@ export interface SpawnTreeListEntry {
 
 export interface SpawnTreeListResponse {
   entries?: SpawnTreeListEntry[]
+  session_id?: string
 }
 
 export interface SpawnTreeLoadResponse {

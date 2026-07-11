@@ -1,6 +1,6 @@
 import { Box, NoSelect, ScrollBox, type ScrollBoxHandle, Text, useInput, useStdout } from '@raygent/ink'
 import { useStore } from '@nanostores/react'
-import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   $delegationState,
@@ -11,6 +11,7 @@ import {
 import { patchOverlayState } from '../app/overlayStore.js'
 import { $spawnDiff, $spawnHistory, clearDiffPair, type SpawnSnapshot } from '../app/spawnHistoryStore.js'
 import { mergeDelegationActiveRows, useTurnSelector } from '../app/turnStore.js'
+import { getUiState } from '../app/uiStore.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import type { DelegationPauseResponse, DelegationStatusResponse, SubagentInterruptResponse } from '../gatewayTypes.js'
 import { asRpcResult } from '../lib/rpc.js'
@@ -429,6 +430,7 @@ function Detail({ id, node, t }: { id?: string; node: SubagentNode; t: Theme }) 
 
       <Box flexDirection="column" marginTop={1}>
         <Field name="depth" t={t} value={`${item.depth} · ${item.status}`} />
+        {item.agentType ? <Field name="agent type" t={t} value={item.agentType} /> : null}
         {item.model ? <Field name="model" t={t} value={item.model} /> : null}
         {item.toolsets?.length ? <Field name="toolsets" t={t} value={item.toolsets.join(', ')} /> : null}
         <Field name="tools" t={t} value={`${item.toolCount ?? 0} (subtree ${agg.totalTools})`} />
@@ -559,6 +561,7 @@ function ListRow({
   const goal = compactPreview(node.item.goal || 'subagent', width - 28 - node.item.depth * 2)
   const toolsCount = node.aggregate.totalTools > 0 ? ` ·${node.aggregate.totalTools}t` : ''
   const kids = node.children.length ? ` ·${node.children.length}↓` : ''
+  const agentType = node.item.agentType ? ` ·${node.item.agentType}` : ''
   const line = node.item.status === 'running' ? node.item.tools.at(-1) : undefined
   const paren = line ? line.indexOf('(') : -1
   const toolShort = line ? (paren > 0 ? line.slice(0, paren) : line).trim() : ''
@@ -575,6 +578,7 @@ function ListRow({
       <Text color={active ? fg : t.color.muted}>
         {toolsCount}
         {kids}
+        {agentType}
         {trailing}
       </Text>
     </Text>
@@ -691,12 +695,29 @@ function DiffView({
 
 // ── Main overlay ─────────────────────────────────────────────────────
 
-export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: AgentsOverlayProps) {
+export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, sessionId, t }: AgentsOverlayProps) {
   const liveSubagents = useTurnSelector(state => state.subagents)
   const delegation = useStore($delegationState)
-  const history = useStore($spawnHistory)
-  const diffPair = useStore($spawnDiff)
+  const allHistory = useStore($spawnHistory)
+  const storedDiffPair = useStore($spawnDiff)
   const { stdout } = useStdout()
+  const history = useMemo(
+    () => allHistory.filter(snapshot => snapshot.sessionId === sessionId),
+    [allHistory, sessionId]
+  )
+  const diffPair =
+    storedDiffPair?.baseline.sessionId === sessionId && storedDiffPair.candidate.sessionId === sessionId
+      ? storedDiffPair
+      : null
+  const isCurrentSession = useCallback(
+    () =>
+      Boolean(
+        sessionId &&
+          getUiState().sid === sessionId &&
+          $delegationState.get().sessionId === sessionId
+      ),
+    [sessionId]
+  )
 
   // historyIndex === 0: live turn.  1..N pulls the Nth-most-recent archived
   // snapshot.  /replay passes N on open.
@@ -715,6 +736,7 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
 
   const detailScrollRef = useRef<null | ScrollBoxHandle>(null)
   const prevLiveCountRef = useRef(liveSubagents.length)
+  const previousSessionIdRef = useRef(sessionId)
 
   // ── Derived state ──────────────────────────────────────────────────
 
@@ -777,15 +799,32 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
   }, [cursor, historyIndex, mode])
 
   useEffect(() => {
+    if (previousSessionIdRef.current === sessionId) {
+      return
+    }
+
+    previousSessionIdRef.current = sessionId
+    setHistoryIndex(0)
+    setCursor(0)
+    setFlash('')
+  }, [sessionId])
+
+  useEffect(() => {
     // Warm caps + paused flag on open.
-    gw.request<DelegationStatusResponse>('delegation.status', {})
+    if (!sessionId) {
+      return
+    }
+
+    gw.request<DelegationStatusResponse>('delegation.status', { session_id: sessionId })
       .then(r => {
         const result = asRpcResult<DelegationStatusResponse>(r)
-        applyDelegationStatus(result)
-        mergeDelegationActiveRows(result)
+
+        if (isCurrentSession() && applyDelegationStatus(result, sessionId)) {
+          mergeDelegationActiveRows(result)
+        }
       })
       .catch(() => {})
-  }, [gw])
+  }, [gw, isCurrentSession, sessionId])
 
   useEffect(() => {
     if (cursor >= rows.length) {
@@ -803,32 +842,65 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
     }
   }
 
-  const refreshDelegationStatus = () =>
-    gw.request<DelegationStatusResponse>('delegation.status', {})
+  const refreshDelegationStatus = () => {
+    if (!sessionId) {
+      return Promise.resolve()
+    }
+
+    return gw.request<DelegationStatusResponse>('delegation.status', { session_id: sessionId })
       .then(raw => {
         const r = asRpcResult<DelegationStatusResponse>(raw)
-        applyDelegationStatus(r)
-        mergeDelegationActiveRows(r)
+
+        if (isCurrentSession() && applyDelegationStatus(r, sessionId)) {
+          mergeDelegationActiveRows(r)
+        }
       })
       .catch(() => {})
+  }
 
-  const interrupt = (id: string) => gw.request<SubagentInterruptResponse>('subagent.interrupt', { subagent_id: id })
+  const interrupt = (id: string) => {
+    if (!sessionId) {
+      return Promise.resolve(null)
+    }
+
+    return gw
+      .request<SubagentInterruptResponse>('subagent.interrupt', {
+        session_id: sessionId,
+        subagent_id: id
+      })
+      .then(raw => {
+        const result = asRpcResult<SubagentInterruptResponse>(raw)
+
+        return isCurrentSession() && result?.session_id === sessionId ? result : null
+      })
+  }
 
   const killOne = (id: string) =>
     guardLive(() => {
       interrupt(id)
-        .then(raw => {
-          const r = asRpcResult<SubagentInterruptResponse>(raw)
+        .then(r => {
+          if (!r) {
+            return
+          }
+
           setFlash(r?.found ? `killing ${id}` : `not found: ${id}`)
           void refreshDelegationStatus()
         })
-        .catch(() => setFlash(`kill failed: ${id}`))
+        .catch(() => {
+          if (isCurrentSession()) {
+            setFlash(`kill failed: ${id}`)
+          }
+        })
     })
 
   const killSubtree = (node: SubagentNode) =>
     guardLive(() => {
       const ids = [node.item.id, ...descendantIds(node)]
-      Promise.all(ids.map(id => interrupt(id).catch(() => undefined))).then(refreshDelegationStatus)
+      Promise.all(ids.map(id => interrupt(id).catch(() => undefined))).then(() => {
+        if (isCurrentSession()) {
+          void refreshDelegationStatus()
+        }
+      })
       setFlash(`killing subtree · ${ids.length} node${ids.length === 1 ? '' : 's'}`)
     })
 
@@ -838,13 +910,28 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
         setFlash('pause unsupported by runtime')
         return
       }
-      gw.request<DelegationPauseResponse>('delegation.pause', { paused: !delegation.paused })
+      if (!sessionId) {
+        return
+      }
+
+      gw.request<DelegationPauseResponse>('delegation.pause', {
+        paused: !delegation.paused,
+        session_id: sessionId
+      })
         .then(raw => {
           const r = asRpcResult<DelegationPauseResponse>(raw)
-          applyDelegationStatus(r)
+
+          if (!isCurrentSession() || !applyDelegationStatus(r, sessionId)) {
+            return
+          }
+
           setFlash(r?.pause_supported === false ? 'pause unsupported by runtime' : r?.paused ? 'spawning paused' : 'spawning resumed')
         })
-        .catch(() => setFlash('pause failed'))
+        .catch(() => {
+          if (isCurrentSession()) {
+            setFlash('pause failed')
+          }
+        })
     })
 
   const stepHistory = (delta: -1 | 1) =>
@@ -1084,6 +1171,7 @@ interface AgentsOverlayProps {
   gw: GatewayClient
   initialHistoryIndex?: number
   onClose: () => void
+  sessionId: null | string
   t: Theme
 }
 

@@ -118,6 +118,10 @@ const copyTextToClipboard = (text: string, ctx: SlashRunCtx) => {
 }
 
 const copyLocalAssistant = (arg: string, ctx: SlashRunCtx) => {
+  if (ctx.stale()) {
+    return
+  }
+
   const all = ctx.local.getHistoryItems().filter(m => m.role === 'assistant')
   const target = all[arg ? Math.min(parseInt(arg, 10), all.length) - 1 : all.length - 1]
 
@@ -470,7 +474,9 @@ export const coreCommands: SlashCommand[] = [
             })
           )
           .catch(() => {
-            copyLocalAssistant(arg, ctx)
+            if (!ctx.stale()) {
+              copyLocalAssistant(arg, ctx)
+            }
           })
         return
       }

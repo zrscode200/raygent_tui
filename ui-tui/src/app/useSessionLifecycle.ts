@@ -23,8 +23,10 @@ import type {
 import { asRpcResult } from '../lib/rpc.js'
 import type { Msg, PanelSection, SessionInfo, Usage } from '../types.js'
 
+import { resetDelegationState } from './delegationStore.js'
 import type { ComposerActions, GatewayRpc, StateSetter } from './interfaces.js'
-import { patchOverlayState } from './overlayStore.js'
+import { patchOverlayState, resetFlowOverlays } from './overlayStore.js'
+import { clearDiffPair } from './spawnHistoryStore.js'
 import { turnController } from './turnController.js'
 import { patchTurnState } from './turnStore.js'
 import { getUiState, patchUiState } from './uiStore.js'
@@ -94,6 +96,13 @@ export const recoveryNotice = (recovery?: SessionRecoveryInfo) => {
   }
 
   return parts.join(' · ')
+}
+
+export const resetSessionScopedStores = (nextSessionId: null | string = null) => {
+  turnController.fullReset()
+  resetDelegationState(nextSessionId)
+  resetFlowOverlays()
+  clearDiffPair()
 }
 
 const trimTail = (items: Msg[]) => {
@@ -178,8 +187,8 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
     [rpc]
   )
 
-  const resetSession = useCallback(() => {
-    turnController.fullReset()
+  const resetSession = useCallback((nextSessionId: null | string = null) => {
+    resetSessionScopedStores(nextSessionId)
     setVoiceRecording(false)
     setVoiceProcessing(false)
     patchUiState({ bgTasks: new Set(), info: null, sid: null, usage: ZERO })
@@ -244,7 +253,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
       const info = r.info ?? null
       const requestedTitle = title?.trim() ?? ''
 
-      resetSession()
+      resetSession(r.session_id)
       setSessionStartedAt(Date.now())
 
       writeActiveSessionFile(r.session_id)
@@ -333,7 +342,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
           const info = r.info ?? null
           const running = Boolean(r.running || r.status === 'working' || r.status === 'waiting')
 
-          resetSession()
+          resetSession(r.session_id)
           setSessionStartedAt(r.started_at ? r.started_at * 1000 : Date.now())
           const transcript = [...toTranscriptMessages(r.messages), ...liveSessionInflightMessages(r.inflight)]
           setHistoryItems(info ? [introMsg(info), ...transcript] : transcript)
@@ -384,7 +393,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
             const info = r.info ?? null
             const running = Boolean(r.running || r.status === 'working' || r.status === 'waiting')
 
-            resetSession()
+            resetSession(r.session_id)
             setSessionStartedAt(r.started_at ? r.started_at * 1000 : Date.now())
 
             const resumed = [...toTranscriptMessages(r.messages), ...liveSessionInflightMessages(r.inflight)]
