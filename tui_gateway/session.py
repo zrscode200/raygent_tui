@@ -56,10 +56,6 @@ from tui_gateway.preset_migration import (
 )
 from tui_gateway.mcp_gateway import (
     build_mcp_gateway_client,
-    known_mcp_server_names,
-    mcp_registry_names,
-    mcp_status_payload_from_snapshot,
-    merge_mcp_status_rows,
     mcp_trust_payload,
     resolve_mcp_gateway_status,
 )
@@ -660,7 +656,7 @@ class GatewaySessionManager:
             runtime_profile,
             preset_profile,
         )
-        tool_inventory = _session_tool_inventory(session, runtime_profile_payload)
+        tool_inventory = _pending_session_tool_inventory()
         info = GatewaySessionInfo(
             session_id=resolved_session_id,
             model=_session_model(session) or model,
@@ -1280,6 +1276,30 @@ class GatewaySessionManager:
             usage = _apply_record_usage_update(record, update)
             return record.session_id, usage
 
+    def record_tool_catalog_event(
+        self, event: object
+    ) -> tuple[str, dict[str, Any]] | None:
+        inventory = _tool_inventory_payload_from_kernel_event(event)
+        if inventory is None:
+            return None
+        session_id = _non_empty_str(_field_value(event, "session_id"))
+        if session_id is None:
+            return None
+        with self._lock:
+            record = self._sessions.get(session_id)
+            if record is None:
+                return None
+            if _non_empty_str(_field_value(event, "agent_id")) != _session_root_agent_id(
+                record.session
+            ):
+                return None
+            record.info = replace(
+                record.info,
+                tool_inventory=inventory,
+                tools=_tool_inventory_tools(inventory),
+            )
+            return record.session_id, record.info.payload()
+
     def _compress_record(
         self,
         record: GatewaySessionRecord,
@@ -1592,57 +1612,22 @@ class GatewaySessionManager:
 
     def reload_mcp(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
-        if params.get("confirm") is not True:
-            return {
-                "message": (
-                    "/reload-mcp refreshes workspace MCP server status; "
-                    "run /reload-mcp now to confirm"
-                ),
-                "status": "confirm_required",
-            }
         with self._lock:
             record = self._record_for(_non_empty_str(params.get("session_id")))
         cwd = record.info.cwd or str(Path.cwd())
         workspace_profile = resolve_workspace_profile(cwd)
-        static_rows = resolve_mcp_gateway_status(cwd, profile=workspace_profile)
-        if not _record_mcp_live_enabled(record):
-            return {
-                "mcp_servers": static_rows,
-                "message": "MCP live reload requires an acknowledged tool-capable MCP session",
-                "status": "unavailable",
-            }
-        client = build_mcp_gateway_client(
-            cwd,
-            profile=workspace_profile,
-            trusted_config_digest=record.mcp_trust_digest,
-            require_trust=True,
-        )
-        rows = static_rows
-        if client is not None:
-            rows = merge_mcp_status_rows(
-                static_rows,
-                mcp_status_payload_from_snapshot(
-                    _run_blocking(client.registry_snapshot())
-                ),
-            )
-        record.info = GatewaySessionInfo(
-            session_id=record.info.session_id,
-            model=record.info.model,
-            cwd=record.info.cwd,
-            version=record.info.version,
-            profile_name=record.info.profile_name,
-            mcp_servers=rows,
-            runtime_profile=record.info.runtime_profile,
-            tool_inventory=record.info.tool_inventory,
-            tools=record.info.tools,
-            usage=record.info.usage,
-            workspace_capabilities=record.info.workspace_capabilities,
-            workspace_profile=record.info.workspace_profile,
-        )
+        configured_rows = resolve_mcp_gateway_status(cwd, profile=workspace_profile)
+        active_rows = [dict(row) for row in record.info.mcp_servers or ()]
         return {
-            "mcp_servers": rows,
-            "message": "MCP server status refreshed",
-            "status": "reloaded",
+            "active_mcp_servers": active_rows,
+            "configured_mcp_servers": configured_rows,
+            "message": (
+                "Workspace MCP configuration refreshed for new sessions; "
+                "the active session is unchanged."
+            ),
+            "scope": "next_session",
+            "session_id": record.session_id,
+            "status": "configuration_refreshed",
         }
 
     def tools_configure(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -1658,44 +1643,20 @@ class GatewaySessionManager:
         ] if isinstance(raw_names, list) else []
         with self._lock:
             record = self._record_for(_non_empty_str(params.get("session_id")))
-        known_servers = known_mcp_server_names(record.info.cwd or Path.cwd())
-        known_tools: set[str] = set()
-        if _record_mcp_live_enabled(record):
-            workspace_profile = resolve_workspace_profile(record.info.cwd or Path.cwd())
-            client = build_mcp_gateway_client(
-                record.info.cwd or Path.cwd(),
-                profile=workspace_profile,
-                trusted_config_digest=record.mcp_trust_digest,
-                require_trust=True,
-            )
-            if client is not None:
-                registry_servers, known_tools = mcp_registry_names(
-                    _run_blocking(client.registry_snapshot())
-                )
-                known_servers.update(registry_servers)
-        changed: list[str] = []
-        missing: list[str] = []
-        unknown: list[str] = []
-        for name in names:
-            server, tool = _mcp_tool_config_parts(name)
-            if server is None or server not in known_servers:
-                missing.append(server or name)
-            elif tool is not None and name not in known_tools:
-                unknown.append(name)
-            else:
-                changed.append(name)
-        response: dict[str, Any] = {
-            "changed": changed,
-            "missing_servers": list(dict.fromkeys(missing)),
+        requested = list(dict.fromkeys(names))
+        return {
+            "action": action,
+            "changed": [],
+            "message": (
+                "Active tool mutation is not supported. Raygent owns the "
+                "live catalog; change workspace configuration or preset and "
+                "start a new session."
+            ),
+            "requested": requested,
             "reset": False,
             "session_id": record.session_id,
-            "unknown": list(dict.fromkeys(unknown)),
+            "status": "unsupported",
         }
-        if changed:
-            response["warning"] = (
-                "MCP tool availability is derived from the live MCP registry"
-            )
-        return response
 
     def set_model(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
@@ -2735,29 +2696,6 @@ def _runtime_task_status_for_ui(value: object) -> str:
 def _runtime_task_is_active(value: object) -> bool:
     status = _non_empty_str(value) or "running"
     return status in {"pending", "running"}
-
-
-def _record_mcp_live_enabled(record: GatewaySessionRecord) -> bool:
-    runtime_profile = record.info.runtime_profile or {}
-    capabilities = runtime_profile.get("preset_capabilities")
-    tools = runtime_profile.get("tools")
-    return (
-        isinstance(capabilities, list)
-        and "mcp_ready" in capabilities
-        and tools != "none"
-    )
-
-
-def _mcp_tool_config_parts(value: str) -> tuple[str | None, str | None]:
-    if value.startswith("mcp__"):
-        parts = value.split("__")
-        server = parts[1] if len(parts) >= 2 and parts[1] else None
-        tool = parts[2] if len(parts) >= 3 and parts[2] else None
-        return server, tool
-    if ":" in value:
-        server, _tool = value.split(":", 1)
-        return server.strip() or None, _tool.strip() or None
-    return value.strip() or None, None
 
 
 def _stop_subagent_task(record: GatewaySessionRecord, subagent_id: str) -> dict[str, Any]:
@@ -5413,51 +5351,76 @@ def _session_runtime_profile_payload(
     return runtime_profile.payload()
 
 
-def _session_tool_inventory(
-    session: object,
-    runtime_profile: Mapping[str, Any],
-) -> dict[str, Any]:
-    config = getattr(session, "config", None)
-    deps = getattr(session, "deps", None)
-    ctx = getattr(session, "ctx", None)
-    configured_tools = tuple(getattr(config, "tools", ()) or ())
-    provider = getattr(deps, "tool_catalog_provider", None)
-    tools = configured_tools
-    source = "config"
-    expects_runtime_tools = _runtime_profile_expects_tools(runtime_profile)
-
-    if callable(provider) and config is not None and ctx is not None:
-        try:
-            provided = _run_blocking(provider(config, ctx, ()))
-        except Exception as exc:
-            return {
-                "available": False,
-                "count": None,
-                "names": [],
-                "source": "raygent_catalog_provider",
-                "warning": _catalog_warning_text(
-                    f"tool inventory unavailable: {exc}"
-                ),
-            }
-        if provided is not None:
-            tools = tuple(provided)
-            source = "raygent_catalog_provider"
-    elif not configured_tools and expects_runtime_tools:
-        return {
-            "available": False,
-            "count": None,
-            "names": [],
-            "source": "raygent_catalog_provider",
-        }
-
-    names = _tool_names_from_objects(tools)
+def _pending_session_tool_inventory() -> dict[str, Any]:
     return {
-        "available": True,
-        "count": len(names),
-        "names": list(names[:_MAX_TOOL_INVENTORY_NAMES]),
-        "source": source,
-        "truncated": len(names) > _MAX_TOOL_INVENTORY_NAMES,
+        "available": False,
+        "count": None,
+        "names": [],
+        "source": "raygent_event",
+        "truncated": False,
     }
+
+
+def _session_root_agent_id(session: object) -> str | None:
+    return (
+        _non_empty_str(_field_value(_field_value(session, "ctx"), "agent_id"))
+        or _non_empty_str(_field_value(_field_value(session, "config"), "agent_id"))
+        or _non_empty_str(
+            _field_value(_field_value(session, "transcript_scope"), "agent_id")
+        )
+    )
+
+
+def _tool_inventory_payload_from_kernel_event(
+    event: object,
+) -> dict[str, Any] | None:
+    if _field_value(event, "type") != "tool.catalog.completed":
+        return None
+    policy = _non_empty_str(_field_value(event, "content_policy"))
+    if policy not in {"metadata_only", "redacted"}:
+        return None
+    data = _field_value(event, "data")
+    if not isinstance(data, Mapping):
+        return None
+    count = data.get("output_tool_count")
+    failed = data.get("failed")
+    raw_names = data.get("tool_names")
+    if (
+        isinstance(count, bool)
+        or not isinstance(count, int)
+        or count < 0
+        or not isinstance(failed, bool)
+        or not isinstance(raw_names, (list, tuple))
+    ):
+        return None
+
+    names: list[str] = []
+    seen: set[str] = set()
+    for value in raw_names:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        name = value.strip()
+        if name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    if len(names) > count:
+        return None
+
+    shown = names[:_MAX_TOOL_INVENTORY_NAMES]
+    inventory: dict[str, Any] = {
+        "available": True,
+        "count": count,
+        "names": shown,
+        "source": "raygent_event",
+        "truncated": len(names) > len(shown) or count > len(shown),
+    }
+    if failed:
+        inventory["warning"] = (
+            "Raygent's tool catalog provider failed; showing the fallback "
+            "catalog used for this turn."
+        )
+    return inventory
 
 
 def _tool_inventory_tools(inventory: Mapping[str, Any]) -> dict[str, list[str]]:
@@ -5469,34 +5432,6 @@ def _tool_inventory_tools(inventory: Mapping[str, Any]) -> dict[str, list[str]]:
         if name
     ]
     return {"runtime": names} if names else {}
-
-
-def _tool_names_from_objects(tools: tuple[object, ...]) -> tuple[str, ...]:
-    names: list[str] = []
-    seen: set[str] = set()
-    for tool in tools:
-        name = getattr(tool, "name", None)
-        if not isinstance(name, str) or not name.strip():
-            continue
-        stripped = name.strip()
-        if stripped in seen:
-            continue
-        seen.add(stripped)
-        names.append(stripped)
-    return tuple(names)
-
-
-def _runtime_profile_expects_tools(profile: Mapping[str, Any]) -> bool:
-    tools = _non_empty_str(profile.get("tools"))
-    if tools is not None and tools != "none":
-        return True
-    capabilities = profile.get("preset_capabilities")
-    if isinstance(capabilities, list):
-        return any(
-            str(capability) in {"project_tools", "readonly_tools", "file_tools"}
-            for capability in capabilities
-        )
-    return False
 
 
 def _session_params_with_workspace_defaults(

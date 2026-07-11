@@ -299,12 +299,17 @@ trust. The preset confirmation names the exact configured server set and binds
 the current-session decision to a digest of its commands and arguments; missing
 or stale trust is rejected before process start. MCP subprocesses receive only a
 small non-secret environment allowlist.
-`/reload-mcp` refreshes those rows in the visible session, reports failed
-refreshes as failed, redacts common local paths and secret forms before
-truncation, and uses newline-delimited UTF-8 JSON-RPC. One deadline covers
-process start, initialize, write, read, tool call, and close (8 seconds by
-default, configured values capped at 60 seconds); messages are capped at 8 MiB
-and process groups are terminated on failure or cancellation.
+The active tool count and bounded names remain pending until Raygent emits the
+first `tool.catalog.completed` event for a turn. The TUI does not invoke the
+catalog provider merely to populate chrome. Bare `/tools` displays that
+observed active inventory; `/tools enable` and `/tools disable` are explicitly
+unsupported until Raygent exposes live-session catalog mutation.
+`/reload-mcp` re-reads workspace MCP configuration for new sessions and leaves
+the active session unchanged. Actual MCP stdio uses newline-delimited UTF-8
+JSON-RPC. One deadline covers process start, initialize, write, read, tool call,
+and close (8 seconds by default, configured values capped at 60 seconds);
+messages are capped at 8 MiB and process groups are terminated on failure or
+cancellation.
 Stdio MCP process launch currently fails closed on Windows until equivalent
 Job Object process-tree cleanup is available.
 

@@ -377,7 +377,7 @@ sys.stdin.buffer.read()
                 command="./tree_server.py",
                 enabled=True,
                 name="tree",
-                request_timeout_s=0.5,
+                request_timeout_s=2.0,
                 transport="stdio",
             )
             snapshot = asyncio.run(StdioMcpGatewayClient((config,), workspace_root=root).registry_snapshot())

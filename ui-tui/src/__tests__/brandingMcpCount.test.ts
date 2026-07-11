@@ -243,7 +243,7 @@ describe('branding Raygent preset summary', () => {
     expect(frame).not.toContain('0 tools')
   })
 
-  it('shows concrete runtime tool count when the gateway exposes effective tools', async () => {
+  it('shows the authoritative runtime count when displayed names are bounded', async () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
@@ -254,9 +254,10 @@ describe('branding Raygent preset summary', () => {
       },
       tool_inventory: {
         available: true,
-        count: 4,
+        count: 85,
         names: ['Read', 'Glob', 'Grep', 'ToolSearch'],
-        source: 'raygent_catalog_provider'
+        source: 'raygent_event',
+        truncated: true
       },
       tools: {
         runtime: ['Read', 'Glob', 'Grep', 'ToolSearch']
@@ -267,8 +268,39 @@ describe('branding Raygent preset summary', () => {
 
     expect(frame).toContain('runtime:')
     expect(frame).toContain('Read')
-    expect(frame).toContain('4 tools')
+    expect(frame).toContain('85 tools')
+    expect(frame).not.toContain('4 tools')
     expect(frame).not.toContain('effective tool inventory pending')
+  })
+
+  it('shows fallback-catalog warnings in active tool chrome', async () => {
+    const info = {
+      ...baseInfo([]),
+      runtime_profile: {
+        context: 'project',
+        preset: 'developer',
+        preset_capabilities: ['project_tools'],
+        tools: 'project'
+      },
+      tool_inventory: {
+        available: true,
+        count: 1,
+        names: ['Read'],
+        source: 'raygent_event',
+        warning: "Raygent's tool catalog provider failed; showing the fallback catalog used for this turn."
+      },
+      tools: { runtime: ['Read'] }
+    } satisfies SessionInfo
+
+    const frame = await renderFooter(info)
+
+    expect(frame).toContain('warning:')
+    expect(frame).toContain('fallback catalog used for this turn')
+
+    const noRowsFrame = await renderFooter({ ...info, tools: {} })
+
+    expect(noRowsFrame).toContain('warning:')
+    expect(noRowsFrame).toContain('fallback catalog used for this turn')
   })
 
   it('renders a readable fallback for future preset ids', async () => {

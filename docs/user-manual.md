@@ -193,8 +193,11 @@ Supported profile keys:
   catalog-provider seam. Workspace config requests capability but cannot grant
   executable trust: the preset confirmation names the exact server set for the
   current session, and stale or missing trust is rejected before launch.
-  `/reload-mcp` refreshes visible status rows, reports failed refreshes as
-  failed, redacts common secret/path forms before truncation, and uses bounded
+  The active tool inventory remains pending until Raygent emits a
+  `tool.catalog.completed` event for a turn. Bare `/tools` displays that
+  observed inventory; live `enable`/`disable` mutation is unsupported.
+  `/reload-mcp` re-reads workspace configuration for new sessions and does not
+  reload or replace active-session state. Actual MCP traffic uses bounded
   newline-delimited JSON-RPC. The whole lifecycle defaults to 8 seconds (capped
   at 60 seconds when configured), messages are capped at 8 MiB, subprocesses do
   not inherit provider credentials, and process groups are cleaned up on exit.
@@ -533,9 +536,12 @@ tool lifecycle updates appears as turn activity.
 
 ## Tools And Permissions
 
-The `Available Tools` area can show preset-derived tool policy even when
-Raygent has not exposed a concrete live tool inventory. Treat those rows as
-capability/policy facts, not proof that every listed tool has run.
+The `Available Tools` area distinguishes preset policy from observed runtime
+truth. Before the first turn catalog event, active tools are shown as pending.
+Afterward, the count comes from Raygent's authoritative event even when the
+displayed name list is bounded. Bare `/tools` shows the same observed state.
+Preset capability rows describe policy only; they are not proof that a tool is
+active.
 
 When a tool-enabled runtime asks for permission, the TUI can show a permission
 prompt backed by Raygent's permission handler. Current allow/deny decisions

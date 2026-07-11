@@ -7,7 +7,8 @@ import {
   normalizeBusyInputMode,
   normalizeIndicatorStyle,
   normalizeMouseTracking,
-  normalizeStatusBar
+  normalizeStatusBar,
+  refreshMcpConfigForNextSession
 } from '../app/useConfigSync.js'
 import type { ParsedVoiceRecordKey } from '../lib/platform.js'
 
@@ -456,5 +457,36 @@ describe('hydrateFullConfig', () => {
     // display flags (round-2 / round-8 invariant).
     await expect(hydrateFullConfig(gw, setBell)).resolves.toBeTruthy()
     expect(setBell).toHaveBeenCalledWith(true)
+  })
+})
+
+describe('refreshMcpConfigForNextSession', () => {
+  it('uses configuration-only reload semantics and reports new-session scope', async () => {
+    const gw = {
+      request: vi.fn(() => Promise.resolve({ scope: 'next_session', status: 'configuration_refreshed' })),
+      on: vi.fn(),
+      off: vi.fn()
+    } as any
+    const onActivity = vi.fn()
+
+    const response = await refreshMcpConfigForNextSession(gw, 'session-1', onActivity)
+
+    expect(response).toEqual({ scope: 'next_session', status: 'configuration_refreshed' })
+    expect(gw.request).toHaveBeenCalledWith('reload.mcp', { session_id: 'session-1' })
+    expect(onActivity).toHaveBeenCalledWith(
+      'MCP configuration changed; new sessions will use refreshed settings'
+    )
+  })
+
+  it('does not claim a refresh when the RPC fails', async () => {
+    const gw = {
+      request: vi.fn(() => Promise.reject(new Error('boom'))),
+      on: vi.fn(),
+      off: vi.fn()
+    } as any
+    const onActivity = vi.fn()
+
+    expect(await refreshMcpConfigForNextSession(gw, 'session-1', onActivity)).toBeNull()
+    expect(onActivity).not.toHaveBeenCalled()
   })
 })

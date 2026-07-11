@@ -1024,13 +1024,37 @@ describe('createSlashHandler', () => {
     expect(ctx.transcript.sys).toHaveBeenCalledWith('usage: /details <section> [hidden|collapsed|expanded|reset]')
   })
 
-  it('shows tool enable usage when names are missing', () => {
+  it('reports unsupported active tool mutation when names are missing', () => {
     const ctx = buildCtx()
 
     expect(createSlashHandler(ctx)('/tools enable')).toBe(true)
-    expect(ctx.transcript.sys).toHaveBeenNthCalledWith(1, 'usage: /tools enable <name> [name ...]')
-    expect(ctx.transcript.sys).toHaveBeenNthCalledWith(2, 'built-in toolset: /tools enable web')
-    expect(ctx.transcript.sys).toHaveBeenNthCalledWith(3, 'MCP tool: /tools enable github:create_issue')
+    expect(ctx.transcript.sys).toHaveBeenCalledWith(
+      'Active tool mutation is not supported. Change workspace configuration or preset and start a new session.'
+    )
+  })
+
+  it('shows the observed active tool inventory without slash execution', () => {
+    patchUiState({
+      info: {
+        model: 'demo-model',
+        tool_inventory: {
+          available: true,
+          count: 85,
+          names: ['Read', 'Glob'],
+          source: 'raygent_event',
+          truncated: true
+        },
+        tools: { runtime: ['Read', 'Glob'] }
+      }
+    })
+    const ctx = buildCtx()
+
+    expect(createSlashHandler(ctx)('/tools')).toBe(true)
+    expect(ctx.transcript.page).toHaveBeenCalledWith(
+      '85 active tools observed by Raygent\nRead\nGlob\nShowing 2 bounded names.',
+      'Active Tools'
+    )
+    expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -1051,7 +1075,7 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
   })
 
-  it('applies returned MCP rows after /reload-mcp reloads', async () => {
+  it('keeps active MCP rows unchanged and displays next-session configuration', async () => {
     patchUiState({
       info: {
         mcp_servers: [{ connected: false, name: 'github', status: 'configured', tools: 0, transport: 'stdio' }],
@@ -1061,21 +1085,57 @@ describe('createSlashHandler', () => {
     })
     const rpc = vi.fn(() =>
       Promise.resolve({
-        mcp_servers: [{ connected: true, name: 'github', status: 'connected', tools: 1, transport: 'stdio' }],
-        status: 'reloaded'
+        active_mcp_servers: [{ connected: false, name: 'github', status: 'configured', tools: 0, transport: 'stdio' }],
+        configured_mcp_servers: [{ connected: false, name: 'github', status: 'configured', tools: 0, transport: 'stdio' }],
+        message: 'Workspace MCP configuration refreshed for new sessions; the active session is unchanged.',
+        scope: 'next_session',
+        status: 'configuration_refreshed'
       })
     )
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
-    expect(createSlashHandler(ctx)('/reload-mcp now')).toBe(true)
+    expect(createSlashHandler(ctx)('/reload-mcp')).toBe(true)
 
     await vi.waitFor(() => {
       expect(getUiState().info?.mcp_servers).toEqual([
-        { connected: true, name: 'github', status: 'connected', tools: 1, transport: 'stdio' }
+        { connected: false, name: 'github', status: 'configured', tools: 0, transport: 'stdio' }
       ])
     })
-    expect(rpc).toHaveBeenCalledWith('reload.mcp', { confirm: true, session_id: 'sid-abc' })
-    expect(ctx.transcript.sys).toHaveBeenCalledWith('MCP servers reloaded')
+    expect(rpc).toHaveBeenCalledWith('reload.mcp', { session_id: 'sid-abc' })
+    expect(ctx.transcript.page).toHaveBeenCalledWith(
+      [
+        'Workspace MCP configuration refreshed for new sessions; the active session is unchanged.',
+        'active session: github: configured',
+        'new sessions: github: configured'
+      ].join('\n'),
+      'MCP Configuration'
+    )
+  })
+
+  it('reports the gateway unsupported result for named tool mutation', async () => {
+    const rpc = vi.fn(() =>
+      Promise.resolve({
+        action: 'disable',
+        changed: [],
+        message: 'Active tool mutation is not supported. Raygent owns the live catalog.',
+        requested: ['Read'],
+        status: 'unsupported'
+      })
+    )
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/tools disable Read')).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(
+        'Active tool mutation is not supported. Raygent owns the live catalog.'
+      )
+    })
+    expect(rpc).toHaveBeenCalledWith('tools.configure', {
+      action: 'disable',
+      names: ['Read'],
+      session_id: null
+    })
   })
 
   it('renders browser connect progress messages from the gateway', async () => {

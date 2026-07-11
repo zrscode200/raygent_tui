@@ -12,16 +12,15 @@ import type {
   RollbackDiffResponse,
   RollbackListResponse,
   RollbackRestoreResponse,
-  SlashExecResponse,
   SpawnTreeListResponse,
   SpawnTreeLoadResponse,
   ToolsConfigureResponse
 } from '../../../gatewayTypes.js'
 import type { PanelSection } from '../../../types.js'
 import { applyDelegationStatus, getDelegationState } from '../../delegationStore.js'
-import { applyReloadedMcpStatus } from '../../mcpStatusState.js'
 import { patchOverlayState } from '../../overlayStore.js'
 import { getSpawnHistory, pushDiskSnapshot, setDiffPair, type SpawnSnapshot } from '../../spawnHistoryStore.js'
+import { getUiState } from '../../uiStore.js'
 import type { SlashCommand } from '../types.js'
 
 interface SkillInfo {
@@ -64,6 +63,31 @@ interface SkillsBrowseResponse {
 
 interface SkillsReloadResponse {
   output?: string
+}
+
+const mcpRowsSummary = (rows: ReloadMcpResponse['active_mcp_servers']): string => {
+  if (!rows?.length) {
+    return 'none'
+  }
+
+  return rows.map(row => `${row.name}: ${row.status || 'unknown'}`).join(', ')
+}
+
+const activeToolInventoryText = (): string => {
+  const inventory = getUiState().info?.tool_inventory
+
+  if (inventory?.available !== true) {
+    return 'Active tool inventory is pending. Raygent has not completed a turn catalog yet.'
+  }
+
+  const count = typeof inventory.count === 'number' ? Math.max(0, Math.trunc(inventory.count)) : 0
+  const names = [...new Set((inventory.names ?? []).map(name => name.trim()).filter(Boolean))]
+  const headline = `${count} active ${count === 1 ? 'tool' : 'tools'} observed by Raygent`
+  const details = names.length ? `\n${names.join('\n')}` : ''
+  const suffix = inventory.truncated ? `\nShowing ${names.length} bounded names.` : ''
+  const warning = inventory.warning ? `\nWarning: ${inventory.warning}` : ''
+
+  return `${headline}${details}${suffix}${warning}`
 }
 
 const parseRollbackArgs = (parts: string[]): { deleteCreated: boolean; parts: string[] } => {
@@ -360,40 +384,20 @@ export const opsCommands: SlashCommand[] = [
 
   {
     aliases: ['reload_mcp'],
-    help: 'reload MCP servers in the live session (warns about prompt cache invalidation)',
+    help: 'refresh workspace MCP configuration for new sessions',
     name: 'reload-mcp',
-    run: (arg, ctx) => {
-      // Parse arg: `now` / `always` skip the confirmation gate.
-      // `always` additionally persists approvals.mcp_reload_confirm=false.
-      const a = (arg || '').trim().toLowerCase()
-      const params: { session_id: string | null; confirm?: boolean; always?: boolean } = {
-        session_id: ctx.sid
-      }
-      if (a === 'now' || a === 'approve' || a === 'once' || a === 'yes') {
-        params.confirm = true
-      } else if (a === 'always') {
-        params.confirm = true
-        params.always = true
-      }
-
+    run: (_arg, ctx) => {
       ctx.gateway
-        .rpc<ReloadMcpResponse>('reload.mcp', params)
+        .rpc<ReloadMcpResponse>('reload.mcp', { session_id: ctx.sid })
         .then(
           ctx.guarded<ReloadMcpResponse>(r => {
-            if (r.status === 'confirm_required') {
-              ctx.transcript.sys(r.message || '/reload-mcp requires confirmation')
-              return
-            }
-            applyReloadedMcpStatus(r, { sessionId: ctx.sid })
-            if (r.status === 'reloaded') {
-              ctx.transcript.sys(
-                params.always
-                  ? 'MCP servers reloaded · future /reload-mcp will run without confirmation'
-                  : 'MCP servers reloaded'
-              )
-              return
-            }
-            ctx.transcript.sys('reload complete')
+            const text = [
+              r.message || 'Workspace MCP configuration refreshed for new sessions; the active session is unchanged.',
+              `active session: ${mcpRowsSummary(r.active_mcp_servers)}`,
+              `new sessions: ${mcpRowsSummary(r.configured_mcp_servers)}`
+            ].join('\n')
+
+            ctx.transcript.page(text, 'MCP Configuration')
           })
         )
         .catch(ctx.guardedErr)
@@ -755,34 +759,19 @@ export const opsCommands: SlashCommand[] = [
   },
 
   {
-    help: 'enable or disable tools (client-side history reset on change)',
+    help: 'show observed active tools (live mutation is unsupported)',
     name: 'tools',
-    run: (arg, ctx, cmd) => {
+    run: (arg, ctx) => {
       const [subcommand, ...names] = arg.trim().split(/\s+/).filter(Boolean)
 
       if (subcommand !== 'disable' && subcommand !== 'enable') {
-        ctx.gateway.gw
-          .request<SlashExecResponse>('slash.exec', { command: cmd.slice(1), session_id: ctx.sid })
-          .then(r => {
-            if (ctx.stale()) {
-              return
-            }
-
-            const body = r?.output || '/tools: no output'
-            const text = r?.warning ? `warning: ${r.warning}\n${body}` : body
-            const long = text.length > 180 || text.split('\n').filter(Boolean).length > 2
-
-            long ? ctx.transcript.page(text, 'Tools') : ctx.transcript.sys(text)
-          })
-          .catch(ctx.guardedErr)
+        ctx.transcript.page(activeToolInventoryText(), 'Active Tools')
 
         return
       }
 
       if (!names.length) {
-        ctx.transcript.sys(`usage: /tools ${subcommand} <name> [name ...]`)
-        ctx.transcript.sys(`built-in toolset: /tools ${subcommand} web`)
-        ctx.transcript.sys(`MCP tool: /tools ${subcommand} github:create_issue`)
+        ctx.transcript.sys('Active tool mutation is not supported. Change workspace configuration or preset and start a new session.')
 
         return
       }
@@ -791,26 +780,7 @@ export const opsCommands: SlashCommand[] = [
         .rpc<ToolsConfigureResponse>('tools.configure', { action: subcommand, names, session_id: ctx.sid })
         .then(
           ctx.guarded<ToolsConfigureResponse>(r => {
-            if (r.info) {
-              ctx.session.setSessionStartedAt(Date.now())
-              ctx.session.resetVisibleHistory(r.info)
-            }
-
-            if (r.changed?.length) {
-              ctx.transcript.sys(`${subcommand === 'disable' ? 'disabled' : 'enabled'}: ${r.changed.join(', ')}`)
-            }
-
-            if (r.unknown?.length) {
-              ctx.transcript.sys(`unknown toolsets: ${r.unknown.join(', ')}`)
-            }
-
-            if (r.missing_servers?.length) {
-              ctx.transcript.sys(`missing MCP servers: ${r.missing_servers.join(', ')}`)
-            }
-
-            if (r.reset) {
-              ctx.transcript.sys('session reset. new tool configuration is active.')
-            }
+            ctx.transcript.sys(r.message || 'Active tool mutation is not supported.')
           })
         )
         .catch(ctx.guardedErr)

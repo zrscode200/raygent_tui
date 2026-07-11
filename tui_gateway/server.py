@@ -864,6 +864,10 @@ class GatewayServer:
             self._emit(event.type, event.payload, session_id=event.session_id)
 
     def _handle_kernel_event(self, event: object) -> None:
+        tool_catalog = self._session_manager.record_tool_catalog_event(event)
+        if tool_catalog is not None:
+            session_id, payload = tool_catalog
+            self._emit("session.info", payload, session_id=session_id)
         context_usage = self._session_manager.record_context_usage_event(event)
         if context_usage is not None:
             session_id, payload = context_usage

@@ -115,8 +115,14 @@ export const presetToolFallbackLines = (info: SessionInfo): string[] => {
 
   if (!profile.tools || profile.tools === 'none') {
     lines[0] = 'preset: no tools enabled'
-  } else if (info.tool_inventory?.available === false) {
-    lines.push('effective tool inventory unavailable')
+  }
+
+  if (info.tool_inventory?.available === false) {
+    lines.push('effective tool inventory pending')
+  } else if (info.tool_inventory?.available === true) {
+    const count = info.tool_inventory.count
+
+    lines.push(typeof count === 'number' ? `effective tool inventory: ${count} tools` : 'effective tool inventory observed')
   } else {
     lines.push('effective tool inventory pending')
   }
@@ -573,8 +579,11 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
 
   // ── Collapsible tools section ──
   const toolEntries = Object.entries(info.tools).sort()
-  const toolsTotal = flat(info.tools).length
   const toolInventoryKnown = info.tool_inventory?.available === true
+  const observedToolCount = toolInventoryKnown && typeof info.tool_inventory?.count === 'number'
+    ? Math.max(0, Math.trunc(info.tool_inventory.count))
+    : null
+  const toolsTotal = observedToolCount ?? flat(info.tools).length
   const toolFooter =
     toolsTotal > 0
       ? plural(toolsTotal, 'tool')
@@ -586,6 +595,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
   const presetName = presetDisplayName(info.runtime_profile?.preset)
   const presetLines = presetCapabilityLines(info)
   const presetToolLines = presetToolFallbackLines(info)
+  const toolInventoryWarning = info.tool_inventory?.warning?.trim()
   const workspaceCapability = info.workspace_capabilities
   const workspaceCapabilityLinesForInfo = workspaceCapabilityLines(info)
   const workspaceLines = workspaceProfileLines(info)
@@ -600,7 +610,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
     const shown = toolEntries.slice(0, TOOLSETS_MAX)
     const overflow = toolEntries.length - TOOLSETS_MAX
 
-    if (shown.length === 0 && presetToolLines.length > 0) {
+    if (shown.length === 0) {
       return (
         <>
           {presetToolLines.map(line => (
@@ -608,6 +618,9 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
               {line}
             </Text>
           ))}
+          {toolInventoryWarning && (
+            <Text color={t.color.muted} wrap="wrap">warning: {toolInventoryWarning}</Text>
+          )}
         </>
       )
     }
@@ -622,6 +635,9 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
         ))}
         {overflow > 0 && (
           <Text color={t.color.muted}>(and {overflow} more toolsets…)</Text>
+        )}
+        {toolInventoryWarning && (
+          <Text color={t.color.muted} wrap="wrap">warning: {toolInventoryWarning}</Text>
         )}
       </>
     )

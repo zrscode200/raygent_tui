@@ -101,6 +101,7 @@ class FakeUsageTotals:
 class FakeKernelEvent:
     type: str
     session_id: str
+    agent_id: str | None = None
     source: str = "query_engine"
     content_policy: str = "metadata_only"
     iteration: int | None = None
@@ -765,12 +766,16 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(event["params"]["payload"]["model"], "demo-model")
         self.assertEqual(event["params"]["payload"]["profile_name"], "fake")
 
-    def test_session_create_reports_effective_runtime_tool_inventory(self) -> None:
+    def test_session_create_leaves_runtime_tool_inventory_pending_without_discovery(self) -> None:
+        provider_calls = 0
+
         async def tool_catalog_provider(
             _config: object,
             _ctx: object,
             _skills: object,
         ) -> tuple[object, ...]:
+            nonlocal provider_calls
+            provider_calls += 1
             return (
                 SimpleNamespace(name="Read"),
                 SimpleNamespace(name="Glob"),
@@ -805,17 +810,191 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         )
 
         info = response["result"]["info"]
-        self.assertEqual(info["tools"], {"runtime": ["Read", "Glob", "Grep"]})
-        self.assertEqual(info["tool_inventory"]["available"], True)
-        self.assertEqual(info["tool_inventory"]["count"], 3)
-        self.assertEqual(info["tool_inventory"]["source"], "raygent_catalog_provider")
+        self.assertEqual(provider_calls, 0)
+        self.assertEqual(info["tools"], {})
+        self.assertEqual(info["tool_inventory"]["available"], False)
+        self.assertIsNone(info["tool_inventory"]["count"])
+        self.assertEqual(info["tool_inventory"]["source"], "raygent_event")
 
-    def test_reload_mcp_and_tools_configure_use_workspace_status_rows(self) -> None:
+    def test_tool_catalog_event_updates_matching_session_with_authoritative_count(self) -> None:
+        names = [f"Tool{index}" for index in range(85)]
+        event = FakeKernelEvent(
+            type="tool.catalog.completed",
+            session_id="tool-session",
+            data={
+                "failed": False,
+                "output_tool_count": 85,
+                "tool_names": names,
+            },
+        )
+        frames: list[dict[str, Any]] = []
+        session = FakeRaygentSession(
+            session_id="tool-session",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            kernel_events=[event],
+        )
+        server = GatewayServer(
+            event_sink=frames.append,
+            session_manager=GatewaySessionManager(
+                create_raygent=lambda **_kwargs: session,
+            ),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": "tool-session", "model": "demo-model"},
+            }
+        )
+
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": "tool-session", "text": "hello"},
+            }
+        )
+
+        info_events = [
+            frame["params"]["payload"]
+            for frame in frames
+            if frame.get("method") == "event"
+            and frame.get("params", {}).get("type") == "session.info"
+        ]
+        self.assertEqual(len(info_events), 2)
+        inventory = info_events[-1]["tool_inventory"]
+        self.assertEqual(inventory["available"], True)
+        self.assertEqual(inventory["count"], 85)
+        self.assertEqual(inventory["names"], names[:80])
+        self.assertEqual(inventory["source"], "raygent_event")
+        self.assertEqual(inventory["truncated"], True)
+        self.assertEqual(info_events[-1]["tools"], {"runtime": names[:80]})
+
+    def test_tool_catalog_event_rejects_wrong_policy_malformed_or_unknown_session(self) -> None:
+        manager = GatewaySessionManager(
+            create_raygent=lambda **kwargs: FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+        )
+        manager.create_session({"session_id": "tool-session", "model": "demo-model"})
+        events = (
+            {
+                "type": "tool.catalog.completed",
+                "session_id": "tool-session",
+                "data": {"output_tool_count": 1, "tool_names": ["Read"]},
+            },
+            FakeKernelEvent(
+                type="tool.catalog.completed",
+                session_id="tool-session",
+                content_policy="raw",
+                data={"output_tool_count": 1, "tool_names": ["Read"]},
+            ),
+            FakeKernelEvent(
+                type="tool.catalog.completed",
+                session_id="tool-session",
+                data={"output_tool_count": -1, "tool_names": []},
+            ),
+            FakeKernelEvent(
+                type="tool.catalog.completed",
+                session_id="tool-session",
+                data={"output_tool_count": "1", "tool_names": ["Read"]},
+            ),
+            FakeKernelEvent(
+                type="tool.catalog.completed",
+                session_id="tool-session",
+                data={"output_tool_count": 1, "tool_names": [1]},
+            ),
+            FakeKernelEvent(
+                type="tool.catalog.completed",
+                session_id="tool-session",
+                data={
+                    "failed": "yes",
+                    "output_tool_count": 1,
+                    "tool_names": ["Read"],
+                },
+            ),
+            FakeKernelEvent(
+                type="tool.catalog.completed",
+                session_id="tool-session",
+                data={"output_tool_count": 1, "tool_names": ["Read", "Glob"]},
+            ),
+            FakeKernelEvent(
+                type="tool.catalog.completed",
+                session_id="missing-session",
+                agent_id=None,
+                data={"output_tool_count": 1, "tool_names": ["Read"]},
+            ),
+            FakeKernelEvent(
+                type="tool.catalog.completed",
+                session_id="tool-session",
+                agent_id="child-agent",
+                data={
+                    "failed": False,
+                    "output_tool_count": 1,
+                    "tool_names": ["ChildTool"],
+                },
+            ),
+            FakeKernelEvent(
+                type="tool.catalog.started",
+                session_id="tool-session",
+                data={"output_tool_count": 1, "tool_names": ["Read"]},
+            ),
+        )
+
+        for event in events:
+            self.assertIsNone(manager.record_tool_catalog_event(event))
+
+        activated = manager.activate({"session_id": "tool-session"})
+        self.assertEqual(activated["info"]["tool_inventory"]["available"], False)
+        self.assertEqual(activated["info"]["tools"], {})
+
+    def test_tool_catalog_failure_reports_the_fallback_catalog_without_raw_error(self) -> None:
+        manager = GatewaySessionManager(
+            create_raygent=lambda **kwargs: FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+        )
+        manager.create_session({"session_id": "tool-session", "model": "demo-model"})
+
+        update = manager.record_tool_catalog_event(
+            FakeKernelEvent(
+                type="tool.catalog.completed",
+                session_id="tool-session",
+                data={
+                    "error": "token=SECRET /Users/alice/private",
+                    "failed": True,
+                    "output_tool_count": 1,
+                    "tool_names": ["Read", "Read"],
+                },
+            )
+        )
+
+        self.assertIsNotNone(update)
+        assert update is not None
+        inventory = update[1]["tool_inventory"]
+        self.assertEqual(inventory["count"], 1)
+        self.assertEqual(inventory["names"], ["Read"])
+        self.assertIn("fallback catalog", inventory["warning"])
+        self.assertNotIn("SECRET", str(inventory))
+        self.assertNotIn("/Users/alice", str(inventory))
+
+    def test_reload_mcp_and_tools_configure_are_side_effect_free_and_honest(self) -> None:
+        provider_calls = 0
+
         async def tool_catalog_provider(
             _config: object,
             _ctx: object,
             _skills: object,
         ) -> tuple[object, ...]:
+            nonlocal provider_calls
+            provider_calls += 1
             return (SimpleNamespace(name="Read"),)
 
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
@@ -863,22 +1042,28 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     },
                 }
             )
-            confirm = server.dispatch(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "reload.mcp",
-                    "params": {"session_id": "mcp-session"},
-                }
-            )
-            reloaded = server.dispatch(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "reload.mcp",
-                    "params": {"confirm": True, "session_id": "mcp-session"},
-                }
-            )
+            with patch("tui_gateway.session.build_mcp_gateway_client") as build_client:
+                reloaded = server.dispatch(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "reload.mcp",
+                        "params": {"session_id": "mcp-session"},
+                    }
+                )
+                configured = server.dispatch(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools.configure",
+                        "params": {
+                            "action": "enable",
+                            "names": ["github:search", "github:search", "missing:search"],
+                            "session_id": "mcp-session",
+                        },
+                    }
+                )
+                build_client.assert_not_called()
             activated = server.dispatch(
                 {
                     "jsonrpc": "2.0",
@@ -887,27 +1072,22 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "params": {"session_id": "mcp-session"},
                 }
             )
-            configured = server.dispatch(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 4,
-                    "method": "tools.configure",
-                    "params": {
-                        "action": "enable",
-                        "names": ["github:search", "github:create_issue", "missing:search"],
-                        "session_id": "mcp-session",
-                    },
-                }
-            )
 
         self.assertEqual(created["result"]["info"]["mcp_servers"][0]["name"], "github")
-        self.assertEqual(confirm["result"]["status"], "confirm_required")
-        self.assertEqual(reloaded["result"]["status"], "reloaded")
-        reloaded_by_name = {row["name"]: row for row in reloaded["result"]["mcp_servers"]}
-        self.assertEqual(reloaded_by_name["github"]["status"], "connected")
-        self.assertEqual(reloaded_by_name["github"]["tools"], 1)
-        self.assertEqual(reloaded_by_name["remote"]["status"], "failed")
-        self.assertEqual(created["result"]["info"]["tools"], {"runtime": ["Read"]})
+        self.assertEqual(provider_calls, 0)
+        self.assertEqual(reloaded["result"]["status"], "configuration_refreshed")
+        self.assertEqual(reloaded["result"]["scope"], "next_session")
+        self.assertIn("active session is unchanged", reloaded["result"]["message"])
+        self.assertEqual(
+            reloaded["result"]["active_mcp_servers"],
+            created["result"]["info"]["mcp_servers"],
+        )
+        configured_by_name = {
+            row["name"]: row for row in reloaded["result"]["configured_mcp_servers"]
+        }
+        self.assertEqual(configured_by_name["github"]["status"], "configured")
+        self.assertEqual(configured_by_name["remote"]["status"], "failed")
+        self.assertEqual(created["result"]["info"]["tools"], {})
         self.assertEqual(
             activated["result"]["info"]["tool_inventory"],
             created["result"]["info"]["tool_inventory"],
@@ -916,12 +1096,15 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             activated["result"]["info"]["tools"],
             created["result"]["info"]["tools"],
         )
-        self.assertEqual(configured["result"]["changed"], ["github:search"])
-        self.assertEqual(configured["result"]["missing_servers"], ["missing"])
-        self.assertEqual(configured["result"]["unknown"], ["github:create_issue"])
-        self.assertIn("live MCP registry", configured["result"]["warning"])
+        self.assertEqual(configured["result"]["status"], "unsupported")
+        self.assertEqual(configured["result"]["changed"], [])
+        self.assertEqual(
+            configured["result"]["requested"],
+            ["github:search", "missing:search"],
+        )
+        self.assertIn("Raygent owns the live catalog", configured["result"]["message"])
 
-    def test_reload_mcp_redacts_live_failure_warning(self) -> None:
+    def test_reload_mcp_does_not_launch_a_failing_server(self) -> None:
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
             return FakeRaygentSession(
                 session_id=str(kwargs["session_id"]),
@@ -960,22 +1143,20 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     },
                 }
             )
-            reloaded = server.dispatch(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "reload.mcp",
-                    "params": {"confirm": True, "session_id": "mcp-session"},
-                }
-            )
+            with patch("tui_gateway.session.build_mcp_gateway_client") as build_client:
+                reloaded = server.dispatch(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "reload.mcp",
+                        "params": {"session_id": "mcp-session"},
+                    }
+                )
+                build_client.assert_not_called()
 
-        [row] = reloaded["result"]["mcp_servers"]
-        self.assertEqual(row["status"], "failed")
-        warning = row["warning"]
-        self.assertIn("[path]", warning)
-        self.assertIn("token=[redacted]", warning)
-        self.assertNotIn(str(root), warning)
-        self.assertNotIn("SECRET123", warning)
+        [row] = reloaded["result"]["configured_mcp_servers"]
+        self.assertEqual(row["status"], "configured")
+        self.assertNotIn("warning", row)
 
     def test_mcp_status_payload_redacts_common_secret_and_path_forms(self) -> None:
         snapshot = SimpleNamespace(
@@ -1041,7 +1222,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(row["status"], "failed")
         self.assertIn("MCP request timed out", row["warning"])
 
-    def test_reload_mcp_requires_acknowledged_tool_capable_session(self) -> None:
+    def test_reload_mcp_refreshes_next_session_config_without_acknowledgement(self) -> None:
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
             return FakeRaygentSession(
                 session_id=str(kwargs["session_id"]),
@@ -1079,12 +1260,16 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "jsonrpc": "2.0",
                     "id": 2,
                     "method": "reload.mcp",
-                    "params": {"confirm": True, "session_id": "mcp-no-ack"},
+                    "params": {"session_id": "mcp-no-ack"},
                 }
             )
 
-        self.assertEqual(reloaded["result"]["status"], "unavailable")
-        self.assertEqual(reloaded["result"]["mcp_servers"][0]["status"], "configured")
+        self.assertEqual(reloaded["result"]["status"], "configuration_refreshed")
+        self.assertEqual(reloaded["result"]["scope"], "next_session")
+        self.assertEqual(
+            reloaded["result"]["configured_mcp_servers"][0]["status"],
+            "configured",
+        )
 
     def test_stdio_mcp_client_lists_and_calls_tools(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -5552,12 +5737,15 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
 
     def test_config_set_model_updates_session_metadata_without_rebuilding_provider(self) -> None:
         create_calls: list[dict[str, Any]] = []
+        provider_calls = 0
 
         async def tool_catalog_provider(
             _config: object,
             _ctx: object,
             _skills: object,
         ) -> tuple[object, ...]:
+            nonlocal provider_calls
+            provider_calls += 1
             return (SimpleNamespace(name="Read"), SimpleNamespace(name="Glob"))
 
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
@@ -5570,9 +5758,8 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 deps=SimpleNamespace(tool_catalog_provider=tool_catalog_provider),
             )
 
-        server = GatewayServer(
-            session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
-        )
+        manager = GatewaySessionManager(create_raygent=fake_create_raygent)
+        server = GatewayServer(session_manager=manager)
         server.dispatch(
             {
                 "jsonrpc": "2.0",
@@ -5580,6 +5767,17 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "method": "session.create",
                 "params": {"session_id": "session-model", "model": "demo-model"},
             }
+        )
+        manager.record_tool_catalog_event(
+            FakeKernelEvent(
+                type="tool.catalog.completed",
+                session_id="session-model",
+                data={
+                    "failed": False,
+                    "output_tool_count": 2,
+                    "tool_names": ["Read", "Glob"],
+                },
+            )
         )
         switched = server.dispatch(
             {
@@ -5611,6 +5809,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         )
 
         self.assertEqual(len(create_calls), 1)
+        self.assertEqual(provider_calls, 0)
         self.assertEqual(switched["result"]["value"], "deepseek-v4-flash")
         self.assertEqual(switched["result"]["info"]["model"], "deepseek-v4-flash")
         self.assertEqual(switched["result"]["info"]["profile_name"], "deepseek")

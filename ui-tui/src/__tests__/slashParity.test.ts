@@ -13,7 +13,7 @@ interface CommandRegistryLoad {
   names: string[]
 }
 
-const NATIVE_MUTATING_COMMANDS = new Set(['browser', 'busy', 'fast', 'reload-mcp', 'rollback', 'stop'])
+const NATIVE_RPC_COMMANDS = new Set(['browser', 'busy', 'fast', 'reload-mcp', 'rollback', 'stop'])
 
 const MUTATING_COMMANDS = [
   'background',
@@ -28,13 +28,11 @@ const MUTATING_COMMANDS = [
   'personality',
   'queue',
   'reasoning',
-  'reload-mcp',
   'retry',
   'rollback',
   'steer',
   'stop',
   'title',
-  'tools',
   'undo',
   'verbose',
   'voice',
@@ -76,7 +74,7 @@ const LOCAL_COMMAND_NAMES = new Set(
 const classifyRoute = (name: string): CommandRoute => {
   const normalized = name.toLowerCase()
 
-  if (NATIVE_MUTATING_COMMANDS.has(normalized)) {
+  if (NATIVE_RPC_COMMANDS.has(normalized)) {
     return 'native'
   }
 

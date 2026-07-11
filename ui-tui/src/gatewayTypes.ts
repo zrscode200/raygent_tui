@@ -668,16 +668,16 @@ export interface VoiceRecordResponse {
   text?: string
 }
 
-// ── Tools (TS keeps configure since it resets local history) ─────────
+// ── Tools ────────────────────────────────────────────────────────────
 
 export interface ToolsConfigureResponse {
+  action?: 'disable' | 'enable'
   changed?: string[]
-  enabled_toolsets?: string[]
-  info?: SessionInfo
-  missing_servers?: string[]
+  message?: string
+  requested?: string[]
   reset?: boolean
-  unknown?: string[]
-  warning?: string
+  session_id?: string
+  status?: 'unsupported' | string
 }
 
 // ── Model picker ─────────────────────────────────────────────────────
@@ -719,9 +719,12 @@ export interface PresetOptionsResponse {
 // ── MCP ──────────────────────────────────────────────────────────────
 
 export interface ReloadMcpResponse {
-  mcp_servers?: SessionInfo['mcp_servers']
-  status?: string
+  active_mcp_servers?: SessionInfo['mcp_servers']
+  configured_mcp_servers?: SessionInfo['mcp_servers']
   message?: string
+  scope?: 'next_session' | string
+  session_id?: string
+  status?: 'configuration_refreshed' | string
 }
 
 export interface ReloadEnvResponse {

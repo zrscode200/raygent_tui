@@ -88,12 +88,19 @@ Configuration and startup compatibility:
   creates a Raygent session, calls a provider, mutates files, or exposes raw
   absolute paths or secret values;
 - `terminal.resize`, acknowledgement only;
-- `reload.mcp`, currently a confirmed refresh of bounded workspace MCP status
-  rows. It updates the visible session info, reports failed live refreshes as
-  failed rows, redacts common secret/path forms before truncation, and does not
-  restart provider/model runtime state;
-- `tools.configure` for MCP names, currently reporting known/missing workspace
-  MCP servers honestly without creating unavailable tools.
+- `reload.mcp`, a side-effect-free refresh of workspace MCP configuration for
+  future sessions. It returns active-session rows and newly configured rows as
+  separate fields, never starts MCP, and never patches the active session;
+- `tools.configure`, an explicit `unsupported` result for live `enable` or
+  `disable` requests. Raygent owns the active catalog, so this RPC performs no
+  discovery or mutation and returns no changed names.
+
+Active tool inventory is event-derived. Session creation reports it as pending
+without invoking `tool_catalog_provider`. A validated, session-matched
+`tool.catalog.completed` kernel event updates `session.info` with Raygent's
+authoritative `output_tool_count` and at most 80 deduplicated display names.
+Provider-failure events report the fallback catalog Raygent actually used with
+a generic bounded warning.
 
 Model/provider metadata:
 

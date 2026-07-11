@@ -22,7 +22,6 @@ import {
   type IndicatorStyle,
   type StatusBarMode
 } from './interfaces.js'
-import { applyReloadedMcpStatus } from './mcpStatusState.js'
 import { turnController } from './turnController.js'
 import { patchUiState } from './uiStore.js'
 
@@ -135,6 +134,20 @@ const quietRpc = async <T extends Record<string, any> = Record<string, any>>(
   } catch {
     return null
   }
+}
+
+export const refreshMcpConfigForNextSession = async (
+  gw: GatewayClient,
+  sessionId: string,
+  onActivity: (message: string) => void
+): Promise<null | ReloadMcpResponse> => {
+  const response = await quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', { session_id: sessionId })
+
+  if (response) {
+    onActivity('MCP configuration changed; new sessions will use refreshed settings')
+  }
+
+  return response
 }
 
 const _voiceRecordKeyFromConfig = (cfg: ConfigFullResponse | null): ParsedVoiceRecordKey => {
@@ -269,13 +282,7 @@ export function useConfigSync({
 
         mtimeRef.current = next
 
-        quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', { session_id: sid, confirm: true }).then(r => {
-          if (!r) {
-            return
-          }
-          applyReloadedMcpStatus(r, { sessionId: sid })
-          turnController.pushActivity('MCP reloaded after config change')
-        })
+        void refreshMcpConfigForNextSession(gw, sid, message => turnController.pushActivity(message))
         void hydrateFullConfig(gw, setBellOnComplete, setVoiceRecordKey)
       })
     }, MTIME_POLL_MS)
