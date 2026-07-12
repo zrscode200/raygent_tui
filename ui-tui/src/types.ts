@@ -129,6 +129,7 @@ export interface ClarifyReq {
 }
 
 export interface Msg {
+  assistantOrdinal?: number
   info?: SessionInfo
   kind?: 'diff' | 'intro' | 'panel' | 'slash' | 'trail'
   panelData?: PanelData

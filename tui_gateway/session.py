@@ -17,33 +17,39 @@ import shlex
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 from tui_gateway.session_catalog import (
     MAX_CATALOG_ITEMS,
+    PRESET_SNAPSHOT_VERSION,
     SessionCatalogRecord,
     SessionCatalogStore,
     new_catalog_record,
 )
-from tui_gateway.session_recovery import SessionRecoveryPlan, plan_session_recovery
+from tui_gateway.session_recovery import (
+    SessionRecoveryPlan,
+    catalog_recovery_metadata_supported,
+    plan_session_recovery,
+)
 from tui_gateway.state_paths import (
-    legacy_runtime_event_dir,
-    legacy_runtime_task_dir,
-    legacy_transcript_dir,
     permission_record_dir,
     runtime_event_dir,
     runtime_task_dir,
     snapshot_dir,
     transcript_dir,
     tui_export_dir,
+    tui_state_dir,
+    workspace_state_root,
 )
 from tui_gateway.preset_migration import (
     ACKNOWLEDGEMENT_NAMES,
+    CURATED_OVERLAYS,
     CURATED_PRESETS,
     DEVELOPER_ACKNOWLEDGEMENT_NAMES,
     LEGACY_ACKNOWLEDGEMENT_FLAGS,
@@ -116,6 +122,7 @@ _MAX_LIVE_TRANSCRIPT_MESSAGES = 200
 _MAX_HYDRATED_TRANSCRIPT_MESSAGES = 80
 _MAX_HYDRATED_MESSAGE_CHARS = 3000
 _MAX_ARTIFACT_ENTRIES = 100
+_MAX_ARTIFACT_TASK_CANDIDATES = 400
 _MAX_ARTIFACT_OUTPUT_BYTES = 64 * 1024
 _DEFAULT_ARTIFACT_OUTPUT_BYTES = 8 * 1024
 _MAX_ARTIFACT_OUTPUT_CHARS = 20_000
@@ -196,9 +203,6 @@ _PRESET_CREATE_FLAGS: dict[str, str] = {
         "--ack shell --ack agents --ack mcp --ack worktree"
     ),
 }
-_SAFE_PRESET_OVERLAYS = frozenset(
-    {"artifacts", "compaction", "events", "session_index", "task_output", "transcripts"}
-)
 _ACKNOWLEDGEMENT_KEYS = frozenset(ACKNOWLEDGEMENT_NAMES)
 _LEGACY_ACK_KEYS = frozenset((*LEGACY_ACKNOWLEDGEMENT_FLAGS, LEGACY_FULL_DEVELOPER_FLAG))
 _PRESET_CAPABILITIES: dict[str, tuple[str, ...]] = {
@@ -265,6 +269,16 @@ _SECRET_VALUE_RE = re.compile(
     r"|\bAIza[0-9A-Za-z_-]{20,}\b"
     r")"
 )
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"(?i)((?<![A-Za-z0-9_-])(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|"
+    r"access[_-]?token|auth[_-]?token|credential|password|passwd|secret|token)"
+    r"(?:[_-][A-Za-z0-9]+)*\s*[:=]\s*)"
+    r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;]+)"
+)
+_AUTHORIZATION_HEADER_RE = re.compile(
+    r"(?im)(\bauthorization\s*:\s*)[^\r\n]*"
+)
+_SPAWN_TREE_TOKEN_RE = re.compile(r"st1_[0-9]{13}_[0-9a-f]{16}")
 _MCP_TRUST_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 
 
@@ -320,7 +334,7 @@ class GatewaySessionRecord:
     created_at: float
     last_active_at: float
     message_count: int = 0
-    messages: list[dict[str, str]] = field(default_factory=list)
+    messages: list[dict[str, Any]] = field(default_factory=list)
     title: str = ""
     preview: str = ""
     message_count_base: int = 0
@@ -344,6 +358,12 @@ class _SessionIndexRead:
     warnings: tuple[str, ...] = ()
     truncated: bool = False
     searched: bool = False
+
+
+@dataclass(frozen=True)
+class _CatalogRecoveryAvailability:
+    recoverable: bool
+    status: str
 
 
 @dataclass(frozen=True)
@@ -436,18 +456,36 @@ class GatewayPresetProfile:
             "context": _PRESET_CONTEXT_PROFILE[self.preset],
             "preset": self.preset,
             "preset_capabilities": list(dict.fromkeys(capabilities)),
+            "preset_snapshot_version": PRESET_SNAPSHOT_VERSION,
             "tools": tools,
         }
         if self.overlays:
             payload["preset_overlays"] = list(self.overlays)
-        if self.safety_acknowledgements:
-            payload["preset_options"] = acknowledgement_payload(
-                self.safety_acknowledgements
-            )
-        if not self.enable_runtime_tasks:
-            preset_options = dict(payload.get("preset_options", {}))
-            preset_options["enable_runtime_tasks"] = False
-            payload["preset_options"] = preset_options
+        preset_options = acknowledgement_payload(self.safety_acknowledgements)
+        preset_options.update(
+            {
+                "disable_prompt_fragment": self.disable_prompt_fragment,
+                "enable_compaction": self.enable_compaction,
+                "enable_runtime_events": self.enable_runtime_events,
+                "enable_session_index": self.enable_session_index,
+                "enable_runtime_tasks": self.enable_runtime_tasks,
+                "prompt_fragment_present": self.prompt_fragment is not None,
+            }
+        )
+        blocked_reasons: list[str] = []
+        if self.memory_dir is not None:
+            safe_memory_dir = _catalog_memory_dir(self.memory_dir)
+            if safe_memory_dir is None:
+                blocked_reasons.append("memory directory is not safely replayable")
+            else:
+                preset_options["memory_dir"] = safe_memory_dir
+        if self.prompt_fragment is not None and not self.disable_prompt_fragment:
+            blocked_reasons.append("custom prompt fragment is not safely replayable")
+        if self.mcp_trust_digest is not None:
+            blocked_reasons.append("MCP trust is session-bound and must be approved again")
+        payload["preset_options"] = preset_options
+        if blocked_reasons:
+            payload["recovery_blocked_reason"] = "; ".join(blocked_reasons)
         if self.legacy_preset:
             payload["preset_legacy_name"] = self.legacy_preset
         if self.mapping_notes:
@@ -588,6 +626,7 @@ class GatewaySessionManager:
             or "raygent-gateway-fake"
         )
         cwd = _non_empty_str(params.get("cwd")) or cwd
+        workspace_state_root(cwd)
         requested_session_id = _non_empty_str(params.get("session_id"))
         session_id = requested_session_id or f"raygent-tui-{uuid.uuid4().hex}"
         workspace_capabilities = resolve_workspace_capabilities(
@@ -656,6 +695,11 @@ class GatewaySessionManager:
             runtime_profile,
             preset_profile,
         )
+        if "provider" in params:
+            runtime_profile_payload = _runtime_profile_with_recovery_block(
+                runtime_profile_payload,
+                "explicit provider configuration is not safely replayable",
+            )
         tool_inventory = _pending_session_tool_inventory()
         info = GatewaySessionInfo(
             session_id=resolved_session_id,
@@ -814,12 +858,12 @@ class GatewaySessionManager:
 
     def spawn_tree_load(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
-        path = _non_empty_str(params.get("path"))
-        if path is None:
-            raise ValueError("path is required")
+        token = _non_empty_str(params.get("token"))
+        if token is None:
+            raise ValueError("spawn-tree token is required")
         with self._lock:
             record = self._record_for(_non_empty_str(params.get("session_id")))
-        return _load_spawn_tree_snapshot(record, path)
+        return _load_spawn_tree_snapshot(record, token)
 
     def record_assistant_message(self, session_id: str | None, text: object) -> None:
         if not session_id:
@@ -898,19 +942,65 @@ class GatewaySessionManager:
         limit = _limit_from_params(params.get("limit"))
         query = _non_empty_str(params.get("query")) or _non_empty_str(params.get("search"))
         result = self._catalog_store(cwd).list_records(limit=MAX_CATALOG_ITEMS)
+        catalog_session_ids = tuple(record.session_id for record in result.records)
         with self._lock:
             live_ids = frozenset(self._sessions)
         index = _run_blocking(
             _read_session_index(
                 cwd,
-                limit=limit,
+                limit=MAX_CATALOG_ITEMS,
                 query=query,
+                session_ids=catalog_session_ids,
             )
         )
         catalog_by_id = {record.session_id: record for record in result.records}
+        indexed_main_ids = frozenset(
+            session_id
+            for record in index.records
+            if (_non_empty_str(getattr(record, "branch_kind", None)) or "main") == "main"
+            if _session_index_record_has_entries(record)
+            if (session_id := _non_empty_str(getattr(record, "session_id", None)))
+            is not None
+        )
+        indexed_main_warning_ids = frozenset(
+            session_id
+            for record in index.records
+            if (_non_empty_str(getattr(record, "branch_kind", None)) or "main") == "main"
+            if _session_index_record_has_entries(record)
+            if tuple(getattr(record, "warnings", ()) or ())
+            if (session_id := _non_empty_str(getattr(record, "session_id", None)))
+            is not None
+        )
+        indexed_main_unreadable_ids = frozenset(
+            session_id
+            for record in index.records
+            if (_non_empty_str(getattr(record, "branch_kind", None)) or "main") == "main"
+            if not _session_index_record_has_entries(record)
+            if tuple(getattr(record, "warnings", ()) or ())
+            if (session_id := _non_empty_str(getattr(record, "session_id", None)))
+            is not None
+        )
+        recovery_by_id = _catalog_recovery_availability(
+            result.records,
+            live_ids=live_ids,
+            indexed_main_ids=indexed_main_ids,
+            indexed_main_warning_ids=indexed_main_warning_ids,
+            indexed_main_unreadable_ids=indexed_main_unreadable_ids,
+        )
+        display_index_records = tuple(
+            record
+            for record in index.records
+            if not (
+                (_non_empty_str(getattr(record, "branch_kind", None)) or "main") == "main"
+                and (_non_empty_str(getattr(record, "session_id", None)) or "")
+                in catalog_by_id
+                and not _session_index_record_has_entries(record)
+            )
+        )
         indexed_session_ids = {
             _non_empty_str(getattr(record, "session_id", None))
-            for record in index.records
+            for record in display_index_records
+            if (_non_empty_str(getattr(record, "branch_kind", None)) or "main") == "main"
             if _non_empty_str(getattr(record, "session_id", None)) is not None
         }
         sessions = [
@@ -920,24 +1010,29 @@ class GatewaySessionManager:
                     _non_empty_str(getattr(record, "session_id", None)) or ""
                 ),
                 live_ids=live_ids,
+                recovery=recovery_by_id.get(
+                    _non_empty_str(getattr(record, "session_id", None)) or ""
+                ),
                 matches=index.matches_by_branch_key.get(
                     _non_empty_str(getattr(record, "branch_key", None)) or ""
                 )
                 or (),
             )
-            for record in index.records
+            for record in display_index_records
         ]
         if query is None:
             sessions.extend(
                 _session_list_item(
                     record,
                     live_ids=live_ids,
+                    recovery=recovery_by_id.get(record.session_id),
                     index_status="not_indexed",
                 )
                 for record in result.records
                 if record.session_id not in indexed_session_ids
             )
-            sessions.sort(key=_session_list_sort_key)
+        sessions.sort(key=_session_list_sort_key)
+        response_truncated = index.truncated or len(sessions) > limit
         sessions = sessions[:limit]
         response: dict[str, Any] = {
             "sessions": sessions,
@@ -945,7 +1040,7 @@ class GatewaySessionManager:
         warnings = (*result.warnings, *index.warnings)
         if warnings:
             response["warning"] = "; ".join(warnings[:3])
-        if index.truncated:
+        if response_truncated:
             response["truncated"] = True
         if query is not None:
             response["query"] = query
@@ -1068,7 +1163,7 @@ class GatewaySessionManager:
                     "live gateway sessions must be closed with session.close"
                 )
         cwd = _non_empty_str(params.get("cwd")) or str(Path.cwd())
-        result = self._catalog_store(cwd).delete(session_id, tombstone=True)
+        result = self._catalog_store(cwd).delete(session_id)
         if not result.ok:
             raise LookupError("session catalog row not found")
         response: dict[str, Any] = {"deleted": session_id}
@@ -1207,6 +1302,39 @@ class GatewaySessionManager:
         if warnings:
             response["warnings"] = warnings[:8]
         return response
+
+    def copy_text(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
+        params = params or {}
+        with self._lock:
+            record = self._record_for(_non_empty_str(params.get("session_id")))
+        if "assistant_ordinal" in params:
+            assistant_ordinal = _optional_int(params.get("assistant_ordinal"))
+            if assistant_ordinal is None or assistant_ordinal < 1:
+                raise ValueError("session.copy_text assistant_ordinal must be a positive integer")
+            row, source, warnings = _assistant_export_row_by_ordinal(
+                record,
+                assistant_ordinal,
+            )
+            response: dict[str, Any] = {
+                "assistant_ordinal": assistant_ordinal,
+                "available": row is not None,
+                "session_id": record.session_id,
+                "source": source,
+            }
+            if row is not None:
+                response["text"] = row["text"]
+            if warnings:
+                response["warnings"] = warnings[:8]
+            return response
+        raw_text = params.get("text")
+        if not isinstance(raw_text, str):
+            raise ValueError("session.copy_text text must be a string")
+        text = _safe_transcript_text(raw_text, max_chars=None)
+        return {
+            "available": bool(text),
+            "session_id": record.session_id,
+            "text": text,
+        }
 
     def artifact_list(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
@@ -1365,13 +1493,12 @@ class GatewaySessionManager:
             )
 
         _apply_manual_compaction_to_engine(engine, result, post_messages)
-        rows = [
-            row
-            for row in (_visible_transcript_row(message) for message in post_messages)
-            if row is not None
-        ]
+        hydrated = _hydrate_transcript_messages(
+            post_messages,
+            limit=_MAX_LIVE_TRANSCRIPT_MESSAGES,
+        )
         with self._lock:
-            record.messages = rows[-_MAX_LIVE_TRANSCRIPT_MESSAGES:]
+            record.messages = list(hydrated)
             record.message_count_base = 0
             record.message_count = len(record.messages)
             if record.messages:
@@ -1732,7 +1859,7 @@ class GatewaySessionManager:
         record.message_count_base = catalog_record.message_count
         record.message_count = catalog_record.message_count
         try:
-            recovered_session, recovery_payload, hydrated_messages = _run_blocking(
+            recovered_session, recovery_payload, hydrated = _run_blocking(
                 _resume_raygent_session(
                     record.session,
                     session_id=catalog_record.session_id,
@@ -1745,7 +1872,7 @@ class GatewaySessionManager:
             finally:
                 raise RuntimeError(_recovery_failure_message(exc)) from exc
         record.session = recovered_session
-        record.messages = list(hydrated_messages)
+        record.messages = list(hydrated)
         record.message_count_base = max(catalog_record.message_count - len(record.messages), 0)
         record.message_count = record.message_count_base + len(record.messages)
         return record, recovery_payload
@@ -2188,6 +2315,38 @@ def _last_assistant_export_row(
         if row.get("role") == "assistant" and row.get("text"):
             return row, source, warnings
     return None, source, warnings
+
+
+def _assistant_export_row_by_ordinal(
+    record: GatewaySessionRecord,
+    assistant_ordinal: int,
+) -> tuple[dict[str, Any] | None, str, list[str]]:
+    store = getattr(record.session, "transcript_store", None)
+    scope = getattr(record.session, "transcript_scope", None)
+    if store is None or scope is None:
+        return None, "unavailable", []
+    try:
+        from raygent_harness.services.transcript import load_session_replay
+
+        replay = _run_blocking(load_session_replay(store, scope))
+    except Exception as exc:
+        warning = _safe_export_warning(f"transcript replay copy failed: {exc}")
+        return None, "raygent_transcript_replay", [warning] if warning else []
+
+    warnings = [
+        warning
+        for item in tuple(getattr(replay, "warnings", ()) or ())
+        if (warning := _safe_export_warning(item))
+    ]
+    current_ordinal = 0
+    for message in tuple(getattr(replay, "messages", ()) or ()):
+        row = _visible_transcript_row(message, max_chars=None)
+        if row is None or row.get("role") != "assistant" or not row.get("text"):
+            continue
+        current_ordinal += 1
+        if current_ordinal == assistant_ordinal:
+            return row, "raygent_transcript_replay", warnings
+    return None, "raygent_transcript_replay", warnings
 
 
 def _rows_from_transcript_entries(
@@ -2827,7 +2986,7 @@ def _save_spawn_tree_snapshot(
     now = time.time()
     finished_at = _optional_float(params.get("finished_at")) or now
     started_at = _optional_float(params.get("started_at"))
-    label = _bounded_ui_text(params.get("label") or _spawn_tree_label(subagents))
+    label = _safe_spawn_tree_text(params.get("label") or _spawn_tree_label(subagents))
     payload = {
         "finished_at": finished_at,
         "label": label,
@@ -2837,15 +2996,16 @@ def _save_spawn_tree_snapshot(
     }
     directory = _spawn_tree_dir(record)
     directory.mkdir(parents=True, exist_ok=True)
-    filename = f"{int(finished_at * 1000)}-{uuid.uuid4().hex[:8]}.json"
-    path = directory / filename
+    token_millis = int(now * 1000) % 10_000_000_000_000
+    token = f"st1_{token_millis:013d}_{uuid.uuid4().hex[:16]}"
+    path = directory / f"{token}.json"
     path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
     return {
         "count": len(subagents),
         "ok": True,
-        "path": _rel_workspace_path(record, path),
         "saved": True,
         "session_id": record.session_id,
+        "token": token,
     }
 
 
@@ -2854,7 +3014,10 @@ def _list_spawn_tree_snapshots(record: GatewaySessionRecord, *, limit: int) -> d
     entries: list[dict[str, Any]] = []
     if not directory.exists():
         return {"entries": entries, "session_id": record.session_id}
-    for path in sorted(directory.glob("*.json"), reverse=True)[:limit]:
+    for path in sorted(directory.glob("st1_*.json"), reverse=True)[:limit]:
+        token = path.stem
+        if _SPAWN_TREE_TOKEN_RE.fullmatch(token) is None:
+            continue
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -2865,61 +3028,46 @@ def _list_spawn_tree_snapshots(record: GatewaySessionRecord, *, limit: int) -> d
             {
                 "count": count,
                 "finished_at": _optional_float(raw.get("finished_at")),
-                "label": _bounded_ui_text(raw.get("label") or f"{count} subagents"),
-                "path": _rel_workspace_path(record, path),
+                "label": _safe_spawn_tree_text(raw.get("label") or f"{count} subagents"),
                 "session_id": record.session_id,
                 "started_at": _optional_float(raw.get("started_at")),
+                "token": token,
             }
         )
     return {"entries": entries, "session_id": record.session_id}
 
 
-def _load_spawn_tree_snapshot(record: GatewaySessionRecord, relpath: str) -> dict[str, Any]:
+def _load_spawn_tree_snapshot(record: GatewaySessionRecord, token: str) -> dict[str, Any]:
+    if _SPAWN_TREE_TOKEN_RE.fullmatch(token) is None:
+        return {"found": False, "session_id": record.session_id, "subagents": []}
     try:
-        path = _workspace_relative_path(record, relpath)
         directory = _spawn_tree_dir(record)
-        path.relative_to(directory)
+        path = directory / f"{token}.json"
+        if path.parent != directory:
+            raise ValueError("spawn-tree token escaped its session directory")
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, json.JSONDecodeError):
         return {"found": False, "session_id": record.session_id, "subagents": []}
     if not isinstance(raw, Mapping):
         return {"found": False, "session_id": record.session_id, "subagents": []}
+    if raw.get("session_id") != record.session_id:
+        return {"found": False, "session_id": record.session_id, "subagents": []}
     return {
         "finished_at": _optional_float(raw.get("finished_at")),
         "found": True,
-        "label": _bounded_ui_text(raw.get("label") or ""),
-        "path": _rel_workspace_path(record, path),
+        "label": _safe_spawn_tree_text(raw.get("label") or ""),
         "session_id": record.session_id,
         "started_at": _optional_float(raw.get("started_at")),
         "subagents": _bounded_spawn_subagents(raw.get("subagents")),
+        "token": token,
     }
 
 
 def _spawn_tree_dir(record: GatewaySessionRecord) -> Path:
-    safe_session = re.sub(r"[^A-Za-z0-9_.-]+", "_", record.session_id)[:80]
-    return (
-        Path(record.info.cwd).expanduser().resolve()
-        / ".raygent"
-        / "tui"
-        / "spawn-trees"
-        / safe_session
-    )
-
-
-def _workspace_relative_path(record: GatewaySessionRecord, relpath: str) -> Path:
-    root = Path(record.info.cwd).expanduser().resolve()
-    path = Path(relpath)
-    if path.is_absolute() or ".." in path.parts:
-        raise ValueError("path must stay inside the workspace")
-    return (root / path).resolve()
-
-
-def _rel_workspace_path(record: GatewaySessionRecord, path: Path) -> str:
-    root = Path(record.info.cwd).expanduser().resolve()
-    try:
-        return path.resolve().relative_to(root).as_posix()
-    except ValueError:
-        return path.name
+    safe_prefix = re.sub(r"[^A-Za-z0-9_.-]+", "_", record.session_id).strip("._-")
+    safe_prefix = safe_prefix[:40] or "session"
+    digest = sha256(record.session_id.encode("utf-8")).hexdigest()[:16]
+    return tui_state_dir(record.info.cwd) / "spawn-trees" / f"{safe_prefix}-{digest}"
 
 
 def _bounded_spawn_subagents(value: object) -> list[dict[str, Any]]:
@@ -2982,13 +3130,10 @@ def _bounded_spawn_value(value: object) -> object:
 
 
 def _safe_spawn_tree_text(value: object) -> str:
-    text = _bounded_ui_text(value)
+    text = _bounded_ui_text(value, limit=_MAX_SPAWN_TREE_TEXT * 4)
     if not text:
         return ""
-    text = _LOCAL_PATH_RE.sub("[path]", text)
-    if _contains_secret_like_text(text):
-        return "[redacted spawn replay]"
-    return text
+    return _safe_transcript_text(text, max_chars=_MAX_SPAWN_TREE_TEXT)
 
 
 def _spawn_tree_label(subagents: list[dict[str, Any]]) -> str:
@@ -3026,17 +3171,18 @@ def _task_output_artifact_entries(
     limit: int,
 ) -> tuple[list[dict[str, Any]], bool, list[str]]:
     store = _task_output_store(record)
-    tasks = _task_store_tasks(record)
-    if store is None and tasks is None:
+    candidates, candidate_source_available, warnings = _task_output_candidates(record)
+    if store is None and not candidate_source_available:
         return [], False, []
     if store is None:
         return [], False, ["task-output store is not available for this session"]
-    if tasks is None:
-        return [], False, ["task store is not available for this session"]
+    if not candidate_source_available:
+        return [], True, ["task state is not available for this session"]
+    if limit <= 0:
+        return [], True, warnings
 
     entries: list[dict[str, Any]] = []
-    warnings: list[str] = []
-    for task in list(tasks.values())[:limit]:
+    for task in candidates:
         entry = _task_output_artifact_entry(task, store=store)
         if entry is None:
             continue
@@ -3046,8 +3192,52 @@ def _task_output_artifact_entries(
     return entries, True, warnings
 
 
+def _task_output_candidates(
+    record: GatewaySessionRecord,
+) -> tuple[tuple[object, ...], bool, list[str]]:
+    durable_by_id: dict[str, object] = {}
+    live_by_id: dict[str, object] = {}
+    warnings: list[str] = []
+    runtime_store = _runtime_task_store(record)
+    runtime_scope = _runtime_task_scope(record)
+    source_available = False
+    if runtime_store is not None and runtime_scope is not None:
+        source_available = True
+        try:
+            result = _run_blocking(runtime_store.list_records(runtime_scope))
+            durable_records = tuple(getattr(result, "records", ()) or ())
+        except Exception as exc:
+            warnings.append(
+                _catalog_warning_text(f"durable task artifacts unavailable: {exc}")
+            )
+            durable_records = ()
+        for task in durable_records:
+            task_id = _non_empty_str(getattr(task, "task_id", None))
+            if task_id is not None:
+                durable_by_id[task_id] = task
+
+    tasks = _task_store_tasks(record)
+    if tasks is not None:
+        source_available = True
+        for task in tasks.values():
+            task_id = _non_empty_str(getattr(task, "id", None))
+            if task_id is not None:
+                live_by_id[task_id] = task
+
+    candidates = (
+        *live_by_id.values(),
+        *(task for task_id, task in durable_by_id.items() if task_id not in live_by_id),
+    )
+    if len(candidates) > _MAX_ARTIFACT_TASK_CANDIDATES:
+        warnings.append("task artifact candidates truncated")
+        candidates = candidates[:_MAX_ARTIFACT_TASK_CANDIDATES]
+    return candidates, source_available, warnings
+
+
 def _task_output_artifact_entry(task: object, *, store: object) -> dict[str, Any] | None:
-    task_id = _non_empty_str(getattr(task, "id", None))
+    task_id = _non_empty_str(getattr(task, "id", None)) or _non_empty_str(
+        getattr(task, "task_id", None)
+    )
     if task_id is None:
         return None
     artifact_id = _non_empty_str(getattr(task, "output_artifact_id", None))
@@ -3074,7 +3264,9 @@ def _task_output_artifact_entry(task: object, *, store: object) -> dict[str, Any
     }
     if artifact_id is not None:
         entry["artifact_id"] = artifact_id
-    task_type = _non_empty_str(getattr(task, "type", None))
+    task_type = _non_empty_str(getattr(task, "type", None)) or _non_empty_str(
+        getattr(task, "task_type", None)
+    )
     if task_type:
         entry["task_type"] = task_type
     store_kind = _non_empty_str(getattr(task, "output_store_kind", None))
@@ -3091,7 +3283,10 @@ def _task_has_output_reference(task: object, *, store: object) -> bool:
         return True
     if _non_empty_str(getattr(task, "output_artifact_id", None)) is not None:
         return True
-    size = _task_output_size(store, _non_empty_str(getattr(task, "id", None)) or "")
+    task_id = _non_empty_str(getattr(task, "id", None)) or _non_empty_str(
+        getattr(task, "task_id", None)
+    )
+    size = _task_output_size(store, task_id or "")
     return size is not None and size > 0
 
 
@@ -3251,10 +3446,10 @@ def _find_task_output_artifact(
     artifact_id: str,
 ) -> tuple[object, dict[str, Any]] | None:
     store = _task_output_store(record)
-    tasks = _task_store_tasks(record)
-    if store is None or tasks is None:
+    candidates, candidate_source_available, _warnings = _task_output_candidates(record)
+    if store is None or not candidate_source_available:
         return None
-    for task in tasks.values():
+    for task in candidates:
         entry = _task_output_artifact_entry(task, store=store)
         if entry is None:
             continue
@@ -3376,34 +3571,78 @@ def _catalog_record_from_gateway_record(
     )
 
 
+def _catalog_recovery_availability(
+    records: tuple[SessionCatalogRecord, ...],
+    *,
+    live_ids: frozenset[str],
+    indexed_main_ids: frozenset[str],
+    indexed_main_warning_ids: frozenset[str],
+    indexed_main_unreadable_ids: frozenset[str],
+) -> dict[str, _CatalogRecoveryAvailability]:
+    availability: dict[str, _CatalogRecoveryAvailability] = {}
+    for record in records:
+        if record.session_id in live_ids:
+            availability[record.session_id] = _CatalogRecoveryAvailability(
+                recoverable=True,
+                status="live",
+            )
+        elif record.session_id in indexed_main_unreadable_ids:
+            availability[record.session_id] = _CatalogRecoveryAvailability(
+                recoverable=False,
+                status="unreadable_transcript",
+            )
+        elif record.session_id not in indexed_main_ids:
+            availability[record.session_id] = _CatalogRecoveryAvailability(
+                recoverable=False,
+                status="missing_transcript",
+            )
+        elif not catalog_recovery_metadata_supported(record):
+            availability[record.session_id] = _CatalogRecoveryAvailability(
+                recoverable=False,
+                status="unsupported_catalog",
+            )
+        elif record.session_id in indexed_main_warning_ids:
+            availability[record.session_id] = _CatalogRecoveryAvailability(
+                recoverable=True,
+                status="recoverable_with_warnings",
+            )
+        else:
+            availability[record.session_id] = _CatalogRecoveryAvailability(
+                recoverable=True,
+                status="recoverable",
+            )
+    return availability
+
+
 async def _read_session_index(
     workspace_root: str | Path,
     *,
     limit: int,
     query: str | None,
+    session_ids: tuple[str, ...] = (),
 ) -> _SessionIndexRead:
     root = Path(workspace_root).expanduser().resolve()
-    primary = await _read_session_index_from_dirs(
+    discovered = await _read_session_index_from_dirs(
         transcript_dir(root),
         runtime_event_dir(root),
         runtime_task_dir(root),
         limit=limit,
         query=query,
+        session_ids=(),
+        include_all_sessions=True,
     )
-    legacy_dirs = (
-        legacy_transcript_dir(root),
-        legacy_runtime_event_dir(root),
-        legacy_runtime_task_dir(root),
-    )
-    primary_dirs = (transcript_dir(root), runtime_event_dir(root), runtime_task_dir(root))
-    if legacy_dirs == primary_dirs:
-        return primary
-    legacy = await _read_session_index_from_dirs(
-        *legacy_dirs,
-        limit=limit,
+    if not session_ids:
+        return discovered
+    catalog = await _read_session_index_from_dirs(
+        transcript_dir(root),
+        runtime_event_dir(root),
+        runtime_task_dir(root),
+        limit=max(len(session_ids), 1),
         query=query,
+        session_ids=session_ids,
+        include_all_sessions=False,
     )
-    return _merge_session_index_reads(primary, legacy, limit=limit)
+    return _merge_session_index_reads(discovered, catalog)
 
 
 async def _read_session_index_from_dirs(
@@ -3413,6 +3652,8 @@ async def _read_session_index_from_dirs(
     *,
     limit: int,
     query: str | None,
+    session_ids: tuple[str, ...],
+    include_all_sessions: bool,
 ) -> _SessionIndexRead:
     try:
         from raygent_harness.services.runtime_tasks import JsonRuntimeTaskStore
@@ -3435,7 +3676,10 @@ async def _read_session_index_from_dirs(
         runtime_event_store=runtime_event_store,
         runtime_task_store=runtime_task_store,
     )
-    scope = TranscriptSessionIndexScope(include_all_sessions=True)
+    scope = TranscriptSessionIndexScope(
+        session_ids=session_ids,
+        include_all_sessions=include_all_sessions,
+    )
 
     try:
         if query is not None:
@@ -3482,39 +3726,25 @@ async def _read_session_index_from_dirs(
 
 
 def _merge_session_index_reads(
-    primary: _SessionIndexRead,
-    legacy: _SessionIndexRead,
-    *,
-    limit: int,
+    *reads: _SessionIndexRead,
 ) -> _SessionIndexRead:
-    records_by_id: dict[str, object] = {}
-    for record in legacy.records:
-        key = _session_index_record_key(record)
-        if key:
-            records_by_id[key] = record
-    for record in primary.records:
-        key = _session_index_record_key(record)
-        if key:
-            records_by_id[key] = record
-    records = tuple(records_by_id.values())
-    records = tuple(
-        sorted(
-            records,
-            key=lambda item: (
-                -(_optional_float(getattr(item, "last_entry_at", None)) or 0.0),
-                _non_empty_str(getattr(item, "session_id", None)) or "",
-            ),
-        )[:limit]
-    )
-    matches: dict[str, tuple[object, ...]] = {}
-    matches.update(dict(legacy.matches_by_branch_key))
-    matches.update(dict(primary.matches_by_branch_key))
+    records_by_key: dict[str, object] = {}
+    matches_by_key: dict[str, tuple[object, ...]] = {}
+    warnings: list[str] = []
+    for read in reads:
+        warnings.extend(read.warnings)
+        for record in read.records:
+            key = _session_index_record_key(record)
+            if not key or key in records_by_key:
+                continue
+            records_by_key[key] = record
+            matches_by_key[key] = tuple(read.matches_by_branch_key.get(key, ()))
     return _SessionIndexRead(
-        records=records,
-        matches_by_branch_key=matches,
-        warnings=(*primary.warnings, *legacy.warnings),
-        truncated=primary.truncated or legacy.truncated or len(records_by_id) > limit,
-        searched=primary.searched or legacy.searched,
+        records=tuple(records_by_key.values()),
+        matches_by_branch_key=matches_by_key,
+        warnings=tuple(dict.fromkeys(warnings)),
+        truncated=any(read.truncated for read in reads),
+        searched=any(read.searched for read in reads),
     )
 
 
@@ -3539,8 +3769,6 @@ async def _read_session_activity(
     limit: int,
 ) -> dict[str, Any]:
     root = Path(workspace_root).expanduser().resolve()
-    event_dirs = [runtime_event_dir(root), legacy_runtime_event_dir(root)]
-    unique_event_dirs = list(dict.fromkeys(event_dirs))
     try:
         from raygent_harness.services.runtime_events import (
             JsonlRuntimeEventStore,
@@ -3559,36 +3787,23 @@ async def _read_session_activity(
         agent_id=agent_id,
         runtime_session_id=runtime_session_id,
     )
-    last_warning: str | None = None
-    result = None
-    raw_entries: tuple[object, ...] = ()
-    for event_dir in unique_event_dirs:
-        store = JsonlRuntimeEventStore(event_dir)
-        try:
-            read_limit = min(limit + 1, _MAX_ACTIVITY_ROWS + 1)
-            result = await store.read_result(
-                scope,
-                after_sequence=after_sequence,
-                limit=read_limit,
-            )
-        except Exception as exc:
-            last_warning = _activity_warning(exc)
-            continue
-
-        raw_entries = tuple(result.entries)
-        if raw_entries or event_dir == unique_event_dirs[-1]:
-            break
-    else:
-        raw_entries = ()
-        result = None
-    if result is None:
+    store = JsonlRuntimeEventStore(runtime_event_dir(root))
+    try:
+        read_limit = min(limit + 1, _MAX_ACTIVITY_ROWS + 1)
+        result = await store.read_result(
+            scope,
+            after_sequence=after_sequence,
+            limit=read_limit,
+        )
+    except Exception as exc:
         return {
             "events": [],
             "session_id": session_id,
             "truncated": False,
-            "warning": last_warning or "runtime activity unavailable",
+            "warning": _activity_warning(exc),
         }
 
+    raw_entries = tuple(result.entries)
     truncated = len(raw_entries) > limit
     entries = raw_entries[:limit]
     events = [_runtime_activity_payload(entry) for entry in entries]
@@ -3731,11 +3946,29 @@ def _session_index_warning(exc: BaseException) -> str:
     )
 
 
+def _session_index_record_has_entries(record: object) -> bool:
+    stats = getattr(record, "read_stats", None)
+    if (_optional_int(getattr(stats, "entries_retained", None)) or 0) > 0:
+        return True
+    return any(
+        (_optional_int(getattr(record, field_name, None)) or 0) > 0
+        for field_name in (
+            "compact_boundary_count",
+            "content_replacement_count",
+            "message_count",
+            "session_metadata_count",
+            "stream_event_count",
+            "tombstone_count",
+        )
+    )
+
+
 def _session_index_list_item(
     record: object,
     *,
     catalog_record: SessionCatalogRecord | None,
     live_ids: frozenset[str],
+    recovery: _CatalogRecoveryAvailability | None = None,
     matches: tuple[object, ...] = (),
 ) -> dict[str, Any]:
     session_id = _non_empty_str(getattr(record, "session_id", None)) or ""
@@ -3771,6 +4004,10 @@ def _session_index_list_item(
         or ""
     )
     payload: dict[str, Any] = {
+        "catalog_backed": is_main and catalog_record is not None,
+        "deletable": is_main
+        and catalog_record is not None
+        and session_id not in live_ids,
         "id": session_id if is_main else branch_key,
         "index": {
             "agent_id": _non_empty_str(getattr(record, "agent_id", None)) or "",
@@ -3814,7 +4051,13 @@ def _session_index_list_item(
         "provider_profile": catalog_record.provider_profile
         if catalog_record is not None and catalog_record.provider_profile
         else "",
-        "recoverable": is_main and catalog_record is not None,
+        "recoverable": is_main
+        and catalog_record is not None
+        and recovery is not None
+        and recovery.recoverable,
+        "recovery_status": (
+            recovery.status if is_main and recovery is not None else "index_only"
+        ),
         "runtime_events": runtime_events,
         "runtime_tasks": runtime_tasks,
         "runtime_profile": _catalog_runtime_profile_payload(catalog_record.runtime_profile)
@@ -3989,12 +4232,15 @@ def _session_list_item(
     record: SessionCatalogRecord,
     *,
     live_ids: frozenset[str],
+    recovery: _CatalogRecoveryAvailability | None,
     index_status: str = "catalog_cache",
 ) -> dict[str, Any]:
     status = record.status
     if status == "live" and record.session_id not in live_ids:
         status = "recovery_staged"
     return {
+        "catalog_backed": True,
+        "deletable": record.session_id not in live_ids,
         "id": record.session_id,
         "last_active": record.last_active_at,
         "message_count": record.message_count,
@@ -4003,7 +4249,8 @@ def _session_list_item(
         "provider_profile": record.provider_profile or "",
         "runtime_profile": _catalog_runtime_profile_payload(record.runtime_profile),
         "index_status": index_status,
-        "recoverable": True,
+        "recoverable": bool(recovery and recovery.recoverable),
+        "recovery_status": recovery.status if recovery is not None else "unavailable",
         "session_key": record.session_id,
         "source": "catalog",
         "started_at": record.created_at,
@@ -4115,7 +4362,7 @@ async def _resume_raygent_session(
     *,
     session_id: str,
     plan: SessionRecoveryPlan,
-) -> tuple[object, dict[str, Any], tuple[dict[str, str], ...]]:
+) -> tuple[object, dict[str, Any], tuple[dict[str, Any], ...]]:
     try:
         from raygent_harness.sdk import RaygentSession
         from raygent_harness.services.runtime_recovery import (
@@ -4134,35 +4381,50 @@ async def _resume_raygent_session(
     ctx = getattr(session, "ctx", None)
     if config is None or deps is None or ctx is None:
         raise TypeError("attached Raygent session does not expose recovery handles")
-    recovery_deps = _deps_for_recovery_state_dirs(deps, plan)
-
     handles = getattr(session, "handles", None)
     result = await resume_runtime_session(
         RuntimeRecoveryRequest(
             config=config,
-            deps=recovery_deps,
+            deps=deps,
             ctx=ctx,
             transcript_scope=TranscriptScope(session_id=session_id),
-            transcript_path=str(plan.transcript_path) if plan.transcript_path else None,
             task_output_store=getattr(handles, "task_output_store", None),
         )
     )
-    engine = result.build_query_engine(config, recovery_deps, ctx)
+    engine = result.build_query_engine(config, deps, ctx)
+    engine_deps = getattr(engine, "_deps", deps)
+    if getattr(engine_deps, "transcript_store", None) is not getattr(
+        deps,
+        "transcript_store",
+        None,
+    ):
+        raise RuntimeError("recovered Raygent engine changed the external transcript store")
+    _assert_recovery_store_cohesion(engine_deps, handles)
     recovered_handles = handles
     if recovered_handles is not None:
         try:
+            handle_updates: dict[str, object] = {
+                "transcript_scope": result.transcript_scope,
+                "transcript_store": getattr(engine_deps, "transcript_store", None),
+            }
+            for field_name in ("runtime_event_scope", "runtime_task_scope"):
+                scope = getattr(handles, field_name, None)
+                if scope is not None:
+                    handle_updates[field_name] = _recovered_runtime_scope(
+                        scope,
+                        result.transcript_scope,
+                    )
             recovered_handles = replace(
                 recovered_handles,
-                transcript_scope=result.transcript_scope,
-                transcript_store=result.transcript_store
-                or getattr(recovered_handles, "transcript_store", None),
+                **handle_updates,
             )
         except TypeError:
             recovered_handles = handles
+    _assert_recovery_scope_cohesion(recovered_handles, result.transcript_scope)
     recovered_session = RaygentSession(
         engine=engine,
         config=config,
-        deps=recovery_deps,
+        deps=engine_deps,
         ctx=ctx,
         _handles=recovered_handles,
     )
@@ -4173,27 +4435,71 @@ async def _resume_raygent_session(
     )
 
 
-def _deps_for_recovery_state_dirs(deps: object, plan: SessionRecoveryPlan) -> object:
-    replacements: dict[str, object] = {}
-    try:
-        from raygent_harness.services.runtime_events import JsonlRuntimeEventStore
-        from raygent_harness.services.runtime_tasks import JsonRuntimeTaskStore
-        from raygent_harness.services.transcript import JsonlTranscriptStore
-    except Exception:
-        return deps
+def _assert_recovery_store_cohesion(deps: object, handles: object | None) -> None:
+    if handles is None:
+        return
+    for field_name in (
+        "task_store",
+        "transcript_store",
+        "runtime_event_store",
+        "runtime_task_store",
+        "observability",
+    ):
+        deps_store = getattr(deps, field_name, None)
+        handle_store = getattr(handles, field_name, None)
+        if deps_store is not handle_store:
+            raise RuntimeError(
+                f"Raygent recovery handle mismatch for external {field_name}"
+            )
+    deps_output_dir = getattr(deps, "output_dir", None)
+    handles_output_dir = getattr(handles, "output_dir", None)
+    if deps_output_dir is not None and handles_output_dir is not None:
+        if Path(deps_output_dir).expanduser().resolve() != Path(
+            handles_output_dir
+        ).expanduser().resolve():
+            raise RuntimeError("Raygent recovery handle mismatch for external output_dir")
 
-    if plan.transcript_base_dir is not None:
-        replacements["transcript_store"] = JsonlTranscriptStore(plan.transcript_base_dir)
-    if plan.runtime_event_base_dir is not None:
-        replacements["runtime_event_store"] = JsonlRuntimeEventStore(plan.runtime_event_base_dir)
-    if plan.runtime_task_base_dir is not None:
-        replacements["runtime_task_store"] = JsonRuntimeTaskStore(plan.runtime_task_base_dir)
-    if not replacements:
-        return deps
+
+def _assert_recovery_scope_cohesion(
+    handles: object | None,
+    transcript_scope: object,
+) -> None:
+    if handles is None:
+        return
+    if getattr(handles, "transcript_scope", None) is not transcript_scope:
+        raise RuntimeError("Raygent recovery handle mismatch for transcript_scope")
+    session_id = _non_empty_str(getattr(transcript_scope, "session_id", None))
+    runtime_session_id = _non_empty_str(
+        getattr(transcript_scope, "runtime_session_id", None)
+    )
+    agent_id = _non_empty_str(getattr(transcript_scope, "agent_id", None))
+    for field_name in ("runtime_event_scope", "runtime_task_scope"):
+        scope = getattr(handles, field_name, None)
+        scope_session_id = _non_empty_str(getattr(scope, "session_id", None))
+        scope_runtime_session_id = _non_empty_str(
+            getattr(scope, "runtime_session_id", None)
+        )
+        scope_agent_id = _non_empty_str(getattr(scope, "agent_id", None))
+        if scope is not None and (
+            scope_session_id != session_id
+            or scope_runtime_session_id != runtime_session_id
+            or (hasattr(scope, "agent_id") and scope_agent_id != agent_id)
+        ):
+            raise RuntimeError(
+                f"Raygent recovery handle mismatch for external {field_name}"
+            )
+
+
+def _recovered_runtime_scope(scope: object, transcript_scope: object) -> object:
+    updates = {
+        field_name: getattr(transcript_scope, field_name, None)
+        for field_name in ("session_id", "runtime_session_id", "agent_id")
+        if hasattr(scope, field_name)
+    }
     try:
-        return replace(deps, **replacements)
-    except Exception:
-        return deps
+        return replace(scope, **updates)
+    except TypeError as exc:
+        raise RuntimeError("Raygent recovery scope cannot be aligned") from exc
 
 
 def _runtime_recovery_payload(
@@ -4281,22 +4587,40 @@ def _runtime_event_replay_payload(value: object) -> dict[str, Any]:
     }
 
 
-def _hydrated_transcript_messages(result: object) -> tuple[dict[str, str], ...]:
+def _hydrated_transcript_messages(result: object) -> tuple[dict[str, Any], ...]:
     replay = getattr(result, "replay", None)
     messages = tuple(getattr(replay, "messages", ()) or ())
-    rows = [
-        row
-        for row in (_visible_transcript_row(message) for message in messages)
-        if row is not None
-    ]
-    return tuple(rows[-_MAX_HYDRATED_TRANSCRIPT_MESSAGES:])
+    return _hydrate_transcript_messages(
+        messages,
+        limit=_MAX_HYDRATED_TRANSCRIPT_MESSAGES,
+    )
+
+
+def _hydrate_transcript_messages(
+    messages: Sequence[object],
+    *,
+    limit: int,
+) -> tuple[dict[str, Any], ...]:
+    rows: list[dict[str, Any]] = []
+    assistant_ordinal = 0
+    for message in messages:
+        row = _visible_transcript_row(message)
+        if row is None:
+            continue
+        if row.get("role") == "assistant":
+            assistant_ordinal += 1
+            row["assistant_ordinal"] = assistant_ordinal
+        rows.append(row)
+        if len(rows) > limit:
+            rows.pop(0)
+    return tuple(rows)
 
 
 def _visible_transcript_row(
     message: object,
     *,
     max_chars: int | None = _MAX_HYDRATED_MESSAGE_CHARS,
-) -> dict[str, str] | None:
+) -> dict[str, Any] | None:
     if not isinstance(message, Mapping):
         return None
 
@@ -4350,11 +4674,16 @@ def _safe_transcript_text(
     if not text:
         return ""
     text = _LOCAL_PATH_RE.sub("[path]", text)
-    if _contains_secret_like_text(text):
-        return "[redacted transcript message]"
+    text = _redact_transcript_secrets(text)
     if max_chars is not None and len(text) > max_chars:
         return text[: max_chars - 1].rstrip() + "…"
     return text
+
+
+def _redact_transcript_secrets(value: str) -> str:
+    text = _AUTHORIZATION_HEADER_RE.sub(r"\1[redacted]", value)
+    text = _SECRET_ASSIGNMENT_RE.sub(r"\1[redacted]", text)
+    return _SECRET_VALUE_RE.sub("[redacted]", text)
 
 
 def _contains_secret_like_text(value: str) -> bool:
@@ -4681,7 +5010,7 @@ def _append_transcript_message(
     record.messages.append({"role": role, "text": normalized})
     if len(record.messages) > _MAX_LIVE_TRANSCRIPT_MESSAGES:
         del record.messages[: len(record.messages) - _MAX_LIVE_TRANSCRIPT_MESSAGES]
-    record.preview = normalized[:120]
+    record.preview = _safe_transcript_text(normalized, max_chars=120)
     record.message_count = record.message_count_base + len(record.messages)
     record.last_active_at = time.time()
 
@@ -4690,8 +5019,8 @@ def _session_preview(record: GatewaySessionRecord) -> str:
     for message in reversed(record.messages):
         text = _non_empty_str(message.get("text"))
         if text is not None:
-            return text[:120]
-    return record.preview
+            return _safe_transcript_text(text, max_chars=120)
+    return _safe_transcript_text(record.preview, max_chars=120)
 
 
 def resolve_provider(spec: object | None) -> object:
@@ -4970,8 +5299,8 @@ def _preset_overlays_from_params(value: object) -> tuple[str, ...]:
     for overlay in migrated.overlays:
         if not overlay:
             continue
-        if overlay not in _SAFE_PRESET_OVERLAYS:
-            choices = ", ".join(sorted(_SAFE_PRESET_OVERLAYS))
+        if overlay not in CURATED_OVERLAYS:
+            choices = ", ".join(sorted(CURATED_OVERLAYS))
             raise ValueError(f"Raygent preset overlays must be one of: {choices}")
         if overlay not in overlays:
             overlays.append(overlay)
@@ -5361,6 +5690,28 @@ def _session_runtime_profile_payload(
     if preset_profile.enabled:
         return preset_profile.payload()
     return runtime_profile.payload()
+
+
+def _runtime_profile_with_recovery_block(
+    runtime_profile: Mapping[str, Any],
+    reason: str,
+) -> dict[str, Any]:
+    payload = dict(runtime_profile)
+    existing = _non_empty_str(payload.get("recovery_blocked_reason"))
+    payload["recovery_blocked_reason"] = "; ".join(
+        item for item in (existing, reason) if item
+    )
+    return payload
+
+
+def _catalog_memory_dir(value: str) -> str | None:
+    path = Path(value.strip())
+    if path.is_absolute() or ".." in path.parts:
+        return None
+    normalized = path.as_posix()
+    if normalized in {"", "."}:
+        return None
+    return normalized
 
 
 def _pending_session_tool_inventory() -> dict[str, Any]:

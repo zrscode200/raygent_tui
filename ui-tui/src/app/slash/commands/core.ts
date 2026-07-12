@@ -8,6 +8,7 @@ import type {
   ConfigGetValueResponse,
   ConfigSetResponse,
   RollbackRestoreResponse,
+  SessionCopyTextResponse,
   SessionLastAssistantResponse,
   SessionSaveResponse,
   SessionStatusResponse,
@@ -129,7 +130,31 @@ const copyLocalAssistant = (arg: string, ctx: SlashRunCtx) => {
     return ctx.transcript.sys('nothing to copy — start a conversation first')
   }
 
-  copyTextToClipboard(target.text, ctx)
+  if (!ctx.sid) {
+    return ctx.transcript.sys('no active session — assistant copy is unavailable')
+  }
+
+  ctx.gateway
+    .rpc<SessionCopyTextResponse>('session.copy_text', {
+      session_id: ctx.sid,
+      ...(target.assistantOrdinal
+        ? { assistant_ordinal: target.assistantOrdinal }
+        : { text: target.text })
+    })
+    .then(
+      ctx.guarded<SessionCopyTextResponse>(response => {
+        const text = response?.text
+
+        if (!response?.available || !text) {
+          ctx.transcript.sys('nothing safe to copy')
+
+          return
+        }
+
+        copyTextToClipboard(text, ctx)
+      })
+    )
+    .catch(ctx.guardedErr)
 }
 
 export const coreCommands: SlashCommand[] = [

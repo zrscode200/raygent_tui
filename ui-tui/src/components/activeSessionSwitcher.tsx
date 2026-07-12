@@ -109,6 +109,10 @@ export const relativeSessionAge = (ts?: number) => {
 }
 
 export const catalogStatusLabel = (item: SessionListItem) => {
+  if (item.catalog_backed === true && item.recoverable === false) {
+    return 'unavailable'
+  }
+
   const status = item.status || 'cataloged'
 
   return CATALOG_STATUS_LABEL[status] ?? status.replace(/_/g, ' ')
@@ -224,8 +228,27 @@ export const catalogReadOnlyHintSegments: OrchestratorHintSegment[] = [
   { role: 'text', text: ' lineage only' }
 ]
 
+export const catalogUnavailableHintSegments: OrchestratorHintSegment[] = [
+  { role: 'label', text: 'Catalog:' },
+  { role: 'text', text: ' unavailable · ' },
+  { role: 'hotkey', text: 'd' },
+  { role: 'text', text: ' delete' }
+]
+
+export const catalogRowIsReadOnly = (item: SessionListItem) =>
+  item.deletable === false || (item.catalog_backed !== true && item.recoverable === false)
+
+export const catalogRecoveryUnavailableMessage = (item: SessionListItem) =>
+  item.catalog_backed === true
+    ? 'session cannot be recovered from its catalog data — delete it or start a new session'
+    : 'index row is read-only'
+
 export const catalogRowContextHintSegmentsFor = (item?: SessionListItem): OrchestratorHintSegment[] =>
-  item?.recoverable === false ? catalogReadOnlyHintSegments : catalogRowContextHintSegments
+  item?.catalog_backed === true && item.recoverable === false
+    ? catalogUnavailableHintSegments
+    : item && catalogRowIsReadOnly(item)
+      ? catalogReadOnlyHintSegments
+      : catalogRowContextHintSegments
 
 export type OrchestratorHintRole = 'hotkey' | 'label' | 'text'
 
@@ -678,7 +701,7 @@ export function ActiveSessionSwitcher({
         return
       }
 
-      if (target.recoverable === false) {
+      if (catalogRowIsReadOnly(target)) {
         setErr('index row is read-only')
 
         return
@@ -728,7 +751,7 @@ export function ActiveSessionSwitcher({
         setSel(clamped)
         if (row) {
           if (row.recoverable === false) {
-            setErr('index row is read-only')
+            setErr(catalogRecoveryUnavailableMessage(row))
           } else {
             onRecover(row.id)
           }
@@ -855,7 +878,7 @@ export function ActiveSessionSwitcher({
         const row = history[sel - 1 - items.length]!
 
         if (row.recoverable === false) {
-          return setErr('index row is read-only')
+          return setErr(catalogRecoveryUnavailableMessage(row))
         }
 
         return onRecover(row.id)

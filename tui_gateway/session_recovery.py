@@ -14,25 +14,41 @@ from pathlib import Path
 from typing import Any
 
 from tui_gateway.preset_migration import (
+    ACKNOWLEDGEMENT_NAMES,
+    CURATED_OVERLAYS,
     CURATED_PRESETS,
+    DEVELOPER_ACKNOWLEDGEMENT_NAMES,
     acknowledgement_payload,
     coerce_acknowledgements,
-    full_developer_acknowledgements,
-    migrate_overlays,
-    migrate_preset_name,
 )
-from tui_gateway.session_catalog import SessionCatalogRecord
+from tui_gateway.session_catalog import (
+    CREATION_SNAPSHOT_VERSION,
+    PRESET_SNAPSHOT_VERSION,
+    SessionCatalogRecord,
+)
 from tui_gateway.state_paths import (
-    legacy_runtime_event_dir,
-    legacy_runtime_task_dir,
-    legacy_transcript_dir,
-    runtime_event_dir,
-    runtime_task_dir,
     transcript_dir,
 )
 
-_TRANSCRIPT_RELATIVE_DIR = Path(".raygent") / "transcripts"
 _REPLAYABLE_PROVIDER_PROFILES = frozenset({"", "anthropic", "deepseek", "fake", "openai"})
+_PRESET_OPTION_FLAGS = (
+    "disable_prompt_fragment",
+    "enable_compaction",
+    "enable_runtime_events",
+    "enable_session_index",
+    "enable_runtime_tasks",
+)
+_PRESET_SNAPSHOT_FLAGS = (
+    *_PRESET_OPTION_FLAGS,
+    "prompt_fragment_present",
+)
+_PRESET_SNAPSHOT_KEYS = frozenset(
+    (*_PRESET_SNAPSHOT_FLAGS, "acknowledgements", "memory_dir")
+)
+_FULL_AGENT_ACKNOWLEDGEMENT_NAMES = (
+    "full_agent",
+    *DEVELOPER_ACKNOWLEDGEMENT_NAMES,
+)
 _RUNTIME_KEYS = frozenset(
     {
         "context",
@@ -43,6 +59,9 @@ _RUNTIME_KEYS = frozenset(
         "tools",
     }
 )
+_MANUAL_TOOL_PROFILES = frozenset({"file", "none", "project"})
+_MANUAL_CONTEXT_PROFILES = frozenset({"environment", "none", "project"})
+_MANUAL_PERMISSION_MODES = frozenset({"acceptEdits", "default", "dontAsk", "plan"})
 _LOCAL_PATH_RE = re.compile(r"(?:~|/Users/|/private/|/tmp/|/var/|[A-Za-z]:\\)[^\s;:,]+")
 _SECRET_MARKERS = frozenset(
     {"api_key", "apikey", "credential", "password", "secret", "token"}
@@ -59,10 +78,6 @@ class SessionRecoveryPlan:
     create_params: Mapping[str, Any]
     transcript: Mapping[str, Any]
     warnings: tuple[str, ...] = ()
-    transcript_path: Path | None = None
-    transcript_base_dir: Path | None = None
-    runtime_event_base_dir: Path | None = None
-    runtime_task_base_dir: Path | None = None
 
     def payload(self) -> dict[str, Any]:
         """Return a UI/RPC-safe JSON-compatible representation."""
@@ -91,17 +106,13 @@ async def plan_session_recovery(
 
     warnings: list[str] = []
     create_params = _create_params_from_catalog(record, warnings)
-    transcript, transcript_path, transcript_base_dir = await _probe_transcript(
+    transcript = await _probe_transcript(
         record.session_id,
         workspace_root,
         warnings,
     )
     status = _plan_status(transcript, warnings)
     recoverable = status in {"recoverable", "recoverable_with_warnings"}
-    runtime_event_base_dir, runtime_task_base_dir = _matching_runtime_state_dirs(
-        workspace_root,
-        transcript_base_dir,
-    )
     return SessionRecoveryPlan(
         session_id=record.session_id,
         status=status,
@@ -109,11 +120,15 @@ async def plan_session_recovery(
         create_params=create_params,
         transcript=transcript,
         warnings=tuple(warnings),
-        transcript_path=transcript_path,
-        transcript_base_dir=transcript_base_dir,
-        runtime_event_base_dir=runtime_event_base_dir,
-        runtime_task_base_dir=runtime_task_base_dir,
     )
+
+
+def catalog_recovery_metadata_supported(record: SessionCatalogRecord) -> bool:
+    """Return whether catalog metadata can reconstruct current create params."""
+
+    warnings: list[str] = []
+    _create_params_from_catalog(record, warnings)
+    return not _blocking_recovery_warnings(warnings)
 
 
 def _create_params_from_catalog(
@@ -121,6 +136,10 @@ def _create_params_from_catalog(
     warnings: list[str],
 ) -> dict[str, Any]:
     params: dict[str, Any] = {"session_id": record.session_id}
+    if record.creation_snapshot_version != CREATION_SNAPSHOT_VERSION:
+        warnings.append(
+            "catalog creation snapshot version is unsupported; start a new session"
+        )
     if record.model:
         params["model"] = record.model
     else:
@@ -139,31 +158,77 @@ def _create_params_from_catalog(
         )
 
     runtime_profile = dict(record.runtime_profile)
+    blocked_reason = _str_or_none(runtime_profile.get("recovery_blocked_reason"))
+    if blocked_reason:
+        warnings.append(f"catalog recovery is blocked: {blocked_reason}")
     preset = _str_or_none(runtime_profile.get("preset"))
     if preset:
-        migration = migrate_preset_name(preset)
-        if migration.preset not in CURATED_PRESETS:
+        if preset not in CURATED_PRESETS:
             warnings.append(
                 f"stored preset {preset} cannot be recovered by this TUI/kernel contract"
             )
             return _json_mapping(params)
-        if migration.note:
-            warnings.append(migration.note)
-        params["preset"] = migration.preset
-        overlays = _string_list(runtime_profile.get("preset_overlays"))
-        overlay_migration = migrate_overlays(overlays)
-        warnings.extend(overlay_migration.notes)
+        if runtime_profile.get("preset_snapshot_version") != PRESET_SNAPSHOT_VERSION:
+            warnings.append(
+                "catalog preset snapshot version is unsupported; start a new session"
+            )
+            return _json_mapping(params)
+        params["preset"] = preset
+        if preset == "minimal":
+            warnings.append(
+                "the minimal preset does not install the durable transcript contract "
+                "required for recovery; start a new session with a transcript-backed preset"
+            )
+            return _json_mapping(params)
+        overlays = _preset_overlay_snapshot(runtime_profile.get("preset_overlays"))
+        if overlays is None:
+            warnings.append("catalog preset overlay snapshot is incomplete; start a new session")
+            return _json_mapping(params)
         if overlays:
-            params["overlays"] = list(overlay_migration.overlays)
+            params["overlays"] = list(overlays)
         preset_options = _mapping_or_none(runtime_profile.get("preset_options"))
+        if (
+            preset_options is None
+            or set(preset_options) - _PRESET_SNAPSHOT_KEYS
+            or any(
+                not isinstance(preset_options.get(flag), bool)
+                for flag in _PRESET_SNAPSHOT_FLAGS
+            )
+            or not _complete_acknowledgement_snapshot(
+                preset_options.get("acknowledgements")
+            )
+        ):
+            warnings.append("catalog preset snapshot is incomplete; start a new session")
+            return _json_mapping(params)
         acknowledgements = coerce_acknowledgements(preset_options)
-        if preset == "full_developer":
-            merged = full_developer_acknowledgements()
-            merged.update(acknowledgements)
-            acknowledgements = merged
-        if acknowledgements:
-            params["preset_options"] = acknowledgement_payload(acknowledgements)
-        if migration.preset == "developer" and (
+        if not _valid_acknowledgement_snapshot(preset, acknowledgements):
+            warnings.append(
+                "catalog preset acknowledgement snapshot is incomplete; "
+                "start a new session"
+            )
+            return _json_mapping(params)
+        reconstructed_options = acknowledgement_payload(acknowledgements)
+        reconstructed_options.update(
+            {flag: bool(preset_options[flag]) for flag in _PRESET_OPTION_FLAGS}
+        )
+        raw_memory_dir = preset_options.get("memory_dir")
+        if raw_memory_dir is not None and preset != "full_agent":
+            warnings.append(
+                "catalog memory directory is only replayable for full_agent; "
+                "start a new session"
+            )
+            return _json_mapping(params)
+        memory_dir = _safe_relative_memory_dir(raw_memory_dir)
+        if raw_memory_dir is not None and memory_dir is None:
+            warnings.append("catalog memory directory is not safely replayable")
+        elif memory_dir is not None:
+            reconstructed_options["memory_dir"] = memory_dir
+        if preset_options.get("prompt_fragment_present") is True and not reconstructed_options[
+            "disable_prompt_fragment"
+        ]:
+            warnings.append("catalog prompt fragment is not safely replayable")
+        params["preset_options"] = reconstructed_options
+        if preset == "developer" and (
             acknowledgements.get("filesystem_mutation") is True
             or acknowledgements.get("shell") is True
         ):
@@ -171,13 +236,13 @@ def _create_params_from_catalog(
                 "developer recovery requires the permission bridge and explicit safety acknowledgement"
             )
     else:
-        manual_profile = {
-            key: runtime_profile[key]
-            for key in sorted(_RUNTIME_KEYS)
-            if key in runtime_profile
-        }
-        if manual_profile:
-            params["runtime_profile"] = manual_profile
+        if not _complete_manual_runtime_profile(runtime_profile):
+            warnings.append("catalog manual runtime snapshot is incomplete; start a new session")
+        else:
+            warnings.append(
+                "manual runtime sessions do not install the durable transcript contract "
+                "required for recovery; start a new session with a Raygent preset"
+            )
 
     return _json_mapping(params)
 
@@ -186,7 +251,7 @@ async def _probe_transcript(
     session_id: str,
     workspace_root: str | Path,
     warnings: list[str],
-) -> tuple[dict[str, Any], Path | None, Path | None]:
+) -> dict[str, Any]:
     root = Path(workspace_root).expanduser().resolve()
     try:
         from raygent_harness.services.transcript import (
@@ -203,64 +268,33 @@ async def _probe_transcript(
             "probe_status": "unavailable",
             "store_kind": "jsonl",
             "workspace_default_store": True,
-        }, None, None
+        }
 
     scope = TranscriptScope(session_id=session_id)
-    dirs = [transcript_dir(root), legacy_transcript_dir(root)]
-    unique_dirs = list(dict.fromkeys(dirs))
-    path_present = False
-    last_missing_path: Path | None = None
-    collected_warnings: list[str] = []
-    for directory in unique_dirs:
-        store = JsonlTranscriptStore(directory)
-        path = Path(store.path_for(scope))
-        last_missing_path = path
-        path_present = path_present or path.exists()
-        try:
-            result = await store.read_result(scope)
-        except Exception as exc:
-            collected_warnings.append(_safe_warning(f"transcript probe failed: {exc}"))
-            continue
+    store = JsonlTranscriptStore(transcript_dir(root))
+    path = Path(store.path_for(scope))
+    try:
+        result = await store.read_result(scope)
+    except Exception as exc:
+        warnings.append(_safe_warning(f"transcript probe failed: {exc}"))
+        return {
+            "available": False,
+            "entry_count": 0,
+            "message_count": 0,
+            "path_present": path.exists(),
+            "probe_status": "unreadable",
+            "store_kind": "jsonl",
+            "workspace_default_store": True,
+        }
 
-        entries = tuple(result.entries)
-        transcript_warnings = tuple(getattr(result, "warnings", ()) or ())
-        collected_warnings.extend(
-            _safe_warning(str(warning)) for warning in transcript_warnings[:5]
-        )
-        if entries or transcript_warnings:
-            warnings.extend(collected_warnings)
-            return (
-                _transcript_probe_payload(
-                    entries,
-                    transcript_warnings=transcript_warnings,
-                    path_present=path.exists(),
-                ),
-                path if entries else None,
-                directory if entries else None,
-            )
-    warnings.extend(collected_warnings[:5])
-    path = last_missing_path or root / _TRANSCRIPT_RELATIVE_DIR / f"{session_id}.jsonl"
-    return {
-        "available": False,
-        "entry_count": 0,
-        "message_count": 0,
-        "path_present": path_present or path.exists(),
-        "probe_status": "missing" if not collected_warnings else "unreadable",
-        "store_kind": "jsonl",
-        "workspace_default_store": True,
-    }, None, None
-
-
-def _matching_runtime_state_dirs(
-    workspace_root: str | Path,
-    transcript_base_dir: Path | None,
-) -> tuple[Path | None, Path | None]:
-    if transcript_base_dir is None:
-        return None, None
-    root = Path(workspace_root).expanduser().resolve()
-    if transcript_base_dir == legacy_transcript_dir(root):
-        return legacy_runtime_event_dir(root), legacy_runtime_task_dir(root)
-    return runtime_event_dir(root), runtime_task_dir(root)
+    entries = tuple(result.entries)
+    transcript_warnings = tuple(getattr(result, "warnings", ()) or ())
+    warnings.extend(_safe_warning(str(warning)) for warning in transcript_warnings[:5])
+    return _transcript_probe_payload(
+        entries,
+        transcript_warnings=transcript_warnings,
+        path_present=path.exists(),
+    )
 
 
 def _transcript_probe_payload(
@@ -311,18 +345,25 @@ def _plan_status(transcript: Mapping[str, Any], warnings: list[str]) -> str:
         if transcript.get("probe_status") in {"unavailable", "unreadable"}:
             return "unreadable_transcript"
         return "missing_transcript"
-    blocking = [
-        warning
-        for warning in warnings
-        if "cannot be recovered" in warning
-        or "not replayable" in warning
-        or "has no model" in warning
-    ]
-    if blocking:
+    if _blocking_recovery_warnings(warnings):
         return "unsupported_catalog"
     if warnings:
         return "recoverable_with_warnings"
     return "recoverable"
+
+
+def _blocking_recovery_warnings(warnings: list[str]) -> list[str]:
+    return [
+        warning
+        for warning in warnings
+        if "cannot be recovered" in warning
+        or "not replayable" in warning
+        or "safely replayable" in warning
+        or "has no model" in warning
+        or "snapshot" in warning
+        or "recovery is blocked" in warning
+        or "start a new session" in warning
+    ]
 
 
 def _str_or_none(value: object) -> str | None:
@@ -331,20 +372,102 @@ def _str_or_none(value: object) -> str | None:
     return None
 
 
-def _string_list(value: object) -> list[str]:
-    if not isinstance(value, (list, tuple)):
-        return []
-    result: list[str] = []
+def _preset_overlay_snapshot(value: object) -> tuple[str, ...] | None:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        return None
+    overlays: list[str] = []
     for item in value:
-        if isinstance(item, str) and item.strip() and item.strip() not in result:
-            result.append(item.strip())
-    return result
+        if (
+            not isinstance(item, str)
+            or item != item.strip()
+            or item not in CURATED_OVERLAYS
+            or item in overlays
+        ):
+            return None
+        overlays.append(item)
+    return tuple(overlays)
 
 
 def _mapping_or_none(value: object) -> Mapping[str, Any] | None:
     if isinstance(value, Mapping):
         return value
     return None
+
+
+def _complete_manual_runtime_profile(value: Mapping[str, Any]) -> bool:
+    if set(value) != _RUNTIME_KEYS:
+        return False
+    tools = value.get("tools")
+    context = value.get("context")
+    permission_mode = value.get("permission_mode")
+    enable_bash = value.get("enable_bash")
+    enable_goal_runtime = value.get("enable_goal_runtime")
+    install_goal_runtime = value.get("goal_runtime_install_on_create")
+    if not (
+        isinstance(tools, str)
+        and tools in _MANUAL_TOOL_PROFILES
+        and isinstance(context, str)
+        and context in _MANUAL_CONTEXT_PROFILES
+        and isinstance(permission_mode, str)
+        and permission_mode in _MANUAL_PERMISSION_MODES
+        and isinstance(enable_bash, bool)
+        and isinstance(enable_goal_runtime, bool)
+        and isinstance(install_goal_runtime, bool)
+    ):
+        return False
+    return (
+        (not enable_bash or tools == "project")
+        and (not install_goal_runtime or enable_goal_runtime)
+    )
+
+
+def _complete_acknowledgement_snapshot(value: object) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, Mapping):
+        return False
+    return all(
+        isinstance(key, str)
+        and key in ACKNOWLEDGEMENT_NAMES
+        and isinstance(enabled, bool)
+        for key, enabled in value.items()
+    )
+
+
+def _valid_acknowledgement_snapshot(
+    preset: str,
+    acknowledgements: Mapping[str, bool],
+) -> bool:
+    if acknowledgements and preset not in {"developer", "full_agent"}:
+        return False
+    if (
+        preset == "developer"
+        and acknowledgements.get("shell") is True
+        and acknowledgements.get("filesystem_mutation") is not True
+    ):
+        return False
+    if preset == "full_agent":
+        return all(
+            acknowledgements.get(name) is True
+            for name in _FULL_AGENT_ACKNOWLEDGEMENT_NAMES
+        )
+    return True
+
+
+def _safe_relative_memory_dir(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    path = Path(value.strip())
+    if path.is_absolute() or ".." in path.parts:
+        return None
+    normalized = path.as_posix()
+    if normalized in {"", "."}:
+        return None
+    return normalized
 
 
 def _json_mapping(value: Mapping[str, Any]) -> dict[str, Any]:
@@ -378,5 +501,6 @@ def _safe_warning(value: str) -> str:
 
 __all__ = [
     "SessionRecoveryPlan",
+    "catalog_recovery_metadata_supported",
     "plan_session_recovery",
 ]

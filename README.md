@@ -111,8 +111,9 @@ transcript-hydration arc:
   when available. The picker exposes the curated
   `minimal`/`chat`/`durable_session`/`developer`/`full_agent` subset, including
   descriptor-provided acknowledgement text, developer authority ladder facts,
-  and the full-agent capability manifest. Stored legacy rows are mapped visibly
-  at read time rather than being silently dropped.
+  and the full-agent capability manifest. Legacy preset names accepted at the
+  current creation boundary are mapped visibly; old or unversioned catalog rows
+  are not migrated and cannot be recovered.
 - `/preset_agent` opens a preset-only picker, or accepts typed preset names such
   as `/preset_agent chat`. Empty sessions are recreated with create-before-close
   behavior. Sessions that already have user/assistant conversation start a new
@@ -218,13 +219,26 @@ state root, keyed by workspace path.
 Set `RAYGENT_STATE_DIR=/path/to/state` to override that root. Without an
 override, macOS uses `~/Library/Application Support/Raygent`, Linux honors
 `XDG_STATE_HOME` before `~/.local/state/raygent`, and Windows uses
-`LOCALAPPDATA\\Raygent`. Existing legacy `.raygent/transcripts`,
+`LOCALAPPDATA\\Raygent`. Existing repo-local `.raygent/transcripts`,
 `.raygent/runtime-events`, `.raygent/runtime-tasks`, and
-`.raygent/tui/session-catalog.json` files remain readable for recovery.
-Catalog mutations serialize the complete read/merge/replace transaction across
-threads and gateway processes. Deletion tombstones remain in the primary
-catalog so a legacy row cannot reappear after an unrelated write or restart;
-reusing a deleted session id requires an explicit migration.
+`.raygent/tui/session-catalog.json` files are ignored; Raygent TUI does not
+migrate, merge, mutate, or delete them. Catalog mutations serialize the
+complete read/merge/replace transaction across threads and gateway processes.
+Deleting a non-live catalog row removes it, and that session id may be reused.
+If Raygent's external state-path service is unavailable, the gateway fails
+closed instead of writing runtime output beneath the workspace.
+
+Session rows distinguish catalog ownership, deletion authority, and replay
+eligibility. Unrecoverable catalog rows remain deletable; index-only lineage
+rows are read-only. Catalog previews and all assistant-message clipboard paths
+use the gateway's structural path and secret redaction.
+
+Restart recovery requires a transcript-backed preset (`chat`,
+`durable_session`, `developer`, or `full_agent`) and a replayable built-in
+provider profile. Manual runtime profiles, `minimal`, and explicit provider
+objects remain usable live but are recorded as unavailable for recovery rather
+than being reconstructed with changed behavior. Durable runtime-task output is
+discovered from external task state after recovery.
 
 `raygent doctor` runs without a TTY and checks the TUI app root, workspace cwd,
 Node 20+, the built Ink bundle, gateway Python, `tui_gateway`, and

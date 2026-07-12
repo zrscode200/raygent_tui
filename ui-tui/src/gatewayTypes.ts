@@ -36,6 +36,7 @@ export interface GatewayCompletionItem {
 }
 
 export interface GatewayTranscriptMessage {
+  assistant_ordinal?: number
   context?: string
   name?: string
   role: 'assistant' | 'system' | 'tool' | 'user'
@@ -357,6 +358,8 @@ export interface SessionSearchMatch {
 }
 
 export interface SessionListItem {
+  catalog_backed?: boolean
+  deletable?: boolean
   id: string
   index?: SessionIndexInfo
   index_status?: 'catalog_cache' | 'indexed' | 'not_indexed' | string
@@ -366,6 +369,7 @@ export interface SessionListItem {
   preview: string
   provider_profile?: string
   recoverable?: boolean
+  recovery_status?: string
   runtime_events?: SessionRuntimeEventSummary
   runtime_tasks?: SessionRuntimeTaskSummary
   runtime_profile?: Record<string, unknown>
@@ -447,6 +451,14 @@ export interface SessionLastAssistantResponse {
   source?: string
   text?: string
   warnings?: string[]
+}
+
+export interface SessionCopyTextResponse {
+  assistant_ordinal?: number
+  available?: boolean
+  session_id?: string
+  source?: string
+  text?: string
 }
 
 export interface SessionUndoResponse {
@@ -938,9 +950,9 @@ export interface SpawnTreeListEntry {
   count: number
   finished_at?: number
   label?: string
-  path: string
   session_id?: string
   started_at?: number | null
+  token: string
 }
 
 export interface SpawnTreeListResponse {
@@ -954,6 +966,7 @@ export interface SpawnTreeLoadResponse {
   session_id?: string
   started_at?: null | number
   subagents?: unknown[]
+  token?: string
 }
 
 export type GatewayEvent =

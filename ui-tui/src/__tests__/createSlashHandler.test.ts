@@ -8,6 +8,7 @@ import { DASHBOARD_EXIT_DISABLED_MESSAGE, DASHBOARD_UPDATE_DISABLED_MESSAGE } fr
 import { clearSpawnHistory, pushSnapshot } from '../app/spawnHistoryStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { TUI_SESSION_MODEL_FLAG } from '../domain/slash.js'
+import { writeClipboardText } from '../lib/clipboard.js'
 import { LIGHT_THEME } from '../theme.js'
 
 // DASHBOARD_TUI_MODE resolves once at module load from RAYGENT_TUI_DASHBOARD,
@@ -25,6 +26,10 @@ vi.mock('../config/env.js', async importActual => {
   }
 })
 
+vi.mock('../lib/clipboard.js', () => ({
+  writeClipboardText: vi.fn(() => Promise.resolve(true))
+}))
+
 describe('createSlashHandler', () => {
   beforeEach(() => {
     resetOverlayState()
@@ -33,6 +38,8 @@ describe('createSlashHandler', () => {
     clearSpawnHistory()
     clearSessionDraftCreateParams()
     envState.dashboardTuiMode = false
+    vi.mocked(writeClipboardText).mockClear()
+    vi.mocked(writeClipboardText).mockResolvedValue(true)
   })
 
   it('opens the unified sessions overlay for /resume', () => {
@@ -99,7 +106,7 @@ describe('createSlashHandler', () => {
     patchUiState({ sid: 'session-b' })
     const rpc = vi.fn(() =>
       Promise.resolve({
-        entries: [{ count: 1, path: '.raygent/tui/spawn-trees/session-a/snap.json' }],
+        entries: [{ count: 1, token: 'st1_1700000000000_0123456789abcdef' }],
         session_id: 'session-a'
       })
     )
@@ -1802,6 +1809,88 @@ describe('createSlashHandler', () => {
     await vi.waitFor(() => {
       expect(rpc).toHaveBeenCalledWith('session.last_assistant', { session_id: 'sid-abc' })
     })
+  })
+
+  it('/copy number asks the gateway for the full hydrated assistant ordinal', async () => {
+    patchUiState({ sid: 'sid-abc' })
+
+    const rpc = vi.fn((method: string) => {
+      if (method === 'session.copy_text') {
+        return Promise.resolve({
+          available: true,
+          session_id: 'sid-abc',
+          text: 'Authorization: [redacted]'
+        })
+      }
+
+      return Promise.resolve({})
+    })
+
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), rpc },
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [
+          {
+            assistantOrdinal: 1,
+            role: 'assistant' as const,
+            text: 'truncated hydrated text…'
+          }
+        ])
+      }
+    })
+
+    createSlashHandler(ctx)('/copy 1')
+
+    await vi.waitFor(() => {
+      expect(rpc).toHaveBeenCalledWith('session.copy_text', {
+        assistant_ordinal: 1,
+        session_id: 'sid-abc',
+      })
+      expect(writeClipboardText).toHaveBeenCalledWith('Authorization: [redacted]')
+    })
+    expect(writeClipboardText).not.toHaveBeenCalledWith('truncated hydrated text…')
+  })
+
+  it('/copy fallback still asks the gateway to redact local assistant text', async () => {
+    patchUiState({ sid: 'sid-abc' })
+
+    const rpc = vi.fn((method: string) => {
+      if (method === 'session.last_assistant') {
+        return Promise.reject(new Error('transcript unavailable'))
+      }
+
+      if (method === 'session.copy_text') {
+        return Promise.resolve({
+          available: true,
+          session_id: 'sid-abc',
+          text: 'API_KEY=[redacted]'
+        })
+      }
+
+      return Promise.resolve({})
+    })
+
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), rpc },
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [
+          { role: 'assistant' as const, text: 'API_KEY=actual-value' }
+        ])
+      }
+    })
+
+    createSlashHandler(ctx)('/copy')
+
+    await vi.waitFor(() => {
+      expect(rpc).toHaveBeenCalledWith('session.copy_text', {
+        session_id: 'sid-abc',
+        text: 'API_KEY=actual-value'
+      })
+      expect(writeClipboardText).toHaveBeenCalledWith('API_KEY=[redacted]')
+    })
+    expect(writeClipboardText).not.toHaveBeenCalledWith('API_KEY=actual-value')
   })
 
   it('/copy does not fall back to the newly active session after a delayed RPC failure', async () => {

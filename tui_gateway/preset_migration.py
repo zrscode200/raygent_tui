@@ -7,6 +7,9 @@ from dataclasses import dataclass
 from typing import Any
 
 CURATED_PRESETS = frozenset({"minimal", "chat", "developer", "durable_session", "full_agent"})
+CURATED_OVERLAYS = frozenset(
+    {"artifacts", "compaction", "events", "session_index", "task_output", "transcripts"}
+)
 LEGACY_PRESET_MAP = {
     "long_running_task": "durable_session",
     "full_developer": "developer",
@@ -123,6 +126,7 @@ def acknowledgement_payload(acknowledgements: Mapping[str, bool]) -> dict[str, o
 
 __all__ = [
     "ACKNOWLEDGEMENT_NAMES",
+    "CURATED_OVERLAYS",
     "CURATED_PRESETS",
     "DEVELOPER_ACKNOWLEDGEMENT_NAMES",
     "LEGACY_ACKNOWLEDGEMENT_FLAGS",

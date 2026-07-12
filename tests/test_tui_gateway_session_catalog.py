@@ -23,7 +23,7 @@ from tui_gateway.session_catalog import (
     to_json_dict,
     workspace_profile_fingerprint,
 )
-from tui_gateway.state_paths import legacy_session_catalog_path, session_catalog_path
+from tui_gateway.state_paths import session_catalog_path
 
 
 def _process_catalog_upsert(
@@ -57,14 +57,19 @@ class SessionCatalogStoreTests(unittest.TestCase):
         self._env_patch.stop()
         self._state_tmp.cleanup()
 
-    def test_catalog_path_defaults_to_state_root_and_explicit_path_stays_under_workspace(self) -> None:
+    def test_catalog_path_defaults_to_state_root_and_rejects_workspace_output(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             expected = session_catalog_path(root)
 
             self.assertEqual(catalog_path_for_workspace(root), expected)
-            with self.assertRaisesRegex(SessionCatalogError, "must stay under workspace"):
-                catalog_path_for_workspace(root, catalog_path=root.parent / "outside.json")
+            outside = Path(self._state_tmp.name) / "explicit-catalog.json"
+            self.assertEqual(
+                catalog_path_for_workspace(root, catalog_path=outside),
+                outside.resolve(),
+            )
+            with self.assertRaisesRegex(SessionCatalogError, "outside the workspace"):
+                catalog_path_for_workspace(root, catalog_path=root / ".state" / "catalog.json")
 
     def test_record_round_trips_through_schema_file(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -94,8 +99,10 @@ class SessionCatalogStoreTests(unittest.TestCase):
             self.assertTrue(result.ok)
             raw_payload = json.loads(session_catalog_path(root).read_text(encoding="utf-8"))
             self.assertEqual(raw_payload["schema_version"], CATALOG_SCHEMA_VERSION)
+            self.assertEqual(raw_payload["sessions"][0]["creation_snapshot_version"], 1)
             [loaded] = store.list_records().records
             self.assertEqual(loaded.session_id, "session-1")
+            self.assertEqual(loaded.creation_snapshot_version, 1)
             self.assertEqual(loaded.model, "deepseek-v4-flash")
             self.assertEqual(loaded.provider_profile, "deepseek")
             self.assertEqual(loaded.runtime_profile["preset"], "long_running_task")
@@ -108,10 +115,10 @@ class SessionCatalogStoreTests(unittest.TestCase):
             encoded = to_json_dict(loaded)
             self.assertEqual(record_from_json_dict(encoded), loaded)
 
-    def test_store_reads_legacy_workspace_catalog_without_migrating(self) -> None:
+    def test_store_ignores_repo_local_legacy_catalog(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            legacy_path = legacy_session_catalog_path(root)
+            legacy_path = root / ".raygent" / "tui" / "session-catalog.json"
             legacy_path.parent.mkdir(parents=True)
             legacy_path.write_text(
                 json.dumps(
@@ -133,10 +140,7 @@ class SessionCatalogStoreTests(unittest.TestCase):
 
             result = store.list_records()
 
-            self.assertEqual(
-                [record.session_id for record in result.records],
-                ["legacy-session"],
-            )
+            self.assertEqual(result.records, ())
             self.assertFalse(session_catalog_path(root).exists())
 
     def test_list_records_sorts_by_last_active_descending(self) -> None:
@@ -242,7 +246,7 @@ class SessionCatalogStoreTests(unittest.TestCase):
     def test_corrupt_catalog_degrades_to_empty_with_warning_and_can_be_replaced(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            path = legacy_session_catalog_path(root)
+            path = session_catalog_path(root)
             path.parent.mkdir(parents=True)
             path.write_text("{not-json", encoding="utf-8")
             store = SessionCatalogStore(root)
@@ -275,23 +279,26 @@ class SessionCatalogStoreTests(unittest.TestCase):
                 ["keep"],
             )
 
-    def test_tombstone_can_hide_deleted_rows_unless_requested(self) -> None:
+    def test_deleted_session_id_can_be_reused_without_tombstones(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             store = SessionCatalogStore(raw)
             store.upsert(new_catalog_record(session_id="old", last_active_at=1.0))
 
-            result = store.delete("old", tombstone=True)
+            result = store.delete("old")
+            replacement = store.upsert(
+                new_catalog_record(session_id="old", last_active_at=2.0)
+            )
 
             self.assertTrue(result.ok)
-            self.assertEqual(store.list_records().records, ())
-            [deleted] = store.list_records(include_deleted=True).records
-            self.assertEqual(deleted.session_id, "old")
-            self.assertEqual(deleted.status, "deleted")
+            self.assertTrue(replacement.ok)
+            [current] = store.list_records().records
+            self.assertEqual(current.session_id, "old")
+            self.assertEqual(current.last_active_at, 2.0)
 
     def test_independent_thread_writers_retain_every_row(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            catalog_path = root / ".state" / "session-catalog.json"
+            catalog_path = Path(self._state_tmp.name) / "thread-session-catalog.json"
             stores = [
                 SessionCatalogStore(root, catalog_path=catalog_path)
                 for _ in range(8)
@@ -327,7 +334,7 @@ class SessionCatalogStoreTests(unittest.TestCase):
     def test_independent_process_writers_retain_every_row(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            catalog_path = root / ".state" / "session-catalog.json"
+            catalog_path = Path(self._state_tmp.name) / "process-session-catalog.json"
             context = multiprocessing.get_context("spawn")
             start = context.Event()
             processes = [
@@ -358,10 +365,10 @@ class SessionCatalogStoreTests(unittest.TestCase):
                 {f"process-{index}" for index in range(len(processes))},
             )
 
-    def test_primary_tombstone_survives_unrelated_and_same_id_upserts(self) -> None:
+    def test_repo_local_row_cannot_resurrect_or_block_external_row(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            legacy_path = legacy_session_catalog_path(root)
+            legacy_path = root / ".raygent" / "tui" / "session-catalog.json"
             legacy_path.parent.mkdir(parents=True)
             legacy_path.write_text(
                 json.dumps(
@@ -381,7 +388,6 @@ class SessionCatalogStoreTests(unittest.TestCase):
             )
             store = SessionCatalogStore(root)
 
-            self.assertTrue(store.delete("legacy-session", tombstone=True).ok)
             self.assertTrue(
                 store.upsert(
                     new_catalog_record(
@@ -390,26 +396,20 @@ class SessionCatalogStoreTests(unittest.TestCase):
                     )
                 ).ok
             )
-            rejected = store.upsert(
+            accepted = store.upsert(
                 new_catalog_record(
                     session_id="legacy-session",
                     last_active_at=3.0,
                 )
             )
 
-            self.assertFalse(rejected.ok)
-            self.assertIn("tombstone preserved", rejected.warnings[-1])
+            self.assertTrue(accepted.ok)
             restarted = SessionCatalogStore(root)
-            self.assertIsNone(restarted.get("legacy-session"))
             self.assertEqual(
                 {record.session_id for record in restarted.list_records().records},
-                {"unrelated"},
+                {"legacy-session", "unrelated"},
             )
-            records = {
-                record.session_id: record
-                for record in restarted.list_records(include_deleted=True).records
-            }
-            self.assertEqual(records["legacy-session"].status, "deleted")
+            self.assertTrue(legacy_path.exists())
 
     def test_rejects_secret_like_catalog_metadata(self) -> None:
         with self.assertRaisesRegex(SessionCatalogError, "secret field"):
@@ -424,6 +424,26 @@ class SessionCatalogStoreTests(unittest.TestCase):
                 workspace_profile={"note": "token=abc123"},
             )
 
+        for preview in (
+            "Authorization: Bearer abcdefghijklmnop",
+            "use Bearer abcdefghijklmnop",
+            "ghp_1234567890abcdef",
+            "AKIA1234567890ABCDEF",
+            "AIzaABCDEFGHIJKLMNOPQRSTUVWXYZ1234",
+        ):
+            with self.subTest(preview=preview):
+                with self.assertRaisesRegex(SessionCatalogError, "secret value"):
+                    new_catalog_record(
+                        session_id="structured-secret-value",
+                        preview=preview,
+                    )
+
+        sanitized = new_catalog_record(
+            session_id="redacted-secret-value",
+            preview="Authorization: [redacted] API_KEY=[redacted]",
+        )
+        self.assertIn("[redacted]", sanitized.preview)
+
     def test_rejects_raw_absolute_paths_in_catalog_metadata(self) -> None:
         with self.assertRaisesRegex(SessionCatalogError, "raw local path"):
             new_catalog_record(
@@ -431,10 +451,19 @@ class SessionCatalogStoreTests(unittest.TestCase):
                 runtime_identity={"transcript_path": "/tmp/session.jsonl"},
             )
 
+        with self.assertRaisesRegex(SessionCatalogError, "raw local path"):
+            new_catalog_record(
+                session_id="raw-memory-path",
+                runtime_profile={
+                    "preset": "full_agent",
+                    "preset_options": {"memory_dir": "/tmp/private-memory"},
+                },
+            )
+
     def test_invalid_rows_are_skipped_with_warning(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            path = legacy_session_catalog_path(root)
+            path = session_catalog_path(root)
             path.parent.mkdir(parents=True)
             path.write_text(
                 json.dumps(
@@ -464,6 +493,7 @@ class SessionCatalogStoreTests(unittest.TestCase):
             result = SessionCatalogStore(root).list_records()
 
             self.assertEqual([record.session_id for record in result.records], ["valid"])
+            self.assertEqual(result.records[0].creation_snapshot_version, 0)
             self.assertIn("row 1 skipped", result.warnings[0])
 
     def test_workspace_profile_fingerprint_is_stable_and_sensitive_to_defaults(self) -> None:

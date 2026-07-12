@@ -24,6 +24,8 @@ from raygent_harness.services.runtime_tasks import (
     RuntimeTaskRecord,
     RuntimeTaskScope,
 )
+from raygent_harness.services.state_paths import task_output_state_dir
+from raygent_harness.services.task_output import FileTaskOutputStore
 from raygent_harness.services.mcp import McpToolCallRequest
 from raygent_harness.services.mcp.models import McpToolIdentity
 from raygent_harness.tools import AgentToolInput
@@ -39,17 +41,25 @@ from tui_gateway.mcp_gateway import (
 
 from tui_gateway.permissions import GatewayPermissionBridge
 from tui_gateway.server import GatewayServer, event_frame, SESSION_BUSY_ERROR_CODE
-from tui_gateway.session import GatewaySessionManager, StaticGatewayProvider
+from tui_gateway.session import (
+    GatewaySessionManager,
+    StaticGatewayProvider,
+    _assert_recovery_store_cohesion,
+)
 from tui_gateway.session_catalog import (
     CATALOG_SCHEMA_VERSION,
+    SessionCatalogRecord,
     SessionCatalogStore,
     new_catalog_record,
     to_json_dict,
 )
 from tui_gateway.state_paths import (
-    legacy_session_catalog_path,
     permission_record_dir,
+    runtime_event_dir,
+    runtime_task_dir,
+    transcript_dir,
     tui_export_dir,
+    tui_state_dir,
 )
 
 
@@ -751,6 +761,9 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "enable_goal_runtime": False,
                 "goal_runtime_install_on_create": False,
                 "permission_mode": "default",
+                "recovery_blocked_reason": (
+                    "explicit provider configuration is not safely replayable"
+                ),
                 "tools": "none",
             },
         )
@@ -1850,10 +1863,35 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     },
                 }
             )
+            _write_transcript(
+                root,
+                "explicit-provider",
+                (_message_entry("m1", "explicit-provider", "user", "hello"),),
+            )
+            catalog_record = SessionCatalogStore(root).get("explicit-provider")
+            resumed = GatewayServer().dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.resume",
+                    "params": {
+                        "cwd": str(root),
+                        "session_id": "explicit-provider",
+                    },
+                }
+            )
 
         self.assertEqual(provider_specs, [provider_spec])
         self.assertEqual(captured["model"], "deepseek-v4-pro")
         self.assertNotIn("profile_name", response["result"]["info"])
+        self.assertIsNotNone(catalog_record)
+        assert catalog_record is not None
+        self.assertIn(
+            "explicit provider configuration",
+            str(catalog_record.runtime_profile.get("recovery_blocked_reason")),
+        )
+        self.assertIn("unsupported_catalog", resumed["error"]["message"])
+        self.assertIn("explicit provider configuration", resumed["error"]["message"])
 
     def test_invalid_workspace_profile_blocks_session_create_before_factory(self) -> None:
         calls = 0
@@ -2169,8 +2207,17 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "params": {"limit": 10, "session_id": "artifact-session"},
             }
         )
+        empty = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "artifact.list",
+                "params": {"limit": 0, "session_id": "artifact-session"},
+            }
+        )
 
         result = response["result"]
+        self.assertEqual(empty["result"]["entries"], [])
         self.assertTrue(result["enabled"])
         self.assertTrue(result["sources"]["task_output"])
         self.assertTrue(result["sources"]["checkpoints"])
@@ -2977,7 +3024,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            runtime_task_store = JsonRuntimeTaskStore(root / ".raygent" / "runtime-tasks")
+            runtime_task_store = JsonRuntimeTaskStore(runtime_task_dir(root))
             runtime_task_scope = RuntimeTaskScope(session_id="terminal-reconcile")
             asyncio.run(
                 runtime_task_store.upsert(
@@ -3096,7 +3143,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
     def test_delegation_status_includes_durable_runtime_task_rows(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            runtime_task_store = JsonRuntimeTaskStore(root / ".raygent" / "runtime-tasks")
+            runtime_task_store = JsonRuntimeTaskStore(runtime_task_dir(root))
             runtime_task_scope = RuntimeTaskScope(session_id="durable-delegation")
             asyncio.run(
                 runtime_task_store.upsert(
@@ -3192,7 +3239,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(cancelled.status, "killed")
         self.assertEqual(cancelled.cancellation_reason, "explicit_stop")
 
-    def test_spawn_tree_replay_snapshots_are_workspace_relative_and_bounded(self) -> None:
+    def test_spawn_tree_replay_snapshots_use_external_session_tokens(self) -> None:
         def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
             return FakeRaygentSession(
                 session_id=str(kwargs["session_id"]),
@@ -3202,6 +3249,13 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            explicit_label = (
+                "Authorization: Bearer abcdefghijklmnop "
+                "/Users/alice/private.txt"
+            )
+            derived_goal = (
+                "Inspect API_KEY=goal-secret-value at /private/tmp/agent-plan.txt"
+            )
             server = GatewayServer(
                 session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
             )
@@ -3220,7 +3274,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "method": "spawn_tree.save",
                     "params": {
                         "finished_at": 200.0,
-                        "label": "Review",
+                        "label": explicit_label,
                         "subagents": [
                             {
                                 "goal": "Review changes",
@@ -3240,6 +3294,44 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     },
                 }
             )["result"]
+            derived_saved = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 21,
+                    "method": "spawn_tree.save",
+                    "params": {
+                        "finished_at": 201.0,
+                        "subagents": [
+                            {
+                                "goal": derived_goal,
+                                "id": "agent-two",
+                                "status": "completed",
+                            }
+                        ],
+                    },
+                }
+            )["result"]
+
+            snapshot_files = {
+                path.stem: path
+                for path in (tui_state_dir(root) / "spawn-trees").glob("*/st1_*.json")
+            }
+            self.assertEqual(set(snapshot_files), {saved["token"], derived_saved["token"]})
+            for path in snapshot_files.values():
+                persisted = path.read_text(encoding="utf-8")
+                self.assertNotIn("abcdefghijklmnop", persisted)
+                self.assertNotIn("goal-secret-value", persisted)
+                self.assertNotIn("/Users/alice/private.txt", persisted)
+                self.assertNotIn("/private/tmp/agent-plan.txt", persisted)
+
+            legacy_payload = json.loads(
+                snapshot_files[saved["token"]].read_text(encoding="utf-8")
+            )
+            legacy_payload["label"] = explicit_label
+            snapshot_files[saved["token"]].write_text(
+                json.dumps(legacy_payload, sort_keys=True),
+                encoding="utf-8",
+            )
             listed = server.dispatch(
                 {
                     "jsonrpc": "2.0",
@@ -3248,23 +3340,110 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "params": {},
                 }
             )["result"]
+            derived_loaded = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 41,
+                    "method": "spawn_tree.load",
+                    "params": {"token": derived_saved["token"]},
+                }
+            )["result"]
             loaded = server.dispatch(
                 {
                     "jsonrpc": "2.0",
                     "id": 4,
                     "method": "spawn_tree.load",
-                    "params": {"path": saved["path"]},
+                    "params": {"token": saved["token"]},
                 }
             )["result"]
 
+            malformed = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "spawn_tree.load",
+                    "params": {"token": "../../workspace-secret"},
+                }
+            )["result"]
+            absolute = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "spawn_tree.load",
+                    "params": {"token": "/tmp/snapshot.json"},
+                }
+            )["result"]
+
+            self.assertTrue(
+                snapshot_files[saved["token"]].is_relative_to(tui_state_dir(root))
+            )
+            self.assertFalse((root / ".raygent" / "tui" / "spawn-trees").exists())
+
         self.assertTrue(saved["saved"])
-        self.assertFalse(Path(saved["path"]).is_absolute())
-        self.assertEqual(listed["entries"][0]["path"], saved["path"])
+        self.assertRegex(saved["token"], r"^st1_[0-9]{13}_[0-9a-f]{16}$")
+        listed_by_token = {entry["token"]: entry for entry in listed["entries"]}
+        self.assertEqual(set(listed_by_token), {saved["token"], derived_saved["token"]})
         self.assertTrue(loaded["found"])
+        self.assertTrue(derived_loaded["found"])
         self.assertEqual(loaded["subagents"][0]["goal"], "Review changes")
+        self.assertIn("API_KEY=[redacted]", derived_loaded["label"])
+        self.assertIn("[path]", derived_loaded["label"])
         self.assertEqual(loaded["subagents"][0]["filesRead"], ["[path]", "relative.py"])
         self.assertEqual(loaded["subagents"][0]["outputTail"][0]["preview"], "opened [path]")
         self.assertNotIn("system_prompt", loaded["subagents"][0])
+        for payload in (listed_by_token[saved["token"]], loaded):
+            rendered = json.dumps(payload, sort_keys=True)
+            self.assertNotIn("abcdefghijklmnop", rendered)
+            self.assertNotIn("/Users/alice/private.txt", rendered)
+        self.assertFalse(malformed["found"])
+        self.assertFalse(absolute["found"])
+
+    def test_spawn_tree_tokens_cannot_cross_sessions(self) -> None:
+        def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+            return FakeRaygentSession(
+                session_id=str(kwargs["session_id"]),
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+            )
+            for session_id in ("tenant/a", "tenant_a"):
+                server.dispatch(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": session_id,
+                        "method": "session.create",
+                        "params": {"cwd": tmp, "session_id": session_id},
+                    }
+                )
+            saved = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "spawn_tree.save",
+                    "params": {
+                        "session_id": "tenant/a",
+                        "subagents": [{"goal": "Review", "id": "agent-a"}],
+                    },
+                }
+            )["result"]
+            cross_session = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "spawn_tree.load",
+                    "params": {
+                        "session_id": "tenant_a",
+                        "token": saved["token"],
+                    },
+                }
+            )["result"]
+
+        self.assertFalse(cross_session["found"])
+        self.assertEqual(cross_session["session_id"], "tenant_a")
 
     def test_session_create_accepts_chat_preset(self) -> None:
         captured: dict[str, Any] = {}
@@ -3308,6 +3487,8 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "context": "none",
                 "preset": "chat",
                 "preset_capabilities": ["transcripts", "session_index", "compaction"],
+                "preset_options": _catalog_preset_options(),
+                "preset_snapshot_version": 1,
                 "tools": "none",
             },
         )
@@ -3350,6 +3531,8 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "context": "none",
                 "preset": "minimal",
                 "preset_capabilities": [],
+                "preset_options": _catalog_preset_options(),
+                "preset_snapshot_version": 1,
                 "tools": "none",
             },
         )
@@ -3403,6 +3586,8 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "session_index",
                 ],
                 "preset_overlays": ["task_output", "session_index"],
+                "preset_options": _catalog_preset_options(),
+                "preset_snapshot_version": 1,
                 "tools": "none",
             },
         )
@@ -3659,7 +3844,10 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "mcp_ready",
                     "worktree_ready",
                 ],
-                "preset_options": _developer_acknowledgements(),
+                "preset_options": _catalog_preset_options(
+                    acknowledgements=_developer_acknowledgements()["acknowledgements"],
+                ),
+                "preset_snapshot_version": 1,
                 "tools": "project",
             },
         )
@@ -3717,7 +3905,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             self.assertEqual(runtime_profile["tools"], "project")
             self.assertIn("project_tools", runtime_profile["preset_capabilities"])
             self.assertIn("bash", runtime_profile["preset_capabilities"])
-            self.assertNotIn("memory", json.dumps(runtime_profile))
+            self.assertEqual(runtime_profile["preset_options"]["memory_dir"], "memory")
             self.assertNotIn(tmp, json.dumps(runtime_profile))
 
     def test_session_create_attaches_permission_bridge_for_tool_profiles(self) -> None:
@@ -4393,7 +4581,11 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             result["messages"],
             [
                 {"role": "user", "text": "summary of earlier context"},
-                {"role": "assistant", "text": "recent answer"},
+                {
+                    "assistant_ordinal": 1,
+                    "role": "assistant",
+                    "text": "recent answer",
+                },
             ],
         )
         self.assertEqual(len(engine._compact_boundaries), 1)
@@ -4561,10 +4753,10 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             self.assertIn("# Raygent Transcript Export", content)
             self.assertIn("open [path]", content)
             self.assertIn("visible answer", content)
-            self.assertIn("[redacted transcript message]", content)
+            self.assertIn("header Authorization: [redacted]", content)
+            self.assertIn("keys [redacted] [redacted]", content)
             self.assertIn("Tool result recorded: `read_file`", content)
             self.assertNotIn("/tmp/private-plan.md", content)
-            self.assertNotIn("Authorization", content)
             self.assertNotIn("Bearer abcdefghijklmnop", content)
             self.assertNotIn("sk-proj-1234567890abcdef", content)
             self.assertNotIn("ghp_1234567890abcdef", content)
@@ -4620,6 +4812,148 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             self.assertEqual(result["source"], "raygent_transcript")
             self.assertEqual(result["text"], long_text.strip())
             self.assertNotIn("internal trace", json.dumps(result))
+
+    def test_session_last_assistant_preserves_benign_security_vocabulary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            visible = (
+                "Discuss token budgets, password managers, credential rotation, and secret "
+                "storage. API_KEY=actual-value, OPENAI_API_KEY=openai-value, "
+                "AWS_SECRET_ACCESS_KEY=aws-value, and DATABASE_PASSWORD=db-value "
+                "must be hidden.\nAuthorization: Basic dXNlcjpwYXNz\n"
+                "Authorization: Token token-credential-value"
+            )
+            store = FakeTranscriptStore(
+                (SimpleNamespace(message={"role": "assistant", "content": visible}),)
+            )
+            session = FakeRaygentSession(
+                session_id="benign-security-words",
+                model="demo-model",
+                cwd=tmpdir,
+                transcript_scope=object(),
+                transcript_store=store,
+            )
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=lambda **_kwargs: session),
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "session_id": "benign-security-words",
+                        "model": "demo-model",
+                    },
+                }
+            )
+
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.last_assistant",
+                    "params": {"session_id": "benign-security-words"},
+                }
+            )
+
+            text = response["result"]["text"]
+            self.assertIn("token budgets", text)
+            self.assertIn("password managers", text)
+            self.assertIn("credential rotation", text)
+            self.assertIn("secret storage", text)
+            self.assertIn("API_KEY=[redacted]", text)
+            self.assertIn("OPENAI_API_KEY=[redacted]", text)
+            self.assertIn("AWS_SECRET_ACCESS_KEY=[redacted]", text)
+            self.assertIn("DATABASE_PASSWORD=[redacted]", text)
+            self.assertEqual(text.count("Authorization: [redacted]"), 2)
+            for secret_value in (
+                "actual-value",
+                "openai-value",
+                "aws-value",
+                "db-value",
+                "dXNlcjpwYXNz",
+                "token-credential-value",
+            ):
+                self.assertNotIn(secret_value, text)
+
+    def test_session_copy_text_uses_transcript_redaction_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            long_text = "visible " * 700
+            manager = GatewaySessionManager(
+                create_raygent=lambda **kwargs: FakeRaygentSession(
+                    session_id=str(kwargs["session_id"]),
+                    model=str(kwargs["model"]),
+                    cwd=str(kwargs["cwd"]),
+                )
+            )
+            server = GatewayServer(session_manager=manager)
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": tmpdir,
+                        "model": "demo-model",
+                        "session_id": "copy-redaction",
+                    },
+                }
+            )
+
+            response = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.copy_text",
+                    "params": {
+                        "session_id": "copy-redaction",
+                        "text": (
+                            long_text
+                            + "Token budgets are benign. "
+                            "Authorization: Bearer abcdefghijklmnop\n"
+                            "API_KEY=actual-value"
+                        ),
+                    },
+                }
+            )
+
+        result = response["result"]
+        self.assertTrue(result["available"])
+        self.assertEqual(result["session_id"], "copy-redaction")
+        self.assertTrue(result["text"].startswith(long_text))
+        self.assertGreater(len(result["text"]), 3000)
+        self.assertIn("Token budgets are benign.", result["text"])
+        self.assertIn("Authorization: [redacted]", result["text"])
+        self.assertIn("API_KEY=[redacted]", result["text"])
+        self.assertNotIn("abcdefghijklmnop", result["text"])
+        self.assertNotIn("actual-value", result["text"])
+
+    def test_recovery_store_cohesion_rejects_mismatched_engine_dependencies(self) -> None:
+        shared = {
+            "observability": object(),
+            "runtime_event_store": object(),
+            "runtime_task_store": object(),
+            "task_store": object(),
+            "transcript_store": object(),
+        }
+        output_dir = Path(self._state_tmp.name) / "task-output"
+        deps = SimpleNamespace(**shared, output_dir=str(output_dir))
+        handles = SimpleNamespace(**shared, output_dir=output_dir)
+
+        _assert_recovery_store_cohesion(deps, handles)
+        for field_name in shared:
+            with self.subTest(field_name=field_name):
+                mismatched = SimpleNamespace(**vars(deps))
+                setattr(mismatched, field_name, object())
+                with self.assertRaisesRegex(RuntimeError, field_name):
+                    _assert_recovery_store_cohesion(mismatched, handles)
+
+        mismatched_output = SimpleNamespace(
+            **shared,
+            output_dir=str(Path(self._state_tmp.name) / "other-output"),
+        )
+        with self.assertRaisesRegex(RuntimeError, "output_dir"):
+            _assert_recovery_store_cohesion(mismatched_output, handles)
 
     def test_prompt_forwards_stream_events_as_live_ui_frames(self) -> None:
         frames: list[dict[str, Any]] = []
@@ -6566,6 +6900,10 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(row["provider_profile"], "custom")
         self.assertEqual(row["source"], "catalog")
         self.assertEqual(row["status"], "closed")
+        self.assertTrue(row["catalog_backed"])
+        self.assertTrue(row["deletable"])
+        self.assertFalse(row["recoverable"])
+        self.assertEqual(row["recovery_status"], "missing_transcript")
         self.assertEqual(recent["result"]["session_id"], None)
         self.assertEqual(recent["result"]["source"], "live")
         self.assertEqual(resume["error"]["code"], -32004)
@@ -6574,10 +6912,58 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(delete["result"]["deleted"], "catalog-session")
         self.assertEqual(after_delete["result"]["sessions"], [])
 
-    def test_session_delete_tombstones_legacy_catalog_rows_without_mutating_legacy_file(self) -> None:
+    def test_session_catalog_preview_redacts_secret_structures(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            legacy_path = legacy_session_catalog_path(root)
+
+            def fake_create_raygent(**kwargs: Any) -> FakeRaygentSession:
+                return FakeRaygentSession(
+                    session_id=str(kwargs["session_id"]),
+                    model=str(kwargs["model"]),
+                    cwd=str(kwargs["cwd"]),
+                    assistant_text=(
+                        "Authorization: Bearer abcdefghijklmnop\n"
+                        "API_KEY=actual-value"
+                    ),
+                )
+
+            server = GatewayServer(
+                session_manager=GatewaySessionManager(create_raygent=fake_create_raygent),
+            )
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": {
+                        "cwd": str(root),
+                        "model": "demo-model",
+                        "provider_profile": "custom",
+                        "session_id": "secret-preview",
+                    },
+                }
+            )
+            prompt = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "prompt.submit",
+                    "params": {"session_id": "secret-preview", "text": "hello"},
+                }
+            )
+            catalog_record = SessionCatalogStore(root).get("secret-preview")
+
+        self.assertTrue(prompt["result"]["ok"])
+        self.assertIsNotNone(catalog_record)
+        assert catalog_record is not None
+        self.assertIn("Authorization: [redacted]", catalog_record.preview)
+        self.assertNotIn("abcdefghijklmnop", catalog_record.preview)
+        self.assertNotIn("actual-value", catalog_record.preview)
+
+    def test_session_delete_ignores_repo_local_catalog_without_mutating_it(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            legacy_path = root / ".raygent" / "tui" / "session-catalog.json"
             legacy_path.parent.mkdir(parents=True)
             legacy_path.write_text(
                 json.dumps(
@@ -6625,17 +7011,19 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 }
             )
 
-            self.assertEqual(
-                [row["id"] for row in listed["result"]["sessions"]],
-                ["legacy-delete-session"],
-            )
-            self.assertEqual(delete["result"]["deleted"], "legacy-delete-session")
+            self.assertEqual(listed["result"]["sessions"], [])
+            self.assertEqual(delete["error"]["code"], -32004)
             self.assertEqual(after_delete["result"]["sessions"], [])
             self.assertTrue(legacy_path.exists())
 
     def test_session_resume_recovers_catalog_row_with_real_raygent_replay(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
+        with (
+            tempfile.TemporaryDirectory() as raw,
+            tempfile.TemporaryDirectory() as state_raw,
+            patch.dict(os.environ, {"RAYGENT_STATE_DIR": state_raw}),
+        ):
             root = Path(raw)
+            external_state_root = Path(state_raw).resolve()
             _write_transcript(
                 root,
                 "recoverable-session",
@@ -6651,6 +7039,70 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     ),
                 ),
             )
+            _write_runtime_events(
+                root,
+                "recoverable-session",
+                (
+                    _runtime_event(
+                        1,
+                        "recoverable-session",
+                        "runtime-1",
+                        "tool.started",
+                        payload={"tool_name": "Read", "tool_use_id": "tool-recovered"},
+                    ),
+                ),
+            )
+            now = time.time()
+            runtime_task_store = JsonRuntimeTaskStore(runtime_task_dir(root))
+            asyncio.run(
+                runtime_task_store.upsert(
+                    RuntimeTaskRecord(
+                        task_id="durable-recovered-agent",
+                        task_type="local_agent",
+                        session_id="recoverable-session",
+                        runtime_session_id="runtime-1",
+                        status="running",
+                        description="Review recovered external state",
+                        agent_id="durable-recovered-agent",
+                        query_depth=1,
+                        metadata={"agent_type": "reviewer"},
+                        owner_id="pre-recovery-owner",
+                        claim_token="pre-recovery-claim",
+                        claim_expires_at=now + 3600.0,
+                        last_progress_at=now,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            )
+            asyncio.run(
+                runtime_task_store.upsert(
+                    RuntimeTaskRecord(
+                        task_id="recovered-output-task",
+                        task_type="local_agent",
+                        session_id="recoverable-session",
+                        runtime_session_id="runtime-1",
+                        status="completed",
+                        description="Inspect recovered artifacts",
+                        tool_use_id="tool-recovered-output",
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            )
+            task_output_store = FileTaskOutputStore(
+                base_dir=task_output_state_dir(root),
+                session_id="recoverable-session",
+            )
+            output_reference = asyncio.run(
+                task_output_store.init_task_output("recovered-output-task")
+            )
+            asyncio.run(
+                task_output_store.append_task_output(
+                    "recovered-output-task",
+                    b"recovered task output",
+                )
+            )
             SessionCatalogStore(root).upsert(
                 new_catalog_record(
                     session_id="recoverable-session",
@@ -6662,10 +7114,11 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     message_count=2,
                     model="raygent-gateway-fake",
                     provider_profile="custom",
-                    runtime_profile={"preset": "chat"},
+                    runtime_profile=_catalog_preset_profile("durable_session"),
                 )
             )
-            server = GatewayServer()
+            manager = GatewaySessionManager()
+            server = GatewayServer(session_manager=manager)
 
             resume = server.dispatch(
                 {
@@ -6675,10 +7128,70 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "params": {"cwd": str(root), "session_id": "recoverable-session"},
                 }
             )
-            active_list = server.dispatch(
+            recovered_record = manager._record_for("recoverable-session")
+            recovered_handles = recovered_record.session.handles
+            durable_records = asyncio.run(
+                recovered_handles.runtime_task_store.list_records(
+                    recovered_handles.runtime_task_scope
+                )
+            ).records
+            recovered_output_size = asyncio.run(
+                recovered_handles.task_output_store.size("recovered-output-task")
+            )
+            activity = server.dispatch(
                 {
                     "jsonrpc": "2.0",
                     "id": 2,
+                    "method": "session.activity",
+                    "params": {
+                        "cwd": str(root),
+                        "runtime_session_id": "runtime-1",
+                        "session_id": "recoverable-session",
+                    },
+                }
+            )
+            agents = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "delegation.status",
+                    "params": {"session_id": "recoverable-session"},
+                }
+            )
+            artifacts = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "artifact.list",
+                    "params": {"session_id": "recoverable-session"},
+                }
+            )
+            opened_artifact = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 41,
+                    "method": "artifact.open",
+                    "params": {
+                        "artifact_id": output_reference.artifact_id,
+                        "session_id": "recoverable-session",
+                    },
+                }
+            )
+            exported = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "session.save",
+                    "params": {
+                        "format": "markdown",
+                        "session_id": "recoverable-session",
+                    },
+                }
+            )
+            active_list = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
                     "method": "session.active_list",
                     "params": {},
                 }
@@ -6686,7 +7199,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             catalog_list = server.dispatch(
                 {
                     "jsonrpc": "2.0",
-                    "id": 3,
+                    "id": 7,
                     "method": "session.list",
                     "params": {"cwd": str(root)},
                 }
@@ -6694,7 +7207,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             prompt = server.dispatch(
                 {
                     "jsonrpc": "2.0",
-                    "id": 4,
+                    "id": 8,
                     "method": "prompt.submit",
                     "params": {
                         "session_id": "recoverable-session",
@@ -6705,7 +7218,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             active_after_prompt = server.dispatch(
                 {
                     "jsonrpc": "2.0",
-                    "id": 5,
+                    "id": 9,
                     "method": "session.active_list",
                     "params": {},
                 }
@@ -6713,11 +7226,16 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             catalog_after_prompt = server.dispatch(
                 {
                     "jsonrpc": "2.0",
-                    "id": 6,
+                    "id": 10,
                     "method": "session.list",
                     "params": {"cwd": str(root)},
                 }
             )
+
+            export_path = Path(exported["result"]["file"])
+            export_content = export_path.read_text(encoding="utf-8")
+            expected_export_dir = tui_export_dir(root)
+            repo_local_state_present = (root / ".raygent").exists()
 
         result = resume["result"]
         self.assertEqual(result["session_id"], "recoverable-session")
@@ -6727,12 +7245,81 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(result["recovery"]["message_count"], 2)
         self.assertEqual(result["message_count"], 2)
         self.assertEqual(
+            recovered_handles.transcript_scope.runtime_session_id,
+            "runtime-1",
+        )
+        self.assertEqual(
+            recovered_handles.runtime_event_scope.runtime_session_id,
+            "runtime-1",
+        )
+        self.assertEqual(
+            recovered_handles.runtime_task_scope.runtime_session_id,
+            "runtime-1",
+        )
+        self.assertIn(
+            "recovered-output-task",
+            {record.task_id for record in durable_records},
+        )
+        self.assertEqual(recovered_output_size, 21)
+        self.assertIs(recovered_record.session.deps.task_store, recovered_handles.task_store)
+        self.assertIs(
+            recovered_record.session.deps.runtime_event_store,
+            recovered_handles.runtime_event_store,
+        )
+        self.assertIs(
+            recovered_record.session.deps.runtime_task_store,
+            recovered_handles.runtime_task_store,
+        )
+        self.assertIs(
+            recovered_record.session.deps.transcript_store,
+            recovered_handles.transcript_store,
+        )
+        self.assertEqual(
             result["messages"],
             [
                 {"role": "user", "text": "hello"},
-                {"role": "assistant", "text": "old answer"},
+                {"assistant_ordinal": 1, "role": "assistant", "text": "old answer"},
             ],
         )
+
+        self.assertIn(
+            "rev-test-1",
+            {row["event_id"] for row in activity["result"]["events"]},
+        )
+        self.assertEqual(activity["result"]["runtime_session_id"], "runtime-1")
+
+        agent_rows = {
+            row["subagent_id"]: row for row in agents["result"]["active"]
+        }
+        self.assertTrue(agents["result"]["durable"])
+        self.assertEqual(agents["result"]["session_id"], "recoverable-session")
+        self.assertTrue(agent_rows["durable-recovered-agent"]["durable"])
+        self.assertEqual(
+            agent_rows["durable-recovered-agent"]["agent_type"],
+            "reviewer",
+        )
+        self.assertNotIn("recovered-output-task", agent_rows)
+
+        self.assertTrue(artifacts["result"]["enabled"])
+        self.assertTrue(artifacts["result"]["sources"]["task_output"])
+        artifact_rows = {
+            row["task_id"]: row for row in artifacts["result"]["entries"]
+        }
+        self.assertIn("recovered-output-task", artifact_rows, artifacts["result"])
+        self.assertEqual(
+            artifact_rows["recovered-output-task"]["artifact_id"],
+            output_reference.artifact_id,
+        )
+        self.assertEqual(artifact_rows["recovered-output-task"]["bytes_total"], 21)
+        self.assertTrue(opened_artifact["result"]["found"])
+        self.assertEqual(opened_artifact["result"]["text"], "recovered task output")
+
+        self.assertEqual(exported["result"]["source"], "raygent_transcript")
+        self.assertEqual(exported["result"]["message_count"], 2)
+        self.assertEqual(export_path.parent, expected_export_dir)
+        self.assertTrue(export_path.is_relative_to(external_state_root))
+        self.assertIn("old answer", export_content)
+        self.assertFalse(repo_local_state_present)
 
         [active] = active_list["result"]["sessions"]
         self.assertEqual(active["id"], "recoverable-session")
@@ -6808,7 +7395,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     message_count=4,
                     model="raygent-gateway-fake",
                     provider_profile="custom",
-                    runtime_profile={"preset": "chat"},
+                    runtime_profile=_catalog_preset_profile("chat"),
                 )
             )
             server = GatewayServer()
@@ -6827,9 +7414,13 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             messages,
             [
                 {"role": "user", "text": "inspect [path]"},
-                {"role": "assistant", "text": "visible answer"},
+                {
+                    "assistant_ordinal": 1,
+                    "role": "assistant",
+                    "text": "visible answer",
+                },
                 {"context": "tool result recorded", "name": "tool", "role": "tool"},
-                {"role": "assistant", "text": "after tool"},
+                {"assistant_ordinal": 2, "role": "assistant", "text": "after tool"},
             ],
         )
         rendered = json.dumps(messages, sort_keys=True)
@@ -6837,6 +7428,98 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertNotIn("raw tool result", rendered)
         self.assertNotIn("api_key", rendered.lower())
         self.assertNotIn(str(root), rendered)
+
+    def test_session_copy_text_uses_hydrated_ordinal_for_full_persisted_message(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            long_text = (
+                ("complete persisted assistant text " * 240)
+                + "Authorization: Bearer abcdefghijklmnop\n"
+                + "API_KEY=actual-value"
+            )
+            session_id = "full-numbered-copy"
+            _write_transcript(
+                root,
+                session_id,
+                (
+                    _message_entry("m1", session_id, "user", "first"),
+                    _message_entry(
+                        "m2",
+                        session_id,
+                        "assistant",
+                        long_text,
+                        parent_entry_id="m1",
+                        runtime_session_id="runtime-1",
+                    ),
+                    _message_entry(
+                        "m3",
+                        session_id,
+                        "user",
+                        "second",
+                        parent_entry_id="m2",
+                        runtime_session_id="runtime-1",
+                    ),
+                    _message_entry(
+                        "m4",
+                        session_id,
+                        "assistant",
+                        "second answer",
+                        parent_entry_id="m3",
+                        runtime_session_id="runtime-1",
+                    ),
+                ),
+            )
+            SessionCatalogStore(root).upsert(
+                new_catalog_record(
+                    session_id=session_id,
+                    message_count=4,
+                    model="raygent-gateway-fake",
+                    runtime_profile=_catalog_preset_profile("chat"),
+                )
+            )
+            server = GatewayServer()
+
+            resumed = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.resume",
+                    "params": {"cwd": str(root), "session_id": session_id},
+                }
+            )
+            copied = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.copy_text",
+                    "params": {
+                        "assistant_ordinal": 1,
+                        "session_id": session_id,
+                    },
+                }
+            )
+
+        assistant_rows = [
+            row for row in resumed["result"]["messages"] if row["role"] == "assistant"
+        ]
+        self.assertEqual(
+            [row["assistant_ordinal"] for row in assistant_rows],
+            [1, 2],
+        )
+        self.assertLessEqual(len(assistant_rows[0]["text"]), 3000)
+        self.assertTrue(assistant_rows[0]["text"].endswith("…"))
+        result = copied["result"]
+        self.assertTrue(result["available"])
+        self.assertEqual(result["assistant_ordinal"], 1)
+        self.assertEqual(result["source"], "raygent_transcript_replay")
+        self.assertGreater(len(result["text"]), 3000)
+        self.assertTrue(result["text"].startswith("complete persisted assistant text"))
+        self.assertIn("Authorization: [redacted]", result["text"])
+        self.assertIn("API_KEY=[redacted]", result["text"])
+        self.assertNotIn("abcdefghijklmnop", result["text"])
+        self.assertNotIn("actual-value", result["text"])
 
     def test_session_resume_failure_does_not_register_or_mark_catalog_live(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -6851,7 +7534,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     preview="old answer",
                     message_count=2,
                     model="raygent-gateway-fake",
-                    runtime_profile={"preset": "chat"},
+                    runtime_profile=_catalog_preset_profile("chat"),
                 )
             )
             server = GatewayServer()
@@ -7039,7 +7722,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     message_count=99,
                     model="catalog-model",
                     provider_profile="custom",
-                    runtime_profile={"preset": "durable_session"},
+                    runtime_profile=_catalog_preset_profile("durable_session"),
                 )
             )
             server = GatewayServer()
@@ -7257,7 +7940,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
     def test_session_activity_reports_bounded_warning_for_malformed_events(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            path = root / ".raygent" / "runtime-events" / "broken-session.jsonl"
+            path = runtime_event_dir(root) / "broken-session.jsonl"
             path.parent.mkdir(parents=True)
             path.write_text("{not-json token=secret}\n", encoding="utf-8")
             server = GatewayServer()
@@ -7306,7 +7989,10 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(row["source"], "index")
         self.assertEqual(row["index_status"], "indexed")
         self.assertEqual(row["status"], "indexed")
+        self.assertFalse(row["catalog_backed"])
+        self.assertFalse(row["deletable"])
         self.assertFalse(row["recoverable"])
+        self.assertEqual(row["recovery_status"], "index_only")
 
     def test_session_list_joins_catalog_before_limit_and_sorts_catalog_cache(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -7335,6 +8021,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     preview="catalog recovery metadata",
                     message_count=9,
                     model="catalog-model",
+                    runtime_profile=_catalog_preset_profile("chat"),
                 )
             )
             catalog.upsert(
@@ -7370,7 +8057,10 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
 
         [match] = searched["result"]["sessions"]
         self.assertEqual(match["id"], "indexed-old")
+        self.assertTrue(match["catalog_backed"])
+        self.assertTrue(match["deletable"])
         self.assertTrue(match["recoverable"])
+        self.assertEqual(match["recovery_status"], "recoverable")
         self.assertEqual(match["title"], "Recoverable indexed session")
         self.assertEqual(match["preview"], "catalog recovery metadata")
 
@@ -7378,6 +8068,286 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(recent["id"], "catalog-new")
         self.assertEqual(recent["index_status"], "not_indexed")
         self.assertEqual(recent["source"], "catalog")
+        self.assertTrue(recent["catalog_backed"])
+        self.assertTrue(recent["deletable"])
+        self.assertFalse(recent["recoverable"])
+        self.assertEqual(recent["recovery_status"], "missing_transcript")
+
+    def test_session_list_marks_unversioned_catalog_row_not_recoverable(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_transcript(
+                root,
+                "unversioned-session",
+                (
+                    _message_entry(
+                        "m1",
+                        "unversioned-session",
+                        "user",
+                        "legacy catalog metadata",
+                        created_at=1.0,
+                    ),
+                ),
+            )
+            SessionCatalogStore(root).upsert(
+                new_catalog_record(
+                    session_id="unversioned-session",
+                    model="raygent-gateway-fake",
+                    runtime_profile=_catalog_preset_profile("chat"),
+                    creation_snapshot_version=0,
+                )
+            )
+
+            listed = GatewayServer().dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+
+        row = next(
+            item
+            for item in listed["result"]["sessions"]
+            if item["id"] == "unversioned-session"
+        )
+        self.assertTrue(row["catalog_backed"])
+        self.assertTrue(row["deletable"])
+        self.assertFalse(row["recoverable"])
+        self.assertEqual(row["recovery_status"], "unsupported_catalog")
+
+    def test_session_list_uses_index_facts_without_replanning_transcripts(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            _write_transcript(
+                root,
+                "indexed-catalog-session",
+                (
+                    _message_entry(
+                        "m1",
+                        "indexed-catalog-session",
+                        "user",
+                        "recoverable history",
+                    ),
+                ),
+            )
+            SessionCatalogStore(root).upsert(
+                new_catalog_record(
+                    session_id="indexed-catalog-session",
+                    model="raygent-gateway-fake",
+                    runtime_profile=_catalog_preset_profile("chat"),
+                )
+            )
+            server = GatewayServer()
+
+            with patch(
+                "tui_gateway.session.plan_session_recovery",
+                side_effect=AssertionError("session.list must not reparse transcripts"),
+            ):
+                first = server.dispatch(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "session.list",
+                        "params": {"cwd": str(root), "limit": 200},
+                    }
+                )
+                second = server.dispatch(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "session.list",
+                        "params": {"cwd": str(root), "limit": 200},
+                    }
+                )
+
+        for response in (first, second):
+            [row] = response["result"]["sessions"]
+            self.assertTrue(row["recoverable"])
+            self.assertEqual(row["recovery_status"], "recoverable")
+
+    def test_session_list_indexes_catalog_ids_before_global_truncation(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            for index in range(201):
+                session_id = f"bounded-session-{index:03d}"
+                _write_transcript(
+                    root,
+                    session_id,
+                    (
+                        _message_entry(
+                            f"m-{index}",
+                            session_id,
+                            "user",
+                            f"history {index}",
+                            created_at=float(index + 1),
+                        ),
+                    ),
+                )
+
+            target = "bounded-session-200"
+            SessionCatalogStore(root).upsert(
+                new_catalog_record(
+                    session_id=target,
+                    created_at=1.0,
+                    last_active_at=999.0,
+                    status="closed",
+                    model="raygent-gateway-fake",
+                    runtime_profile=_catalog_preset_profile("chat"),
+                )
+            )
+
+            listed = GatewayServer().dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+
+        row = next(item for item in listed["result"]["sessions"] if item["id"] == target)
+        self.assertTrue(row["recoverable"])
+        self.assertEqual(row["recovery_status"], "recoverable")
+        self.assertTrue(listed["result"]["truncated"])
+
+    def test_session_list_catalog_prefix_does_not_consume_global_index_budget(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            catalog = SessionCatalogStore(root)
+            for index in range(20):
+                catalog.upsert(
+                    SessionCatalogRecord(
+                        session_id=f"catalog-only-{index:03d}",
+                        created_at=float(index + 1),
+                        last_active_at=float(index + 1),
+                    )
+                )
+
+            for index in range(189):
+                distractor_id = f"global-index-{index:03d}"
+                _write_transcript(
+                    root,
+                    distractor_id,
+                    (
+                        _message_entry(
+                            f"distractor-{index}",
+                            distractor_id,
+                            "user",
+                            f"ordinary global history {index}",
+                            created_at=float(100 + index),
+                        ),
+                    ),
+                )
+
+            session_id = "index-only-global"
+            _write_transcript(
+                root,
+                session_id,
+                (
+                    _message_entry(
+                        "main",
+                        session_id,
+                        "user",
+                        "ordinary main history",
+                        created_at=10_000.0,
+                    ),
+                ),
+            )
+            _write_sidechain_transcript(
+                root,
+                session_id,
+                "agent-search",
+                (
+                    _message_entry(
+                        "sidechain",
+                        session_id,
+                        "assistant",
+                        "sole-index-needle",
+                        agent_id="agent-search",
+                        created_at=10_001.0,
+                        is_sidechain=True,
+                        runtime_session_id="child-runtime",
+                    ),
+                ),
+            )
+            server = GatewayServer()
+
+            listed = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+            searched = server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.list",
+                    "params": {
+                        "cwd": str(root),
+                        "limit": 200,
+                        "query": "sole-index-needle",
+                    },
+                }
+            )
+
+        index_rows = [
+            row
+            for row in listed["result"]["sessions"]
+            if row["session_key"] == session_id
+        ]
+        self.assertEqual(
+            {row["index"]["branch_kind"] for row in index_rows},
+            {"main", "sidechain"},
+        )
+        self.assertTrue(listed["result"]["truncated"])
+        [search_match] = searched["result"]["sessions"]
+        self.assertEqual(search_match["session_key"], session_id)
+        self.assertEqual(search_match["index"]["branch_kind"], "sidechain")
+        self.assertFalse(search_match["catalog_backed"])
+        self.assertFalse(search_match["recoverable"])
+        self.assertEqual(search_match["search_match_count"], 1)
+
+    def test_session_list_preserves_index_recovery_warnings(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            session_id = "warning-session"
+            _write_transcript(
+                root,
+                session_id,
+                (_message_entry("m1", session_id, "user", "recoverable history"),),
+            )
+            path = transcript_dir(root) / f"{session_id}.jsonl"
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write("{not-json}\n")
+            SessionCatalogStore(root).upsert(
+                new_catalog_record(
+                    session_id=session_id,
+                    model="raygent-gateway-fake",
+                    runtime_profile=_catalog_preset_profile("chat"),
+                )
+            )
+
+            listed = GatewayServer().dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.list",
+                    "params": {"cwd": str(root), "limit": 200},
+                }
+            )
+
+        row = next(
+            item for item in listed["result"]["sessions"] if item["id"] == session_id
+        )
+        self.assertTrue(row["recoverable"])
+        self.assertEqual(row["recovery_status"], "recoverable_with_warnings")
 
     def test_session_list_distinguishes_sidechain_index_rows(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -7412,6 +8382,13 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     ),
                 ),
             )
+            SessionCatalogStore(root).upsert(
+                new_catalog_record(
+                    session_id="parent-session",
+                    model="raygent-gateway-fake",
+                    runtime_profile=_catalog_preset_profile("chat"),
+                )
+            )
             server = GatewayServer()
 
             listed = server.dispatch(
@@ -7426,13 +8403,17 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         rows = listed["result"]["sessions"]
         by_kind = {row["index"]["branch_kind"]: row for row in rows}
         self.assertEqual(by_kind["main"]["id"], "parent-session")
+        self.assertTrue(by_kind["main"]["catalog_backed"])
         sidechain = by_kind["sidechain"]
         self.assertEqual(sidechain["id"], "parent-session:sidechain:agent-one")
         self.assertEqual(sidechain["session_key"], "parent-session")
         self.assertEqual(sidechain["index"]["parent_session_id"], "parent-session")
         self.assertEqual(sidechain["index"]["agent_id"], "agent-one")
         self.assertEqual(sidechain["status"], "indexed_sidechain")
+        self.assertFalse(sidechain["catalog_backed"])
+        self.assertFalse(sidechain["deletable"])
         self.assertFalse(sidechain["recoverable"])
+        self.assertEqual(sidechain["recovery_status"], "index_only")
 
     def test_session_list_keeps_sidechain_status_when_parent_is_live(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -7514,7 +8495,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     ),
                 ),
             )
-            runtime_task_store = JsonRuntimeTaskStore(root / ".raygent" / "runtime-tasks")
+            runtime_task_store = JsonRuntimeTaskStore(runtime_task_dir(root))
             asyncio.run(
                 runtime_task_store.upsert(
                     RuntimeTaskRecord(
@@ -7623,7 +8604,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     status="closed",
                     model="raygent-gateway-fake",
                     provider_profile="custom",
-                    runtime_profile={"preset": "durable_session"},
+                    runtime_profile=_catalog_preset_profile("durable_session"),
                 )
             )
             server = GatewayServer()
@@ -7989,8 +8970,8 @@ def _write_transcript(
     session_id: str,
     entries: tuple[dict[str, Any], ...],
 ) -> None:
-    path = root / ".raygent" / "transcripts" / f"{session_id}.jsonl"
-    path.parent.mkdir(parents=True)
+    path = transcript_dir(root) / f"{session_id}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "".join(json.dumps(entry, sort_keys=True) + "\n" for entry in entries),
         encoding="utf-8",
@@ -8004,9 +8985,7 @@ def _write_sidechain_transcript(
     entries: tuple[dict[str, Any], ...],
 ) -> None:
     path = (
-        root
-        / ".raygent"
-        / "transcripts"
+        transcript_dir(root)
         / session_id
         / "subagents"
         / f"agent-{agent_id}.jsonl"
@@ -8023,12 +9002,37 @@ def _write_runtime_events(
     session_id: str,
     entries: tuple[dict[str, Any], ...],
 ) -> None:
-    path = root / ".raygent" / "runtime-events" / f"{session_id}.jsonl"
+    path = runtime_event_dir(root) / f"{session_id}.jsonl"
     path.parent.mkdir(parents=True)
     path.write_text(
         "".join(json.dumps(entry, sort_keys=True) + "\n" for entry in entries),
         encoding="utf-8",
     )
+
+
+def _catalog_preset_options(
+    *,
+    acknowledgements: Mapping[str, bool] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "disable_prompt_fragment": False,
+        "enable_compaction": True,
+        "enable_runtime_events": True,
+        "enable_session_index": True,
+        "enable_runtime_tasks": True,
+        "prompt_fragment_present": False,
+    }
+    if acknowledgements:
+        payload["acknowledgements"] = dict(acknowledgements)
+    return payload
+
+
+def _catalog_preset_profile(preset: str) -> dict[str, Any]:
+    return {
+        "preset": preset,
+        "preset_options": _catalog_preset_options(),
+        "preset_snapshot_version": 1,
+    }
 
 
 def _runtime_event(

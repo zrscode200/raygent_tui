@@ -21,13 +21,11 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator
 
-from tui_gateway.state_paths import (
-    legacy_session_catalog_path,
-    session_catalog_path,
-)
+from tui_gateway.state_paths import session_catalog_path
 
 CATALOG_SCHEMA_VERSION = 1
-CATALOG_RELATIVE_PATH = Path(".raygent") / "tui" / "session-catalog.json"
+CREATION_SNAPSHOT_VERSION = 1
+PRESET_SNAPSHOT_VERSION = 1
 MAX_CATALOG_RECORD_CHARS = 20_000
 MAX_CATALOG_STRING_CHARS = 2_000
 MAX_CATALOG_ITEMS = 200
@@ -37,7 +35,18 @@ _CATALOG_LOCK_POLL_S = 0.01
 _STATUSES = frozenset({"cataloged", "closed", "deleted", "live", "recovery_staged"})
 _SECRET_KEY_RE = re.compile(r"(api[_-]?key|apikey|credential|password|secret|token)", re.I)
 _SECRET_VALUE_RE = re.compile(
-    r"(sk-[A-Za-z0-9_-]{8,}|api[_-]?key\s*=|token\s*=|password\s*=|secret\s*=)",
+    r"(?:"
+    r"\bsk-(?:proj-)?[A-Za-z0-9_-]{8,}\b"
+    r"|\bgh[pousr]_[A-Za-z0-9_]{8,}\b"
+    r"|\bgithub_pat_[A-Za-z0-9_]{16,}\b"
+    r"|\bAKIA[0-9A-Z]{12,}\b"
+    r"|\bAIza[0-9A-Za-z_-]{20,}\b"
+    r"|\bauthorization\s*:\s*(?!\[redacted\])\S"
+    r"|\bbearer\s+[A-Za-z0-9._~+/=-]{8,}\b"
+    r"|\b(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|access[_-]?token|"
+    r"auth[_-]?token|credential|password|passwd|secret|token)"
+    r"(?:[_-][A-Za-z0-9]+)*\s*[:=]\s*(?!\[redacted\])\S"
+    r")",
     re.I,
 )
 _ABSOLUTE_PATH_RE = re.compile(r"^(?:~(?:/|$)|/|[A-Za-z]:\\)")
@@ -71,6 +80,7 @@ class SessionCatalogRecord:
     runtime_identity: Mapping[str, Any] = field(default_factory=dict)
     closed_at: float | None = None
     source: str = "raygent_tui"
+    creation_snapshot_version: int = CREATION_SNAPSHOT_VERSION
 
     def __post_init__(self) -> None:
         session_id = _non_empty_safe_string(self.session_id, "session_id")
@@ -79,6 +89,10 @@ class SessionCatalogRecord:
         _require_status(self.status)
         _require_non_negative_int(self.message_count, "message_count")
         _require_optional_timestamp(self.closed_at, "closed_at")
+        _require_non_negative_int(
+            self.creation_snapshot_version,
+            "creation_snapshot_version",
+        )
         model = _optional_safe_string(self.model, "model")
         provider_profile = _optional_safe_string(self.provider_profile, "provider_profile")
         title = _safe_string(self.title, "title")
@@ -125,7 +139,7 @@ class SessionCatalogWriteResult:
 
 
 class SessionCatalogStore:
-    """Small JSON catalog store rooted inside one workspace."""
+    """Small JSON catalog store in external state for one workspace."""
 
     def __init__(
         self,
@@ -138,7 +152,6 @@ class SessionCatalogStore:
             self.workspace_root,
             catalog_path=catalog_path,
         )
-        self.legacy_path = legacy_catalog_path_for_workspace(self.workspace_root)
 
     def list_records(
         self,
@@ -177,20 +190,6 @@ class SessionCatalogStore:
         with _catalog_mutation_lock(self.path):
             current = self._read_all()
             records = {existing.session_id: existing for existing in current.records}
-            existing = records.get(record.session_id)
-            if (
-                existing is not None
-                and existing.status == "deleted"
-                and record.status != "deleted"
-            ):
-                return SessionCatalogWriteResult(
-                    ok=False,
-                    warnings=(
-                        *current.warnings,
-                        "session catalog tombstone preserved; use an explicit "
-                        "migration before reusing the deleted session id",
-                    ),
-                )
             records[record.session_id] = record
             self._write_all(tuple(records.values()))
             return SessionCatalogWriteResult(ok=True, warnings=current.warnings)
@@ -198,8 +197,6 @@ class SessionCatalogStore:
     def delete(
         self,
         session_id: str,
-        *,
-        tombstone: bool = False,
     ) -> SessionCatalogWriteResult:
         session_id = _non_empty_safe_string(session_id, "session_id")
         with _catalog_mutation_lock(self.path):
@@ -211,31 +208,12 @@ class SessionCatalogStore:
                     next_records.append(record)
                     continue
                 found = True
-                if tombstone:
-                    next_records.append(
-                        record.with_updates(
-                            status="deleted",
-                            closed_at=record.closed_at or time.time(),
-                            last_active_at=time.time(),
-                        )
-                    )
             if found:
                 self._write_all(tuple(next_records))
             return SessionCatalogWriteResult(ok=found, warnings=current.warnings)
 
     def _read_all(self) -> SessionCatalogReadResult:
-        paths = [self.legacy_path, self.path] if self.legacy_path != self.path else [self.path]
-        merged: dict[str, SessionCatalogRecord] = {}
-        warnings: list[str] = []
-        for path in paths:
-            result = self._read_path(path)
-            warnings.extend(result.warnings)
-            for record in result.records:
-                merged[record.session_id] = record
-        return SessionCatalogReadResult(
-            records=tuple(merged.values()),
-            warnings=tuple(warnings),
-        )
+        return self._read_path(self.path)
 
     def _read_path(self, path: Path) -> SessionCatalogReadResult:
         if not path.exists():
@@ -379,13 +357,9 @@ def catalog_path_for_workspace(
     path = Path(catalog_path).expanduser().resolve()
     try:
         path.relative_to(root)
-    except ValueError as exc:
-        raise SessionCatalogError("session catalog path must stay under workspace") from exc
-    return path
-
-
-def legacy_catalog_path_for_workspace(workspace_root: str | Path) -> Path:
-    return legacy_session_catalog_path(_resolve_workspace_root(workspace_root))
+    except ValueError:
+        return path
+    raise SessionCatalogError("session catalog path must stay outside the workspace")
 
 
 def new_catalog_record(
@@ -404,6 +378,7 @@ def new_catalog_record(
     runtime_identity: Mapping[str, Any] | None = None,
     closed_at: float | None = None,
     source: str = "raygent_tui",
+    creation_snapshot_version: int = CREATION_SNAPSHOT_VERSION,
 ) -> SessionCatalogRecord:
     now = time.time()
     return SessionCatalogRecord(
@@ -421,6 +396,7 @@ def new_catalog_record(
         runtime_identity=runtime_identity or {},
         closed_at=closed_at,
         source=source,
+        creation_snapshot_version=creation_snapshot_version,
     )
 
 
@@ -441,12 +417,18 @@ def record_from_json_dict(raw: Mapping[str, Any]) -> SessionCatalogRecord:
         runtime_identity=_field_mapping(raw, "runtime_identity"),
         closed_at=_field_optional_float(raw, "closed_at"),
         source=_field_str(raw, "source", default="raygent_tui"),
+        creation_snapshot_version=_field_int(
+            raw,
+            "creation_snapshot_version",
+            default=0,
+        ),
     )
 
 
 def to_json_dict(record: SessionCatalogRecord) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "created_at": record.created_at,
+        "creation_snapshot_version": record.creation_snapshot_version,
         "last_active_at": record.last_active_at,
         "message_count": record.message_count,
         "session_id": record.session_id,
@@ -643,8 +625,9 @@ def _field_mapping(raw: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 
 
 __all__ = [
-    "CATALOG_RELATIVE_PATH",
     "CATALOG_SCHEMA_VERSION",
+    "CREATION_SNAPSHOT_VERSION",
+    "PRESET_SNAPSHOT_VERSION",
     "SessionCatalogError",
     "SessionCatalogReadResult",
     "SessionCatalogRecord",

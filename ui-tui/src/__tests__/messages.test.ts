@@ -14,7 +14,7 @@ describe('toTranscriptMessages', () => {
     const rows = [
       { role: 'user', text: 'first prompt' },
       { role: 'tool', context: 'repo', name: 'search_files', text: 'ignored raw result' },
-      { role: 'assistant', text: 'first answer' },
+      { assistant_ordinal: 7, role: 'assistant', text: 'first answer' },
       { role: 'user', text: 'second prompt' }
     ]
 
@@ -24,6 +24,7 @@ describe('toTranscriptMessages', () => {
       ['user', 'second prompt']
     ])
     expect(toTranscriptMessages(rows)[1]?.tools?.[0]).toContain('Search Files')
+    expect(toTranscriptMessages(rows)[1]?.assistantOrdinal).toBe(7)
   })
 })
 

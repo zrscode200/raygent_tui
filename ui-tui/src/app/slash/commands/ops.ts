@@ -653,7 +653,7 @@ export const opsCommands: SlashCommand[] = [
   },
 
   {
-    help: 'replay a completed spawn tree · `/replay [N|last|list|load <path>]`',
+    help: 'replay a completed spawn tree · `/replay [N|last|list|load <token>]`',
     name: 'replay',
     run: (arg, ctx) => {
       if (!ctx.sid) {
@@ -687,7 +687,7 @@ export const opsCommands: SlashCommand[] = [
                 const ts = e.finished_at ? new Date(e.finished_at * 1000).toLocaleString() : '?'
                 const label = e.label || `${e.count} subagents`
 
-                return [`${ts} · ${e.count}×`, `${label}\n  ${e.path}`]
+                return [`${ts} · ${e.count}×`, `${label}\n  ${e.token}`]
               })
 
               ctx.transcript.panel('Archived spawn trees', [{ rows }])
@@ -698,18 +698,18 @@ export const opsCommands: SlashCommand[] = [
         return
       }
 
-      // ── Disk-backed load by path ─────────────────────────────────
+      // ── Disk-backed load by opaque token ─────────────────────────
       if (lower.startsWith('load ')) {
-        const path = raw.slice(5).trim()
+        const token = raw.slice(5).trim()
 
-        if (!path) {
-          return ctx.transcript.sys('usage: /replay load <path>')
+        if (!token) {
+          return ctx.transcript.sys('usage: /replay load <token>')
         }
 
         ctx.gateway
           .rpc<SpawnTreeLoadResponse>('spawn_tree.load', {
-            path,
-            session_id: ctx.sid
+            session_id: ctx.sid,
+            token
           })
           .then(
             ctx.guarded<SpawnTreeLoadResponse>(r => {
@@ -723,7 +723,7 @@ export const opsCommands: SlashCommand[] = [
 
               // Push onto the in-memory history so the overlay picks it up
               // by index 1 just like any other snapshot.
-              if (!pushDiskSnapshot(r, path, ctx.sid)) {
+              if (!pushDiskSnapshot(r, token, ctx.sid)) {
                 return ctx.transcript.sys('snapshot belongs to a different session')
               }
 

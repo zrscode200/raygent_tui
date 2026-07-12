@@ -8,10 +8,10 @@ export interface SpawnSnapshot {
   fromDisk?: boolean
   id: string
   label: string
-  path?: string
   sessionId: null | string
   startedAt: number
   subagents: SubagentProgress[]
+  token?: string
 }
 
 export interface SpawnDiffPair {
@@ -125,7 +125,7 @@ function summarizeLabel(subagents: readonly SubagentProgress[]): string {
  */
 export const pushDiskSnapshot = (
   r: SpawnTreeLoadResponse,
-  path: string,
+  token: string,
   expectedSessionId?: null | string
 ): boolean => {
   if (expectedSessionId !== undefined && (!expectedSessionId || r.session_id !== expectedSessionId)) {
@@ -142,12 +142,12 @@ export const pushDiskSnapshot = (
   const snap: SpawnSnapshot = {
     finishedAt: (r.finished_at ?? Date.now() / 1000) * 1000,
     fromDisk: true,
-    id: `disk-${path}`,
+    id: `disk-${token}`,
     label: r.label || `${normalised.length} subagents`,
-    path,
     sessionId: r.session_id ?? null,
     startedAt: (r.started_at ?? r.finished_at ?? Date.now() / 1000) * 1000,
-    subagents: normalised
+    subagents: normalised,
+    token
   }
 
   let visibleCount = 0

@@ -44,7 +44,7 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
       continue
     }
 
-    const { context, name, role, text } = row as TranscriptRow
+    const { assistant_ordinal: assistantOrdinal, context, name, role, text } = row as TranscriptRow
 
     if (role === 'tool') {
       pending.push(buildToolTrailLine(name ?? 'tool', context ?? ''))
@@ -57,7 +57,15 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
     }
 
     if (role === 'assistant') {
-      out.push({ role, text, ...(pending.length && { tools: pending }) })
+      const hasAssistantOrdinal =
+        typeof assistantOrdinal === 'number' && Number.isInteger(assistantOrdinal) && assistantOrdinal > 0
+
+      out.push({
+        role,
+        text,
+        ...(hasAssistantOrdinal && { assistantOrdinal }),
+        ...(pending.length && { tools: pending })
+      })
       pending = []
     } else if (role === 'user' || role === 'system') {
       out.push({ role, text })
@@ -84,6 +92,7 @@ interface ImageMeta {
 }
 
 interface TranscriptRow {
+  assistant_ordinal?: number
   context?: string
   name?: string
   role?: string

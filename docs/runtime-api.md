@@ -107,7 +107,11 @@ Delegation and replay controls are session-scoped:
 - `delegation.status`, `delegation.pause`, and `subagent.interrupt` accept and
   return `session_id`; agent rows include `agent_type` when available, and stop
   responses report the post-stop task status rather than assuming a kill;
-- `spawn_tree.list` and `spawn_tree.load` accept and return `session_id`;
+- `spawn_tree.list` and `spawn_tree.load` accept and return `session_id`.
+  Snapshots live under external TUI state; list returns bounded opaque tokens,
+  and load accepts only a token scoped to that selected session, never a
+  physical or workspace-relative path. Snapshot labels and replay text are
+  path- and secret-redacted before persistence and again on read;
 - the Ink client applies delegation responses only when request, response,
   delegation-store, and active UI session ids agree. Replay/history/diff views
   are filtered to that session and retain at most ten in-memory snapshots per
@@ -224,10 +228,17 @@ Session lifecycle:
 - `session.close`;
 - `session.active_list`;
 - `session.activate`;
-- `session.list`, returning workspace catalog rows for the selected cwd;
+- `session.list`, returning workspace rows for the selected cwd. Each row
+  separates TUI catalog ownership (`catalog_backed`), deletion authority
+  (`deletable`), and replay eligibility (`recoverable` plus
+  `recovery_status`). Listing combines the bounded Raygent session index with
+  static catalog-snapshot validation; bounded catalog ids are supplied to the
+  index ahead of global discovery, and per-record transcript warnings produce
+  `recoverable_with_warnings`. Listing does not run a second transcript replay
+  probe for every row;
 - `session.activity`, returning bounded, cursor-pageable Raygent runtime-event
-  rows for a selected session from Raygent's per-user state root, with legacy
-  `.raygent/runtime-events` rows still readable for recovery;
+  rows for a selected session from Raygent's per-user state root. Repo-local
+  `.raygent/runtime-events` rows are ignored;
 - `session.most_recent`, reflecting only current live gateway state;
 - `session.resume`, which activates an already-live session or explicitly
   recovers an eligible catalog-only row into a new replay-backed Raygent
@@ -251,6 +262,10 @@ Session lifecycle:
   rows without truncating the message, redacts local paths and secret-like
   content, and excludes hidden reasoning, tool-use blocks, provider payloads,
   and internal stream payloads;
+- `session.copy_text`, resolving a recovered assistant's stable hydrated
+  ordinal to its complete already-redacted persisted text before `/copy N`.
+  Live client-held rows without that ordinal use the same structural
+  path/secret redaction before the local fallback writes them to the clipboard;
 - `artifact.list` and `artifact.open`, listing and opening bounded
   Raygent-owned task-output artifacts and checkpoint-diff artifacts for the
   active session. Task output opens read through Raygent task-output stores with
@@ -378,14 +393,14 @@ $RAYGENT_STATE_DIR/workspaces/<workspace-name-hash>/tui/session-catalog.json
 
 Mutations hold a path-scoped thread lock and OS file lock across the complete
 read/merge/temporary-write/replace transaction, with a five-second acquisition
-bound. Primary tombstones are preserved across unrelated writes and rejected
-same-id live upserts so legacy rows cannot resurrect after restart.
+bound. Deleting a non-live row removes it; a later session may reuse that id.
 
 Catalog rows are schema-versioned TUI product records. They store bounded
 metadata such as Raygent session id, title, preview, message count,
 started/last-active/closed timestamps, provider profile, model,
-preset/runtime-profile facts, workspace profile hash, and safe runtime-identity
-summary facts when public Raygent descriptors are available. The catalog must
+preset/runtime-profile facts, a versioned safe creation snapshot, workspace
+profile hash, and safe runtime-identity summary facts when public Raygent
+descriptors are available. The catalog must
 not store secret values, raw provider payloads, raw prompt bodies, hidden
 reasoning, raw tool input/result bodies, task-output bytes, or broad raw local
 paths.
@@ -393,33 +408,58 @@ paths.
 If `RAYGENT_STATE_DIR` is unset, macOS uses
 `~/Library/Application Support/Raygent`, Linux honors `XDG_STATE_HOME` before
 `~/.local/state/raygent`, and Windows uses `LOCALAPPDATA\\Raygent`. Existing
-legacy `.raygent/tui/session-catalog.json`, `.raygent/transcripts`,
-`.raygent/runtime-events`, and `.raygent/runtime-tasks` are read for
-compatibility; new runtime state writes use the external root. Workspace
-profiles under `.raygent/project.toml` are product configuration, not runtime
-state.
+repo-local `.raygent/tui/session-catalog.json`, `.raygent/transcripts`,
+`.raygent/runtime-events`, and `.raygent/runtime-tasks` are ignored and are
+never migrated, merged, mutated, or deleted by the TUI. Workspace profiles
+under `.raygent/project.toml` are product configuration, not runtime state.
+Missing Raygent external state-path support fails closed before runtime output
+is created.
 
 `session.activate` can switch to already-live gateway sessions. `session.list`
-returns current-workspace catalog rows sorted by last use; catalog rows whose
+returns current-workspace rows sorted by last use. Catalog-backed rows remain
+deletable even when their creation snapshot or transcript makes them
+unrecoverable; index-only lineage rows remain read-only. Catalog recovery
+probes and global transcript discovery use separate bounded
+index reads, then deduplicate before the final response limit, so catalog rows
+cannot consume the discovery budget for index-only sessions or sidechains.
+Catalog rows whose
 recorded status is `live` but are not live in the current gateway process are
 reported with the protocol status `recovery_staged`, displayed to operators as
-recovery candidates. `session.most_recent` reports live sessions only.
+recovery candidates when `recoverable` is true and as unavailable otherwise.
+Catalog preview text is structurally redacted before persistence.
+`session.most_recent` reports live sessions only.
 `session.resume` preserves already-live activation for live rows. For eligible
 catalog-only rows, it runs a bounded recovery plan, probes Raygent transcript
-availability under the workspace, reconstructs safe creation facts from the
-catalog, calls Raygent public recovery/replay primitives, and registers the new
+availability from external state, reconstructs versioned safe creation facts
+from the catalog, calls Raygent public recovery/replay primitives, and
+registers the new
 live gateway session only after recovery succeeds. This is a new replay-backed
 runtime boundary; it is not exact process resurrection, mid-token resume, or
 mid-tool-call resume. Eligible recovered rows also hydrate bounded visible
 `user`, `assistant`, `system`, and safe `tool` summary rows from Raygent replay
 facts into the activation payload. Hydration reads no task-output bodies,
 artifact bodies, or provider payloads, skips hidden reasoning and tool-use
-payload blocks, redacts secret-like messages, and replaces raw local paths with
-`[path]`. Missing/corrupt/unreadable transcripts, unsupported provider/profile
-facts, unsafe preset/permission mismatches, and Raygent recovery warnings are
+payload blocks, redacts secret values and assignment/header substrings, and
+replaces raw local paths with `[path]` while preserving benign security
+vocabulary. Missing/corrupt/unreadable transcripts, old or incomplete creation
+snapshots, unsupported provider/profile facts, unsafe preset/permission
+mismatches, and Raygent recovery warnings are
 returned as bounded errors or warnings without raw transcript bodies, raw
 paths, provider payloads, or secrets. `session.delete` can remove non-live
 catalog rows while live rows still require `session.close`.
+
+Manual runtime-profile sessions and the `minimal` preset are not recovery
+candidates because those creation paths do not install Raygent's durable
+transcript contract. Use `chat`, `durable_session`, `developer`, or
+`full_agent` for restart recovery. Rows created with an explicit `provider`
+override are also blocked because the provider object or configuration is not
+persisted and replaying only the profile could silently select a different
+provider.
+
+Recovered artifact browsing combines current in-memory task state with bounded
+Raygent runtime-task records, then resolves output through the attached
+external task-output store. This keeps task output created before restart
+listable and openable without copying output bodies into TUI state.
 
 Only one prompt may run per gateway session at a time. A second prompt submitted
 for the same session while one is running is rejected instead of racing two

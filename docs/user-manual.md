@@ -383,15 +383,16 @@ inputs/results, task-output bytes, or broad raw local paths.
 If `RAYGENT_STATE_DIR` is unset, macOS uses
 `~/Library/Application Support/Raygent`, Linux honors `XDG_STATE_HOME` before
 `~/.local/state/raygent`, and Windows uses `LOCALAPPDATA\\Raygent`. Existing
-legacy `.raygent/tui/session-catalog.json` rows are still read for recovery,
-but new catalog writes use the external state root. Workspace configuration can
+repo-local `.raygent/tui/session-catalog.json`, `.raygent/transcripts`,
+`.raygent/runtime-events`, and `.raygent/runtime-tasks` are ignored. The TUI
+does not migrate, merge, mutate, or delete them. Workspace configuration can
 still live at `.raygent/project.toml`; that profile file is separate from
-runtime state.
+runtime state. If Raygent's external state-path service is unavailable, the
+gateway fails closed instead of selecting a workspace-local output path.
 
 Catalog writes lock the complete read/merge/replace transaction across threads
-and gateway processes. A deleted primary row remains as a tombstone, including
-after unrelated writes and restart, so a legacy catalog row cannot silently
-reappear. A deleted session id is not reused without an explicit migration.
+and gateway processes. Deleting a non-live row removes it, and the session id
+may be reused by a later session.
 
 When you reopen `raygent` in the same workspace, `/sessions` can show catalog
 rows from prior TUI runs. Those rows are labeled as cataloged or as recovery
@@ -406,11 +407,36 @@ into the main transcript, so the chat pane is not empty after recovery.
 Recovery is not exact process resurrection. It does not resume mid-token,
 mid-tool-call, hidden provider state, or arbitrary in-memory state from the old
 process. Recovery can fail with bounded messages for missing/corrupt/unreadable
-transcripts, unsupported provider/profile facts, unsafe preset or permission
-mismatches, or Raygent recovery warnings. Hydration is bounded and excludes
-hidden reasoning, raw tool inputs/results, provider payloads, raw local paths,
-secrets, task-output bodies, and artifact bodies. Deleting a catalog-only row
-removes that TUI catalog record; live sessions still use live close behavior.
+transcripts, old or incomplete creation snapshots, unsupported
+provider/profile facts, unsafe preset or permission mismatches, or Raygent
+recovery warnings. New preset catalog rows carry a versioned safe creation
+snapshot; raw prompt fragments and absolute memory paths are not persisted.
+Manual runtime-profile sessions and the `minimal` preset do not install the
+durable transcript contract required for restart recovery. Use `chat`,
+`durable_session`, `developer`, or `full_agent` when continuity matters. An
+explicit `provider` override also makes a row unavailable because its object or
+configuration is not persisted; built-in provider profiles remain the
+replayable provider path.
+Hydration is bounded and excludes hidden reasoning, raw tool inputs/results,
+provider payloads, raw local paths, secret values, task-output bodies, and
+artifact bodies. Ordinary words such as `token`, `password`, `credential`, and
+`secret` remain visible when they are not part of a secret value or assignment.
+An unavailable catalog row cannot be replayed but can still be deleted. An
+index-only lineage row is read-only because no TUI catalog record owns it.
+Deleting a catalog-only row removes that TUI catalog record; live sessions
+still use live close behavior. Catalog previews are redacted before they are
+persisted.
+
+`/copy N` uses the stable ordinal attached to a recovered assistant row so the
+gateway can return the complete already-redacted persisted message rather than
+the shorter hydration display. Live rows without a persisted ordinal and the
+local fallback used by bare `/copy` still send client-held assistant text
+through the same transcript redaction before writing it to the clipboard. Bare
+`/copy` prefers the already-redacted persisted assistant message.
+
+Recovered artifact rows include output referenced by durable Raygent runtime
+tasks, so output written before a restart remains available through the
+Artifacts browser when its external retention window has not expired.
 
 ## Presets
 

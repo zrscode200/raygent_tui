@@ -34,7 +34,7 @@ describe('spawnHistoryStore status normalization', () => {
           { goal: 'error child', id: 'sa-error', index: 1, status: 'error' }
         ]
       },
-      '/tmp/snap-timeout-error.json',
+      'st1_1700000001000_0123456789abcdef',
       'sess-1'
     )
 
@@ -52,7 +52,7 @@ describe('spawnHistoryStore status normalization', () => {
         started_at: 1_700_000_010,
         subagents: [{ goal: 'mystery child', id: 'sa-unknown', index: 0, status: 'mystery_status' }]
       },
-      '/tmp/snap-unknown.json',
+      'st1_1700000011000_fedcba9876543210',
       'sess-2'
     )
 
@@ -88,9 +88,11 @@ describe('spawnHistoryStore status normalization', () => {
       ]
     }
 
-    expect(pushDiskSnapshot(response, 'snapshot.json', 'session-b')).toBe(false)
+    const token = 'st1_1700000021000_0011223344556677'
+    expect(pushDiskSnapshot(response, token, 'session-b')).toBe(false)
     expect(getSpawnHistory('session-b')).toEqual([])
-    expect(pushDiskSnapshot(response, 'snapshot.json', 'session-a')).toBe(true)
+    expect(pushDiskSnapshot(response, token, 'session-a')).toBe(true)
     expect(getSpawnHistory('session-a')[0]?.subagents[0]?.agentType).toBe('reviewer')
+    expect(getSpawnHistory('session-a')[0]?.token).toBe(token)
   })
 })

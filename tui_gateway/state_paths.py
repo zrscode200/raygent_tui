@@ -2,90 +2,64 @@
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 
 
+class StatePathServiceUnavailable(RuntimeError):
+    """Raised when Raygent cannot provide its external state-path contract."""
+
+
 def workspace_state_root(workspace_root: str | Path) -> Path:
-    root = _workspace_root(workspace_root)
-    try:
-        from raygent_harness.services.state_paths import workspace_state_root as resolve
-    except Exception:
-        return legacy_workspace_state_root(root)
-    return resolve(root)
-
-
-def legacy_workspace_state_root(workspace_root: str | Path) -> Path:
-    return (_workspace_root(workspace_root) / ".raygent").resolve()
+    return _external_state_path("workspace_state_root", workspace_root)
 
 
 def transcript_dir(workspace_root: str | Path) -> Path:
-    root = _workspace_root(workspace_root)
-    try:
-        from raygent_harness.services.state_paths import transcript_state_dir
-    except Exception:
-        return legacy_transcript_dir(root)
-    return transcript_state_dir(root)
-
-
-def legacy_transcript_dir(workspace_root: str | Path) -> Path:
-    return legacy_workspace_state_root(workspace_root) / "transcripts"
+    return _external_state_path("transcript_state_dir", workspace_root)
 
 
 def runtime_event_dir(workspace_root: str | Path) -> Path:
-    root = _workspace_root(workspace_root)
-    try:
-        from raygent_harness.services.state_paths import runtime_event_state_dir
-    except Exception:
-        return legacy_runtime_event_dir(root)
-    return runtime_event_state_dir(root)
-
-
-def legacy_runtime_event_dir(workspace_root: str | Path) -> Path:
-    return legacy_workspace_state_root(workspace_root) / "runtime-events"
+    return _external_state_path("runtime_event_state_dir", workspace_root)
 
 
 def runtime_task_dir(workspace_root: str | Path) -> Path:
-    root = _workspace_root(workspace_root)
-    try:
-        from raygent_harness.services.state_paths import runtime_task_state_dir
-    except Exception:
-        return legacy_runtime_task_dir(root)
-    return runtime_task_state_dir(root)
-
-
-def legacy_runtime_task_dir(workspace_root: str | Path) -> Path:
-    return legacy_workspace_state_root(workspace_root) / "runtime-tasks"
+    return _external_state_path("runtime_task_state_dir", workspace_root)
 
 
 def snapshot_dir(workspace_root: str | Path) -> Path:
-    root = _workspace_root(workspace_root)
-    try:
-        from raygent_harness.services.state_paths import snapshot_state_dir
-    except Exception:
-        return legacy_workspace_state_root(root) / "snapshots"
-    return snapshot_state_dir(root)
+    return _external_state_path("snapshot_state_dir", workspace_root)
 
 
 def tui_export_dir(workspace_root: str | Path) -> Path:
-    root = _workspace_root(workspace_root)
-    try:
-        from raygent_harness.services.state_paths import tui_export_dir as resolve
-    except Exception:
-        return legacy_workspace_state_root(root) / "tui" / "exports"
-    return resolve(root)
+    return _external_state_path("tui_export_dir", workspace_root)
+
+
+def tui_state_dir(workspace_root: str | Path) -> Path:
+    return _external_state_path("tui_state_dir", workspace_root)
 
 
 def session_catalog_path(workspace_root: str | Path) -> Path:
-    root = _workspace_root(workspace_root)
+    return _external_state_path("tui_session_catalog_path", workspace_root)
+
+
+def _external_state_path(resolver_name: str, workspace_root: str | Path) -> Path:
+    workspace = _workspace_root(workspace_root)
     try:
-        from raygent_harness.services.state_paths import tui_session_catalog_path
-    except Exception:
-        return legacy_session_catalog_path(root)
-    return tui_session_catalog_path(root)
-
-
-def legacy_session_catalog_path(workspace_root: str | Path) -> Path:
-    return legacy_workspace_state_root(workspace_root) / "tui" / "session-catalog.json"
+        module = importlib.import_module("raygent_harness.services.state_paths")
+        resolver = getattr(module, resolver_name)
+        resolved = resolver(workspace)
+    except Exception as exc:
+        raise StatePathServiceUnavailable(
+            "Raygent external state-path service is unavailable"
+        ) from exc
+    path = Path(resolved).expanduser().resolve()
+    try:
+        path.relative_to(workspace)
+    except ValueError:
+        return path
+    raise StatePathServiceUnavailable(
+        "Raygent external state-path service returned a workspace-local path"
+    )
 
 
 def permission_record_dir(workspace_root: str | Path) -> Path:
@@ -97,17 +71,14 @@ def _workspace_root(workspace_root: str | Path) -> Path:
 
 
 __all__ = [
-    "legacy_runtime_event_dir",
-    "legacy_runtime_task_dir",
-    "legacy_session_catalog_path",
-    "legacy_transcript_dir",
-    "legacy_workspace_state_root",
     "permission_record_dir",
     "runtime_event_dir",
     "runtime_task_dir",
     "session_catalog_path",
     "snapshot_dir",
+    "StatePathServiceUnavailable",
     "transcript_dir",
     "tui_export_dir",
+    "tui_state_dir",
     "workspace_state_root",
 ]

@@ -5,12 +5,15 @@ import {
   canTypeOrchestratorPrompt,
   catalogHistory,
   catalogReadOnlyHintSegments,
+  catalogRecoveryUnavailableMessage,
   catalogRowContextHintSegments,
   catalogRowContextHintSegmentsFor,
+  catalogRowIsReadOnly,
   catalogRuntimeLabel,
   catalogStatusLabel,
   catalogStatusText,
   catalogTitleText,
+  catalogUnavailableHintSegments,
   clampOrchestratorSelection,
   closeFallbackAfterClose,
   currentSessionSelectionIndex,
@@ -251,12 +254,15 @@ describe('unified Sessions overlay helpers', () => {
   it('formats catalog rows as recoverable product records, not fake live sessions', () => {
     const nowSec = Math.floor(Date.now() / 1000)
     const row = {
+      catalog_backed: true,
+      deletable: true,
       id: 'catalog-session',
       last_active: nowSec,
       message_count: 4,
       model: 'deepseek/deepseek-v4-flash',
       preview: 'latest assistant preview',
       provider_profile: 'deepseek',
+      recoverable: true,
       runtime_profile: { preset: 'durable_session' },
       source: 'catalog',
       started_at: nowSec - 3600,
@@ -268,6 +274,30 @@ describe('unified Sessions overlay helpers', () => {
     expect(catalogStatusText(row)).toBe('recovery candidate today')
     expect(catalogRuntimeLabel(row)).toBe('deepseek-v4-flash')
     expect(catalogRowContextHintSegments.map(s => s.text).join('')).toBe('Catalog: Enter recover · d delete')
+  })
+
+  it('separates an unavailable catalog row from read-only index lineage', () => {
+    const row = {
+      catalog_backed: true,
+      deletable: true,
+      id: 'unavailable-session',
+      message_count: 1,
+      preview: 'old row',
+      recoverable: false,
+      recovery_status: 'unsupported_catalog',
+      source: 'catalog',
+      started_at: 1,
+      status: 'recovery_staged',
+      title: 'Unavailable session'
+    } satisfies SessionListItem
+
+    expect(catalogStatusLabel(row)).toBe('unavailable')
+    expect(catalogRowIsReadOnly(row)).toBe(false)
+    expect(catalogRecoveryUnavailableMessage(row)).toContain('delete it')
+    expect(catalogRowContextHintSegmentsFor(row)).toBe(catalogUnavailableHintSegments)
+    expect(catalogUnavailableHintSegments.map(s => s.text).join('')).toBe(
+      'Catalog: unavailable · d delete'
+    )
   })
 
   it('falls back to preset, provider, or catalog labels for catalog runtime cells', () => {
@@ -305,6 +335,8 @@ describe('unified Sessions overlay helpers', () => {
 
   it('labels indexed sidechain rows as read-only lineage rows', () => {
     const row = {
+      catalog_backed: false,
+      deletable: false,
       id: 'parent:sidechain:agent-one',
       index: {
         agent_id: 'agent-one',
@@ -315,6 +347,7 @@ describe('unified Sessions overlay helpers', () => {
       message_count: 1,
       preview: '',
       recoverable: false,
+      recovery_status: 'index_only',
       runtime_events: { last_terminal_reason: 'completed' },
       search_match_count: 2,
       session_key: 'parent',
@@ -326,6 +359,8 @@ describe('unified Sessions overlay helpers', () => {
     } satisfies SessionListItem
 
     expect(catalogStatusLabel(row)).toBe('sidechain')
+    expect(catalogRowIsReadOnly(row)).toBe(true)
+    expect(catalogRecoveryUnavailableMessage(row)).toBe('index row is read-only')
     expect(catalogRuntimeLabel(row)).toBe('sidechain agent-one')
     expect(sessionIndexBranchLabel(row)).toBe('sidechain agent-one')
     expect(sessionRuntimeFactLabel(row)).toBe('sidechain agent-one · completed · 1.2k tok · 2 matches')
