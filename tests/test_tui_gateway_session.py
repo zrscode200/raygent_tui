@@ -7231,6 +7231,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "params": {"cwd": str(root)},
                 }
             )
+            persisted_catalog = SessionCatalogStore(root).get("recoverable-session")
 
             export_path = Path(exported["result"]["file"])
             export_content = export_path.read_text(encoding="utf-8")
@@ -7244,6 +7245,12 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(result["recovery"]["status"], "recovered")
         self.assertEqual(result["recovery"]["message_count"], 2)
         self.assertEqual(result["message_count"], 2)
+        self.assertEqual(result["started_at"], 1.0)
+        self.assertEqual(recovered_record.created_at, 1.0)
+        self.assertEqual(
+            persisted_catalog.created_at if persisted_catalog is not None else None,
+            1.0,
+        )
         self.assertEqual(
             recovered_handles.transcript_scope.runtime_session_id,
             "runtime-1",

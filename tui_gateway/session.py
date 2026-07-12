@@ -1854,6 +1854,7 @@ class GatewaySessionManager:
             create_params,
             apply_workspace_defaults=False,
         )
+        record.created_at = catalog_record.created_at
         record.title = catalog_record.title
         record.preview = catalog_record.preview
         record.message_count_base = catalog_record.message_count

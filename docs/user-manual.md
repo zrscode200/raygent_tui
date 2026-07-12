@@ -580,9 +580,11 @@ Preset capability rows describe policy only; they are not proof that a tool is
 active.
 
 When a tool-enabled runtime asks for permission, the TUI can show a permission
-prompt backed by Raygent's permission handler. Current allow/deny decisions
-apply to the current request only. The TUI does not expose a
-`bypassPermissions` path and does not write persistent permission rules.
+prompt backed by Raygent's permission handler. Raygent may offer choices for
+the current request, the current session, or a persistent rule; the TUI relays
+only the choices and rule values Raygent supplies. Raygent remains responsible
+for applying and persisting those decisions. The TUI does not expose a
+`bypassPermissions` path.
 
 ## Troubleshooting
 
