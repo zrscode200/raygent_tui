@@ -145,7 +145,10 @@ transcript-hydration arc:
   Prompts show the authoritative Bash command or MCP operation with secret
   values redacted. Operations above 4096 characters are denied instead of
   being approved from a truncated preview, and a response from another session
-  cannot resolve the request.
+  cannot resolve the request. Pending asks remain gateway-owned and are replayed
+  when their already-live session is selected again; revisioned request and
+  retirement events prevent stale snapshots or delayed callbacks from reviving
+  or dismissing a different ask.
 - The gateway advertises current rendering capability in `gateway.ready` and
   `gateway.info`. Completed assistant messages, compact-boundary/result status,
   metadata-only/redacted kernel activity, live assistant text deltas, reasoning

@@ -637,6 +637,8 @@ async def _stdio_call_tool(
     cwd: Path,
 ) -> Mapping[str, object]:
     session = await _StdioMcpSession.start(config, cwd=cwd)
+    request_task: asyncio.Task[Mapping[str, object]] | None = None
+    abort_task: asyncio.Task[object] | None = None
     try:
         await session.initialize()
         abort_event = getattr(context, "abort_event", None)
@@ -668,7 +670,15 @@ async def _stdio_call_tool(
             raise asyncio.CancelledError()
         return await request_task
     finally:
-        await session.close()
+        tasks = tuple(task for task in (request_task, abort_task) if task is not None)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        try:
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            await session.close()
 
 
 class _StdioMcpSession:

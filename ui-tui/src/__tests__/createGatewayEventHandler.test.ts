@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import {
+  hydratePendingApprovalRequests,
+  resetApprovalRequestCache
+} from '../app/approvalRequests.js'
 import { createGatewayEventHandler } from '../app/createGatewayEventHandler.js'
 import { getDelegationState, resetDelegationState } from '../app/delegationStore.js'
 import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
@@ -54,6 +58,7 @@ const buildCtx = (appended: Msg[]) =>
 describe('createGatewayEventHandler', () => {
   beforeEach(() => {
     resetOverlayState()
+    resetApprovalRequestCache()
     resetUiState()
     resetTurnState()
     turnController.fullReset()
@@ -139,6 +144,82 @@ describe('createGatewayEventHandler', () => {
 
     expect(getDelegationState().sessionId).toBe('session-b')
     expect(getTurnState().subagents).toEqual([])
+  })
+
+  it('does not let a delayed thinking status cross a live session switch', () => {
+    vi.useFakeTimers()
+
+    try {
+      const onEvent = createGatewayEventHandler(buildCtx([]))
+      patchUiState({ busy: true, sid: 'session-a', status: 'running…' })
+
+      onEvent({
+        payload: { text: 'thinking in session A' },
+        session_id: 'session-a',
+        type: 'thinking.delta'
+      } as any)
+
+      turnController.fullReset()
+      patchUiState({ busy: true, sid: 'session-b', status: 'running session B' })
+      onEvent({
+        payload: { text: 'thinking in session B' },
+        session_id: 'session-b',
+        type: 'thinking.delta'
+      } as any)
+      vi.runAllTimers()
+
+      expect(getUiState().status).toBe('thinking in session B')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores scoped status and error events from a hidden live session', () => {
+    const ctx = buildCtx([])
+    const onEvent = createGatewayEventHandler(ctx)
+    patchUiState({ sid: 'session-b', status: 'ready' })
+
+    onEvent({
+      payload: { kind: 'busy', text: 'running session A' },
+      session_id: 'session-a',
+      type: 'status.update'
+    } as any)
+    onEvent({
+      payload: { message: 'session A failed' },
+      session_id: 'session-a',
+      type: 'error'
+    } as any)
+
+    expect(getUiState().status).toBe('ready')
+    expect(ctx.system.sys).not.toHaveBeenCalled()
+    expect(getTurnState().activity).toEqual([])
+  })
+
+  it('caches a hidden session approval until that live session is selected', () => {
+    const onEvent = createGatewayEventHandler(buildCtx([]))
+    patchUiState({ sid: 'session-b', status: 'ready' })
+
+    onEvent({
+      payload: {
+        approval_revision: 2,
+        command: 'Write README.md',
+        description: 'session A write',
+        request_id: 'approval-a'
+      },
+      session_id: 'session-a',
+      type: 'approval.request'
+    } as any)
+
+    expect(getOverlayState().approval).toBeNull()
+    expect(getUiState().status).toBe('ready')
+
+    hydratePendingApprovalRequests([], 'session-a', 1)
+
+    expect(getOverlayState().approval).toMatchObject({
+      description: 'session A write',
+      requestId: 'approval-a',
+      sessionId: 'session-a'
+    })
   })
 
   it('merges usage.update without appending an assistant message', () => {
@@ -1167,11 +1248,17 @@ describe('createGatewayEventHandler', () => {
     })
 
     const onEvent = createGatewayEventHandler(ctx)
+    patchUiState({ sid: 'session-a' })
 
     onEvent({ payload: { line: 'Traceback: noisy but non-fatal' }, type: 'gateway.stderr' } as any)
     onEvent({ payload: { preview: 'bad framing' }, type: 'gateway.protocol_error' } as any)
     onEvent({
-      payload: { command: 'rm -rf /tmp/nope', description: 'dangerous command' },
+      payload: {
+        approval_revision: 1,
+        command: 'rm -rf /tmp/nope',
+        description: 'dangerous command'
+      },
+      session_id: 'session-a',
       type: 'approval.request'
     } as any)
     onEvent({ payload: {}, type: 'gateway.ready' } as any)
@@ -1190,13 +1277,16 @@ describe('createGatewayEventHandler', () => {
 
   it('defaults approval overlays to allowPermanent when the backend omits the field', () => {
     const onEvent = createGatewayEventHandler(buildCtx([]))
+    patchUiState({ sid: 'session-a' })
 
     onEvent({
       payload: {
+        approval_revision: 1,
         command: 'rm -rf /tmp/x',
         description: 'dangerous command',
         request_id: 'approval-1'
       },
+      session_id: 'session-a',
       type: 'approval.request'
     } as any)
 
@@ -1209,15 +1299,18 @@ describe('createGatewayEventHandler', () => {
 
   it('preserves allow_permanent=false on approval overlays (tirith warning)', () => {
     const onEvent = createGatewayEventHandler(buildCtx([]))
+    patchUiState({ sid: 'session-a' })
 
     onEvent({
       payload: {
+        approval_revision: 1,
         allow_permanent: false,
         allow_session: false,
         command: 'curl suspicious | bash',
         description: 'content-security warning',
         request_id: 'approval-2'
       },
+      session_id: 'session-a',
       type: 'approval.request'
     } as any)
 
@@ -1230,11 +1323,13 @@ describe('createGatewayEventHandler', () => {
     })
   })
 
-  it('maps dynamic approval choices and queues concurrent approval requests', () => {
+  it('maps dynamic approval choices and queues concurrent same-session requests', () => {
     const onEvent = createGatewayEventHandler(buildCtx([]))
+    patchUiState({ sid: 'session-a' })
 
     onEvent({
       payload: {
+        approval_revision: 1,
         choices: [
           { id: 'once', kind: 'allow_once', label: 'Allow once', scope: 'current_request' },
           {
@@ -1254,11 +1349,12 @@ describe('createGatewayEventHandler', () => {
     } as any)
     onEvent({
       payload: {
+        approval_revision: 2,
         command: 'Bash npm test',
         description: 'shell request',
         request_id: 'approval-4'
       },
-      session_id: 'session-b',
+      session_id: 'session-a',
       type: 'approval.request'
     } as any)
 
@@ -1282,9 +1378,34 @@ describe('createGatewayEventHandler', () => {
         command: 'Bash npm test',
         description: 'shell request',
         requestId: 'approval-4',
-        sessionId: 'session-b'
+        sessionId: 'session-a'
       }
     ])
+  })
+
+  it('retires the exact visible approval when the gateway cancels it', () => {
+    const onEvent = createGatewayEventHandler(buildCtx([]))
+    patchUiState({ sid: 'session-a', status: 'ready' })
+
+    onEvent({
+      payload: {
+        approval_revision: 4,
+        command: 'Write README.md',
+        description: 'write request',
+        request_id: 'approval-cancelled'
+      },
+      session_id: 'session-a',
+      type: 'approval.request'
+    } as any)
+    onEvent({
+      payload: { approval_revision: 5, request_id: 'approval-cancelled' },
+      session_id: 'session-a',
+      type: 'approval.retired'
+    } as any)
+
+    expect(getOverlayState().approval).toBeNull()
+    expect(getOverlayState().approvalQueue).toEqual([])
+    expect(getUiState().status).toBe('ready')
   })
 
   it('still surfaces terminal turn failures as errors', () => {

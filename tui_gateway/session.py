@@ -595,6 +595,11 @@ class GatewaySessionManager:
     def has_active_session(self) -> bool:
         return self._active_session_id is not None
 
+    def resolve_target_session_id(self, params: Mapping[str, Any] | None) -> str:
+        params = params or {}
+        with self._lock:
+            return self._record_for(_non_empty_str(params.get("session_id"))).session_id
+
     def create_session(self, params: Mapping[str, Any] | None) -> GatewaySessionRecord:
         record = self._build_session_record(params or {})
         record.catalog_warnings = self._upsert_catalog_record(record, status="live")

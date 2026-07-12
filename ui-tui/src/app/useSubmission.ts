@@ -87,6 +87,49 @@ const expandSnips = (snips: PasteSnippet[]) => {
   return (value: string) => value.replace(PASTE_SNIPPET_RE, tok => byLabel.get(tok)?.shift() ?? tok)
 }
 
+export interface DropSubmissionOptions {
+  detect: () => Promise<InputDetectDropResponse>
+  expand: (value: string) => string
+  isCurrentSession: () => boolean
+  onDetected: (response: InputDetectDropResponse) => void
+  submit: (displayText: string, submitText: string) => void
+  text: string
+}
+
+export async function submitAfterDropDetection({
+  detect,
+  expand,
+  isCurrentSession,
+  onDetected,
+  submit,
+  text
+}: DropSubmissionOptions) {
+  let response: InputDetectDropResponse | null = null
+
+  try {
+    response = await detect()
+  } catch {
+    // Detection is advisory; a same-session submission still uses the raw text.
+  }
+
+  if (!isCurrentSession()) {
+    return false
+  }
+
+  if (!response?.matched) {
+    submit(text, expand(text))
+
+    return true
+  }
+
+  onDetected(response)
+  const detectedText = response.text || text
+
+  submit(detectedText, expand(detectedText))
+
+  return true
+}
+
 const spliceMatches = (text: string, matches: RegExpMatchArray[], results: string[]) =>
   matches.reduceRight((acc, m, i) => acc.slice(0, m.index!) + results[i] + acc.slice(m.index! + m[0].length), text)
 
@@ -141,11 +184,14 @@ export function useSubmission(opts: UseSubmissionOptions) {
     (text: string, showUserMessage = true) => {
       const expand = expandSnips(composerState.pasteSnips)
 
-      const startSubmit = (displayText: string, submitText: string, showUserMessage = true) => {
-        const sid = getUiState().sid
-
-        if (!sid) {
-          return sys('session not ready yet')
+      const startSubmit = (
+        sid: string,
+        displayText: string,
+        submitText: string,
+        showUserMessage = true
+      ) => {
+        if (getUiState().sid !== sid) {
+          return
         }
 
         turnController.clearStatusTimer()
@@ -161,6 +207,10 @@ export function useSubmission(opts: UseSubmissionOptions) {
         turnController.interrupted = false
 
         gw.request<PromptSubmitResponse>('prompt.submit', { session_id: sid, text: submitText }).catch((e: unknown) => {
+          if (getUiState().sid !== sid) {
+            return
+          }
+
           if (isSessionBusyError(e)) {
             composerActions.enqueue(submitText)
             patchUiState({ busy: true, status: 'queued for next turn' })
@@ -182,21 +232,21 @@ export function useSubmission(opts: UseSubmissionOptions) {
       // Always ask the backend whether this looks like a file drop.
       // The backend's _detect_file_drop handles paths with spaces, quotes,
       // Windows drive letters, and escaped characters correctly.
-      gw.request<InputDetectDropResponse>('input.detect_drop', { session_id: sid, text })
-        .then(r => {
-          if (!r?.matched) {
-            return startSubmit(text, expand(text), showUserMessage)
-          }
-
+      void submitAfterDropDetection({
+        detect: () => gw.request<InputDetectDropResponse>('input.detect_drop', { session_id: sid, text }),
+        expand,
+        isCurrentSession: () => getUiState().sid === sid,
+        onDetected: r => {
           if (r.is_image) {
             turnController.pushActivity(attachedImageNotice(r))
           } else {
             turnController.pushActivity(`detected file: ${r.name}`)
           }
-
-          startSubmit(r.text || text, expand(r.text || text), showUserMessage)
-        })
-        .catch(() => startSubmit(text, expand(text), showUserMessage))
+        },
+        submit: (displayText, submitText) =>
+          startSubmit(sid, displayText, submitText, showUserMessage),
+        text
+      })
     },
     [appendMessage, composerActions, composerState.pasteSnips, gw, maybeGoodVibes, setLastUserMsg, sys]
   )

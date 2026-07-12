@@ -287,7 +287,9 @@ Prompt flow:
   the same catalog as `/help`;
 - `complete.path`, returning bounded filesystem path completions;
 - `input.detect_drop`, validating local file paths and returning bounded prompt
-  text plus file/image metadata when a single dropped path is detected;
+  text plus file/image metadata when a single dropped path is detected; its
+  delayed result remains pinned to the session that requested detection and is
+  discarded if the operator switches sessions before submission;
 - `image.attach`, returning bounded local image path metadata and prompt text;
 - `clipboard.paste`, returning an honest unsupported/no-image response until a
   real prompt-media clipboard contract exists;
@@ -304,6 +306,16 @@ Permission bridge:
   MCP operation, and only the choices supported by Raygent's suggestions;
 - the Ink approval prompt preserves `request_id` and the originating session id
   and sends both back through `approval.respond`;
+- pending approval payloads remain gateway-owned and are replayed when their
+  already-live session is selected again, so switching away cannot strand a
+  blocked turn;
+- replay/event payloads use bounded safe request ids, redacted bounded
+  descriptions and rule previews, known bare-token patterns, and split secret
+  arguments, plus a 64 KiB serialized payload ceiling; Raygent's full rule
+  objects remain private to the bridge decision;
+- every resolved or canceled ask emits a session-bound `approval.retired`
+  event with its monotonic revision so visible and hidden queues can remove the
+  exact request without waiting for another activation snapshot;
 - wrong-session responses are rejected, and operations above 4096 characters
   are denied rather than displayed incompletely;
 - the bridge carries Raygent-owned current-request, session, or durable rule
@@ -323,6 +335,7 @@ Current gateway emissions are intentionally narrow and capability-labeled:
 - `tool.start`, `tool.progress`, and `tool.complete`, when Raygent emits SDK
   stream tool lifecycle events;
 - `approval.request`, when the installed permission bridge is called;
+- `approval.retired`, when that exact ask is resolved, canceled, or closed;
 - `error`.
 
 `gateway.ready` and `gateway.info` include a `rendering` capability map. Current
@@ -415,8 +428,16 @@ under `.raygent/project.toml` are product configuration, not runtime state.
 Missing Raygent external state-path support fails closed before runtime output
 is created.
 
-`session.activate` can switch to already-live gateway sessions. `session.list`
-returns current-workspace rows sorted by last use. Catalog-backed rows remain
+`session.activate` can switch to already-live gateway sessions. If that
+session is blocked on Raygent permission asks, activation returns the ordered
+redacted `pending_approvals` and reports `waiting`; the Ink client rebuilds the
+approval prompt for that selected session instead of retaining or displaying a
+hidden session's UI state. The response's monotonic `approval_revision` lets
+the client reject older snapshots, reject stale or duplicate delivery events
+for the same request, preserve distinct out-of-order post-snapshot requests,
+and reconcile request-specific retirement events. `session.active_list` reports the
+corresponding `pending_approval_count`. `session.list` returns current-workspace
+rows sorted by last use. Catalog-backed rows remain
 deletable even when their creation snapshot or transcript makes them
 unrecoverable; index-only lineage rows remain read-only. Catalog recovery
 probes and global transcript discovery use separate bounded

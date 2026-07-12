@@ -23,6 +23,7 @@ import type {
 import { asRpcResult } from '../lib/rpc.js'
 import type { Msg, PanelSection, SessionInfo, Usage } from '../types.js'
 
+import { hydratePendingApprovalRequests } from './approvalRequests.js'
 import { resetDelegationState } from './delegationStore.js'
 import type { ComposerActions, GatewayRpc, StateSetter } from './interfaces.js'
 import { patchOverlayState, resetFlowOverlays } from './overlayStore.js'
@@ -343,6 +344,11 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
           const running = Boolean(r.running || r.status === 'working' || r.status === 'waiting')
 
           resetSession(r.session_id)
+          const pendingApprovalCount = hydratePendingApprovalRequests(
+            r.pending_approvals,
+            r.session_id,
+            r.approval_revision
+          )
           setSessionStartedAt(r.started_at ? r.started_at * 1000 : Date.now())
           const transcript = [...toTranscriptMessages(r.messages), ...liveSessionInflightMessages(r.inflight)]
           setHistoryItems(info ? [introMsg(info), ...transcript] : transcript)
@@ -351,7 +357,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
             busy: running,
             info,
             sid: r.session_id,
-            status: statusFromLiveSession(r.status, running),
+            status: pendingApprovalCount ? 'approval needed' : statusFromLiveSession(r.status, running),
             usage: usageFrom(info)
           })
           hydrateLiveSessionInflight(r.inflight)
@@ -394,6 +400,11 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
             const running = Boolean(r.running || r.status === 'working' || r.status === 'waiting')
 
             resetSession(r.session_id)
+            const pendingApprovalCount = hydratePendingApprovalRequests(
+              r.pending_approvals,
+              r.session_id,
+              r.approval_revision
+            )
             setSessionStartedAt(r.started_at ? r.started_at * 1000 : Date.now())
 
             const resumed = [...toTranscriptMessages(r.messages), ...liveSessionInflightMessages(r.inflight)]
@@ -404,7 +415,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               busy: running,
               info,
               sid: r.session_id,
-              status: statusFromLiveSession(r.status, running),
+              status: pendingApprovalCount ? 'approval needed' : statusFromLiveSession(r.status, running),
               usage: usageFrom(info)
             })
             hydrateLiveSessionInflight(r.inflight)

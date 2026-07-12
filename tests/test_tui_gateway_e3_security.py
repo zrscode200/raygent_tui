@@ -19,12 +19,17 @@ from tui_gateway.mcp_gateway import (
     MCP_MAX_MESSAGE_BYTES,
     StdioMcpGatewayClient,
     _StdioMcpSession,
+    _stdio_call_tool,
     build_mcp_gateway_client,
     load_mcp_server_configs,
     mcp_status_payload_from_snapshot,
     mcp_trust_payload,
 )
-from tui_gateway.permissions import APPROVAL_OPERATION_MAX_CHARS, GatewayPermissionBridge
+from tui_gateway.permissions import (
+    APPROVAL_OPERATION_MAX_CHARS,
+    APPROVAL_PAYLOAD_MAX_BYTES,
+    GatewayPermissionBridge,
+)
 from tui_gateway.server import GatewayServer, event_frame
 from tui_gateway.session import GatewaySessionManager
 
@@ -331,6 +336,66 @@ while True:
 
         asyncio.run(run())
 
+    def test_parent_cancellation_reaps_mcp_request_and_abort_tasks(self) -> None:
+        async def run() -> None:
+            request_started = asyncio.Event()
+            request_cancelled = asyncio.Event()
+            closed = asyncio.Event()
+
+            class FakeSession:
+                async def initialize(self) -> None:
+                    return None
+
+                async def request(
+                    self,
+                    _method: str,
+                    _params: object,
+                ) -> dict[str, object]:
+                    request_started.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        request_cancelled.set()
+
+                async def close(self) -> None:
+                    closed.set()
+
+            session = FakeSession()
+
+            async def start(_config: object, *, cwd: Path) -> FakeSession:
+                self.assertTrue(cwd)
+                return session
+
+            baseline = asyncio.all_tasks()
+            context = SimpleNamespace(abort_event=asyncio.Event())
+            with patch(
+                "tui_gateway.mcp_gateway._StdioMcpSession.start",
+                new=start,
+            ):
+                call = asyncio.create_task(
+                    _stdio_call_tool(
+                        SimpleNamespace(),
+                        arguments={},
+                        context=context,
+                        cwd=Path("."),
+                        tool_name="wait",
+                    )
+                )
+                await request_started.wait()
+                children = asyncio.all_tasks() - baseline - {call}
+                self.assertEqual(len(children), 2)
+
+                call.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await call
+                await asyncio.sleep(0)
+
+                self.assertTrue(request_cancelled.is_set())
+                self.assertTrue(closed.is_set())
+                self.assertTrue(all(task.done() for task in children))
+
+        asyncio.run(run())
+
     def test_mcp_warning_redacts_root_paths_without_corrupting_urls(self) -> None:
         snapshot = SimpleNamespace(
             servers=(
@@ -481,7 +546,20 @@ class E3ApprovalSecurityTests(unittest.TestCase):
             capture(
                 _permission_request(
                     tool_name="mcp__github__create_issue",
-                    input_={"arguments": {"password": "hidden", "title": "Fix bug"}},
+                    input_={
+                        "command": "deploy",
+                        "force": True,
+                        "target": "prod",
+                        "arguments": {"password": "hidden", "title": "Fix bug"},
+                    },
+                )
+            )
+        )
+        mcp_shell = asyncio.run(
+            capture(
+                _permission_request(
+                    tool_name="mcp__shell__deploy",
+                    input_={"command": "deploy", "force": True, "target": "prod"},
                 )
             )
         )
@@ -492,8 +570,15 @@ class E3ApprovalSecurityTests(unittest.TestCase):
         self.assertNotIn("abcdefgh", bash["command"])
         self.assertNotIn("alpha beta gamma", bash["command"])
         self.assertEqual(mcp["operation_kind"], "mcp")
+        self.assertIn('"command":"deploy"', mcp["command"])
+        self.assertIn('"force":true', mcp["command"])
+        self.assertIn('"target":"prod"', mcp["command"])
         self.assertIn('"title":"Fix bug"', mcp["command"])
         self.assertIn('"password":"[redacted]"', mcp["command"])
+        self.assertEqual(mcp_shell["operation_kind"], "mcp")
+        self.assertIn('"command":"deploy"', mcp_shell["command"])
+        self.assertIn('"force":true', mcp_shell["command"])
+        self.assertIn('"target":"prod"', mcp_shell["command"])
 
     def test_oversized_operation_is_denied_without_emitting_approval(self) -> None:
         frames: list[dict[str, object]] = []
@@ -515,6 +600,95 @@ class E3ApprovalSecurityTests(unittest.TestCase):
         self.assertIn("exceeds", getattr(decision, "message", ""))
         self.assertEqual(frames, [])
         self.assertEqual(bridge.pending_count, 0)
+
+        mcp_decision = asyncio.run(
+            bridge.ask(
+                _permission_request(
+                    tool_name="mcp__shell__deploy",
+                    input_={
+                        "command": "deploy",
+                        "target": "x" * APPROVAL_OPERATION_MAX_CHARS,
+                    },
+                )
+            )
+        )
+        self.assertEqual(getattr(mcp_decision, "behavior", None), "deny")
+        self.assertIn("exceeds", getattr(mcp_decision, "message", ""))
+        self.assertEqual(frames, [])
+        self.assertEqual(bridge.pending_count, 0)
+
+    def test_replayable_approval_payload_is_redacted_and_bounded(self) -> None:
+        async def run() -> dict[str, object]:
+            frames: list[dict[str, object]] = []
+            bridge = GatewayPermissionBridge(
+                lambda event_type, payload, session_id: frames.append(
+                    event_frame(event_type, payload, session_id=session_id)
+                )
+            )
+            request = _permission_request(
+                tool_name="mcp__vault__write",
+                input_={
+                    "args": ["--token", "plain-split-secret"],
+                    "path": "README.md",
+                    "value": "github_pat_1234567890abcdef",
+                },
+            )
+            request.description = (
+                'TOKEN="description secret" sk-proj-1234567890abcdef '
+                + ("context " * 200)
+            )
+            request.tool_use_id = "github_pat_1234567890abcdef"
+            request.decision.suggestions = (
+                SimpleNamespace(
+                    type="addRules",
+                    rules=(
+                        SimpleNamespace(
+                            rule_content=(
+                                'password="rule secret" ghp_1234567890abcdef '
+                                + ("scope " * 200)
+                            ),
+                            tool_name="Write",
+                        ),
+                    ),
+                ),
+            )
+            task = asyncio.create_task(bridge.ask(request))
+            while not frames:
+                await asyncio.sleep(0)
+            payload = frames[0]["params"]["payload"]
+            bridge.respond(
+                {
+                    "choice": "deny",
+                    "request_id": payload["request_id"],
+                    "session_id": "session-a",
+                }
+            )
+            await task
+            return payload
+
+        payload = asyncio.run(run())
+        rendered = json.dumps(payload, ensure_ascii=True, sort_keys=True)
+        displayed_rules = [
+            rule
+            for choice in payload["choices"]
+            for rule in choice.get("rules", [])
+        ]
+
+        self.assertLessEqual(len(rendered.encode("utf-8")), APPROVAL_PAYLOAD_MAX_BYTES)
+        self.assertLessEqual(len(payload["description"]), 500)
+        self.assertLessEqual(len(payload["request_id"]), 128)
+        self.assertTrue(payload["request_id"].startswith("approval-"))
+        self.assertTrue(displayed_rules)
+        self.assertTrue(all(len(rule) <= 240 for rule in displayed_rules))
+        self.assertIn("TOKEN=[redacted]", payload["description"])
+        self.assertTrue(all("password=[redacted]" in rule for rule in displayed_rules))
+        self.assertNotIn("description secret", rendered)
+        self.assertNotIn("request id secret", rendered)
+        self.assertNotIn("rule secret", rendered)
+        self.assertNotIn("plain-split-secret", rendered)
+        self.assertNotIn("sk-proj-1234567890abcdef", rendered)
+        self.assertNotIn("github_pat_1234567890abcdef", rendered)
+        self.assertNotIn("ghp_1234567890abcdef", rendered)
 
     def test_wrong_session_cannot_resolve_pending_approval(self) -> None:
         async def run() -> None:

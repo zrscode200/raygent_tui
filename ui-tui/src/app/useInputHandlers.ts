@@ -16,6 +16,7 @@ import { computePrecisionWheelStep, initPrecisionWheel } from '../lib/precisionW
 import { computeWheelStep, initWheelAccelForHost } from '../lib/wheelAccel.js'
 import type { ApprovalReq } from '../types.js'
 
+import { completeApprovalResponse } from './approvalRequests.js'
 import { getInputSelection } from './inputSelectionStore.js'
 import type { ComposerState, InputHandlerActions, InputHandlerContext, InputHandlerResult } from './interfaces.js'
 import { $isBlocked, $overlayState, openSessionsOverlay, patchOverlayState } from './overlayStore.js'
@@ -169,21 +170,17 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     }
 
     if (overlay.approval) {
+      const approval = overlay.approval
+
       return gateway
-        .rpc<ApprovalRespondResponse>('approval.respond', approvalDenyParams(overlay.approval))
-        .then(
-          r =>
-            r &&
-            (patchOverlayState(state => {
-              const [next, ...approvalQueue] = state.approvalQueue
-              return {
-                ...state,
-                approval: next ? { ...next, queueDepth: approvalQueue.length } : null,
-                approvalQueue
-              }
-            }),
-            patchTurnState({ outcome: 'denied' }))
-        )
+        .rpc<ApprovalRespondResponse>('approval.respond', approvalDenyParams(approval))
+        .then(r => {
+          if (!r || !completeApprovalResponse(approval, getUiState().sid)) {
+            return
+          }
+
+          patchTurnState({ outcome: 'denied' })
+        })
     }
 
     if (overlay.sudo) {

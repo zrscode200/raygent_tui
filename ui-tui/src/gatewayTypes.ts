@@ -254,11 +254,13 @@ export interface SessionCreateResponse {
 }
 
 export interface SessionResumeResponse {
+  approval_revision?: number
   recovery?: SessionRecoveryInfo
   inflight?: null | SessionInflightTurn
   info?: SessionInfo
   message_count?: number
   messages: GatewayTranscriptMessage[]
+  pending_approvals?: ApprovalRequestPayload[]
   resumed?: string
   running?: boolean
   session_id: string
@@ -274,6 +276,7 @@ export interface SessionActiveItem {
   last_active?: number
   message_count?: number
   model?: string
+  pending_approval_count?: number
   preview?: string
   session_key?: string
   started_at?: number
@@ -292,10 +295,12 @@ export interface SessionInflightTurn {
 }
 
 export interface SessionActivateResponse {
+  approval_revision?: number
   inflight?: null | SessionInflightTurn
   info?: SessionInfo
   message_count?: number
   messages: GatewayTranscriptMessage[]
+  pending_approvals?: ApprovalRequestPayload[]
   running?: boolean
   session_id: string
   session_key?: string
@@ -568,6 +573,7 @@ export interface ClarifyRespondResponse {
 }
 
 export interface ApprovalRespondResponse {
+  approval_revision?: number
   choice?: string
   decision?: 'allow' | 'deny' | string
   ok?: boolean
@@ -587,6 +593,22 @@ export interface ApprovalEventChoice {
   rule_count?: number
   rules?: unknown[]
   scope?: string
+}
+
+export interface ApprovalRequestPayload {
+  approval_revision?: number
+  allow_permanent?: boolean
+  allow_session?: boolean
+  choices?: ApprovalEventChoice[]
+  command: string
+  description: string
+  operation_kind?: string
+  request_id?: string
+}
+
+export interface ApprovalRetiredPayload {
+  approval_revision: number
+  request_id: string
 }
 
 export interface PermissionRuleRecord {
@@ -1043,16 +1065,14 @@ export type GatewayEvent =
       type: 'clarify.request'
     }
   | {
-      payload: {
-        allow_permanent?: boolean
-        allow_session?: boolean
-        choices?: ApprovalEventChoice[]
-        command: string
-        description: string
-        request_id?: string
-      }
+      payload: ApprovalRequestPayload
       session_id?: string
       type: 'approval.request'
+    }
+  | {
+      payload: ApprovalRetiredPayload
+      session_id?: string
+      type: 'approval.retired'
     }
   | { payload: { request_id: string }; session_id?: string; type: 'sudo.request' }
   | { payload: { env_var: string; prompt: string; request_id: string }; session_id?: string; type: 'secret.request' }

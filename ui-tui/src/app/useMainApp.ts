@@ -32,6 +32,11 @@ import { buildToolTrailLine, formatAbandonedClarify, sameToolTrailGroup, toolTra
 import { estimatedMsgHeight, messageHeightKey } from '../lib/virtualHeights.js'
 import type { Msg, PanelSection, SlashCatalog } from '../types.js'
 
+import {
+  clearApprovalRequestsForSession,
+  completeApprovalResponse,
+  resetApprovalRequestCache
+} from './approvalRequests.js'
 import { createGatewayEventHandler } from './createGatewayEventHandler.js'
 import { createSlashHandler } from './createSlashHandler.js'
 import { planGatewayRecovery } from './gatewayRecovery.js'
@@ -890,6 +895,7 @@ export function useMainApp(gw: GatewayClient) {
     const handler = (ev: GatewayEvent) => onEventRef.current(ev)
 
     const exitHandler = () => {
+      resetApprovalRequestCache()
       turnController.reset()
 
       // A still-owned child dying while the TUI is alive is an *unexpected*
@@ -998,29 +1004,28 @@ export function useMainApp(gw: GatewayClient) {
   )
 
   const answerApproval = useCallback(
-    (choice: string, feedback?: string) =>
-      respondWith(
+    (choice: string, feedback?: string) => {
+      const approval = overlay.approval
+
+      return respondWith(
         'approval.respond',
         {
           choice,
           feedback,
-          request_id: overlay.approval?.requestId,
-          session_id: overlay.approval?.sessionId
+          request_id: approval?.requestId,
+          session_id: approval?.sessionId
         },
         () => {
-        patchOverlayState(state => {
-          const [next, ...approvalQueue] = state.approvalQueue
-          return {
-            ...state,
-            approval: next ? { ...next, queueDepth: approvalQueue.length } : null,
-            approvalQueue
+          if (!completeApprovalResponse(approval, getUiState().sid)) {
+            return
           }
-        })
-        patchTurnState({ outcome: choice.startsWith('deny') ? 'denied' : `approved (${choice})` })
-        patchUiState({ status: 'running…' })
+
+          patchTurnState({ outcome: choice.startsWith('deny') ? 'denied' : `approved (${choice})` })
+          patchUiState({ status: 'running…' })
         }
-      ),
-    [overlay.approval?.requestId, overlay.approval?.sessionId, respondWith]
+      )
+    },
+    [overlay.approval, respondWith]
   )
 
   const answerSudo = useCallback(
@@ -1065,6 +1070,7 @@ export function useMainApp(gw: GatewayClient) {
 
       try {
         const result = (await session.closeSession(id)) as null | SessionCloseResponse
+        clearApprovalRequestsForSession(id)
         patchUiState({ status: 'ready' })
 
         return result

@@ -4127,6 +4127,8 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(frames[1]["params"]["payload"]["kind"], "busy")
         self.assertEqual(frames[2]["params"]["payload"]["kind"], "idle")
+        self.assertEqual(frames[1]["params"]["session_id"], "session-2")
+        self.assertEqual(frames[2]["params"]["session_id"], "session-2")
 
     def test_prompt_submit_records_usage_and_emits_usage_update(self) -> None:
         frames: list[dict[str, Any]] = []
@@ -4233,6 +4235,63 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(
             model_update["result"]["info"]["usage"]["model"],
             "updated-model",
+        )
+
+    def test_sessionless_prompt_pins_target_before_concurrent_activation(self) -> None:
+        frames: list[dict[str, Any]] = []
+        sessions: dict[str, FakeRaygentSession] = {}
+
+        def create(**kwargs: Any) -> FakeRaygentSession:
+            session_id = str(kwargs["session_id"])
+            session = FakeRaygentSession(
+                session_id=session_id,
+                model=str(kwargs["model"]),
+                cwd=str(kwargs["cwd"]),
+            )
+            sessions[session_id] = session
+            return session
+
+        manager = GatewaySessionManager(create_raygent=create)
+        server = GatewayServer(event_sink=frames.append, session_manager=manager)
+        for session_id in ("session-a", "session-b"):
+            server.dispatch(
+                {
+                    "jsonrpc": "2.0",
+                    "id": session_id,
+                    "method": "session.create",
+                    "params": {"model": "demo-model", "session_id": session_id},
+                }
+            )
+        manager.activate({"session_id": "session-a"})
+        resolve_target = manager.resolve_target_session_id
+
+        def resolve_and_switch(params: Mapping[str, Any] | None) -> str:
+            target = resolve_target(params)
+            manager.activate({"session_id": "session-b"})
+            return target
+
+        manager.resolve_target_session_id = resolve_and_switch  # type: ignore[method-assign]
+
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "prompt.submit",
+                "params": {"text": "pin this turn"},
+            }
+        )
+
+        self.assertTrue(response["result"]["ok"])
+        self.assertEqual(sessions["session-a"].prompts, ["pin this turn"])
+        self.assertEqual(sessions["session-b"].prompts, [])
+        prompt_frames = [
+            frame
+            for frame in frames
+            if frame["params"]["type"] == "status.update"
+        ]
+        self.assertEqual(
+            [frame["params"]["session_id"] for frame in prompt_frames],
+            ["session-a", "session-a"],
         )
 
     def test_budget_exceeded_result_subtype_surfaces_in_usage(self) -> None:
@@ -5330,6 +5389,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertIs(captured["permission_handler"], bridge)
         self.assertEqual(approval["params"]["session_id"], "session-permission")
         self.assertEqual(payload["request_id"], "tool-use-1")
+        self.assertEqual(payload["approval_revision"], 1)
         self.assertEqual(payload["command"], "Write README.md")
         self.assertEqual(payload["description"], "Write README.md")
         self.assertTrue(payload["allow_permanent"])
@@ -5346,6 +5406,30 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             ],
         )
 
+        activated = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "session.activate",
+                "params": {"session_id": "session-permission"},
+            }
+        )
+        self.assertEqual(activated["result"]["status"], "waiting")
+        self.assertEqual(activated["result"]["approval_revision"], 1)
+        self.assertEqual(activated["result"]["pending_approvals"], [payload])
+        self.assertEqual(bridge.pending_requests("another-session"), ())
+        active_list = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 22,
+                "method": "session.active_list",
+                "params": {},
+            }
+        )
+        [active] = active_list["result"]["sessions"]
+        self.assertEqual(active["status"], "waiting")
+        self.assertEqual(active["pending_approval_count"], 1)
+
         decision = server.dispatch(
             {
                 "jsonrpc": "2.0",
@@ -5359,16 +5443,34 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             }
         )
         completed = _wait_for_response(frames, 2)
+        retired = _wait_for_event(frames, "approval.retired")
 
         self.assertEqual(decision["result"]["decision"], "allow")
+        self.assertEqual(decision["result"]["approval_revision"], 2)
         self.assertEqual(decision["result"]["reply_kind"], "allow_session")
         self.assertEqual(decision["result"]["scope"], "session")
+        self.assertEqual(retired["params"]["session_id"], "session-permission")
+        self.assertEqual(retired["params"]["payload"], {
+            "approval_revision": 2,
+            "request_id": "tool-use-1",
+        })
         self.assertEqual(completed["result"]["result"], "permission resolved")
         received = captured["session"].decisions[0]
         reply = getattr(received, "permission_reply", None)
         self.assertEqual(getattr(reply, "kind", None), "allow_session")
         self.assertEqual(getattr(reply, "rules", ())[0].tool_name, "Write")
         self.assertEqual(getattr(reply, "rules", ())[0].rule_content, "README.md")
+
+        activated_after = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 23,
+                "method": "session.activate",
+                "params": {"session_id": "session-permission"},
+            }
+        )
+        self.assertEqual(activated_after["result"]["pending_approvals"], [])
+        self.assertGreater(activated_after["result"]["approval_revision"], 1)
 
     def test_permission_bridge_requires_suggested_rules_for_durable_choices(self) -> None:
         frames: list[dict[str, Any]] = []
@@ -5633,6 +5735,99 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             )
             decisions = await asyncio.gather(first, second)
             self.assertEqual([getattr(decision, "behavior", None) for decision in decisions], ["deny", "deny"])
+
+        asyncio.run(run())
+
+    def test_permission_bridge_close_advances_revision_per_removed_request(self) -> None:
+        async def run() -> None:
+            frames: list[dict[str, Any]] = []
+            bridge = GatewayPermissionBridge(
+                lambda event_type, payload, session_id: frames.append(
+                    event_frame(event_type, payload, session_id=session_id)
+                )
+            )
+            request = FakePermissionRequest(
+                tool=FakePermissionTool(),
+                input=FakePermissionInput(),
+                tool_use_context=FakeToolUseContext(session_id="session-permission"),
+                permission_context=FakePermissionContext(),
+                decision=FakePermissionAskDecision(),
+                description="Write README.md",
+                tool_use_id="tool-use-1",
+            )
+            first = asyncio.create_task(bridge.ask(request))
+            second = asyncio.create_task(bridge.ask(request))
+            while bridge.pending_count < 2:
+                await asyncio.sleep(0)
+
+            before_revision, pending = bridge.pending_snapshot("session-permission")
+            self.assertEqual(len(pending), 2)
+            bridge.close()
+            after_revision, after_pending = bridge.pending_snapshot("session-permission")
+            self.assertEqual(after_revision, before_revision + 2)
+            self.assertEqual(after_pending, ())
+            retired = [
+                frame["params"]
+                for frame in frames
+                if frame.get("params", {}).get("type") == "approval.retired"
+            ]
+            self.assertEqual(len(retired), 2)
+            self.assertEqual(
+                [item["payload"]["approval_revision"] for item in retired],
+                [before_revision + 1, before_revision + 2],
+            )
+            await asyncio.gather(first, second, return_exceptions=True)
+
+        asyncio.run(run())
+
+    def test_permission_bridge_cancellation_emits_request_retirement(self) -> None:
+        async def run() -> None:
+            frames: list[dict[str, Any]] = []
+            bridge = GatewayPermissionBridge(
+                lambda event_type, payload, session_id: frames.append(
+                    event_frame(event_type, payload, session_id=session_id)
+                )
+            )
+            request = FakePermissionRequest(
+                tool=FakePermissionTool(),
+                input=FakePermissionInput(),
+                tool_use_context=FakeToolUseContext(session_id="session-permission"),
+                permission_context=FakePermissionContext(),
+                decision=FakePermissionAskDecision(),
+                description="Write README.md",
+                tool_use_id="tool-use-cancelled",
+            )
+            task = asyncio.create_task(bridge.ask(request))
+            while bridge.pending_count < 1:
+                await asyncio.sleep(0)
+
+            before_revision, pending = bridge.pending_snapshot("session-permission")
+            self.assertEqual(len(pending), 1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+            after_revision, after_pending = bridge.pending_snapshot("session-permission")
+            self.assertEqual(after_revision, before_revision + 1)
+            self.assertEqual(after_pending, ())
+            retired = [
+                frame["params"]
+                for frame in frames
+                if frame.get("params", {}).get("type") == "approval.retired"
+            ]
+            self.assertEqual(
+                retired,
+                [
+                    {
+                        "payload": {
+                            "approval_revision": after_revision,
+                            "request_id": "tool-use-cancelled",
+                        },
+                        "session_id": "session-permission",
+                        "type": "approval.retired",
+                    }
+                ],
+            )
 
         asyncio.run(run())
 
@@ -8876,6 +9071,10 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             ["session.info", "status.update", "error", "status.update"],
         )
         self.assertEqual(frames[2]["params"]["payload"]["message"], "provider failed")
+        self.assertEqual(
+            [frame["params"]["session_id"] for frame in frames[1:]],
+            ["session-5", "session-5", "session-5"],
+        )
 
     def test_prompt_submit_maps_raygent_busy_error_to_typed_rpc_error(self) -> None:
         frames: list[dict[str, Any]] = []
@@ -8917,6 +9116,10 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             ["session.info", "status.update", "error"],
         )
         self.assertEqual(frames[2]["params"]["payload"]["message"], "RaygentSession already has an active turn")
+        self.assertEqual(
+            [frame["params"]["session_id"] for frame in frames[1:]],
+            ["session-busy", "session-busy"],
+        )
 
     def test_real_raygent_fake_provider_round_trip_uses_no_network_or_tools(self) -> None:
         frames: list[dict[str, Any]] = []

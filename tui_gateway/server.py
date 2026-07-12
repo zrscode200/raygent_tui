@@ -705,10 +705,14 @@ class GatewayServer:
             return self._session_manager.close(params)
 
         if method == "session.active_list":
-            return self._session_manager.active_list(params)
+            return self._with_pending_approval_counts(
+                self._session_manager.active_list(params)
+            )
 
         if method == "session.activate":
-            return self._session_manager.activate(params)
+            return self._with_pending_approvals(
+                self._session_manager.activate(params)
+            )
 
         if method == "session.list":
             return self._session_manager.list_sessions(params)
@@ -720,7 +724,9 @@ class GatewayServer:
             return self._session_manager.most_recent(params)
 
         if method == "session.resume":
-            return self._session_manager.resume(params)
+            return self._with_pending_approvals(
+                self._session_manager.resume(params)
+            )
 
         if method == "session.delete":
             return self._session_manager.delete(params)
@@ -789,11 +795,17 @@ class GatewayServer:
             return self._permission_bridge.respond(params)
 
         if method in {"session.prompt", "prompt.submit"}:
-            self._emit("status.update", {"kind": "busy", "text": "running"})
+            target_session_id = self._session_manager.resolve_target_session_id(params)
+            prompt_params = {**params, "session_id": target_session_id}
+            self._emit(
+                "status.update",
+                {"kind": "busy", "text": "running"},
+                session_id=target_session_id,
+            )
             busy_rejected = False
             try:
                 response = self._session_manager.prompt(
-                    params,
+                    prompt_params,
                     on_message=self._handle_sdk_message,
                     on_kernel_event=self._handle_kernel_event,
                     on_stream_event=self._handle_stream_event,
@@ -808,14 +820,26 @@ class GatewayServer:
                 return response
             except _SESSION_BUSY_ERROR_TYPES as exc:
                 busy_rejected = True
-                self._emit("error", {"message": _bounded_error_message(exc)})
+                self._emit(
+                    "error",
+                    {"message": _bounded_error_message(exc)},
+                    session_id=target_session_id,
+                )
                 raise
             except Exception as exc:
-                self._emit("error", {"message": _bounded_error_message(exc)})
+                self._emit(
+                    "error",
+                    {"message": _bounded_error_message(exc)},
+                    session_id=target_session_id,
+                )
                 raise
             finally:
                 if not busy_rejected:
-                    self._emit("status.update", {"kind": "idle", "text": "ready"})
+                    self._emit(
+                        "status.update",
+                        {"kind": "idle", "text": "ready"},
+                        session_id=target_session_id,
+                    )
 
         if method in {"session.abort", "session.interrupt"}:
             return self._session_manager.abort(params)
@@ -849,6 +873,39 @@ class GatewayServer:
     ) -> None:
         if self._event_sink is not None:
             self._event_sink(event_frame(event_type, payload, session_id=session_id))
+
+    def _with_pending_approvals(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        response = dict(payload)
+        session_id = str(response.get("session_id") or "")
+        revision, pending = self._permission_bridge.pending_snapshot(session_id)
+        response["approval_revision"] = revision
+        response["pending_approvals"] = list(pending)
+        if pending:
+            response["status"] = "waiting"
+        return response
+
+    def _with_pending_approval_counts(
+        self,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        response = dict(payload)
+        sessions = response.get("sessions")
+        if not isinstance(sessions, list):
+            return response
+        rows: list[object] = []
+        for item in sessions:
+            if not isinstance(item, Mapping):
+                rows.append(item)
+                continue
+            row = dict(item)
+            session_id = str(row.get("id") or "")
+            pending_count = self._permission_bridge.pending_count_for_session(session_id)
+            if pending_count:
+                row["pending_approval_count"] = pending_count
+                row["status"] = "waiting"
+            rows.append(row)
+        response["sessions"] = rows
+        return response
 
     def _emit_permission_event(
         self,

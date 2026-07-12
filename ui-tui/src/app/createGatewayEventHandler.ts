@@ -17,6 +17,12 @@ import { formatAbandonedClarify, formatToolCall, stripAnsi } from '../lib/text.j
 import { fromSkin } from '../theme.js'
 import type { Msg, SessionInfo, SubagentProgress, SubagentStatus } from '../types.js'
 
+import {
+  approvalRequestFromPayload,
+  cacheHiddenApprovalRequest,
+  enqueueApprovalRequest,
+  retireApprovalRequest
+} from './approvalRequests.js'
 import { applyDelegationStatus, getDelegationState } from './delegationStore.js'
 import type { GatewayEventHandlerContext } from './interfaces.js'
 import { getOverlayState, patchOverlayState } from './overlayStore.js'
@@ -87,6 +93,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
   const { setProcessing: setVoiceProcessing, setRecording: setVoiceRecording, setVoiceEnabled } = ctx.voice
 
   let pendingThinkingStatus = ''
+  let thinkingStatusSessionId: null | string = null
   let thinkingStatusTimer: null | ReturnType<typeof setTimeout> = null
   let startupPromptSubmitted = false
 
@@ -260,18 +267,32 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       thinkingStatusTimer = null
     }
 
+    thinkingStatusSessionId = null
+
     patchUiState({ status })
   }
 
-  const scheduleThinkingStatus = (status: string) => {
+  const scheduleThinkingStatus = (status: string, sessionId: null | string) => {
     pendingThinkingStatus = status
 
-    if (thinkingStatusTimer) {
+    if (thinkingStatusTimer && thinkingStatusSessionId === sessionId) {
       return
     }
 
+    if (thinkingStatusTimer) {
+      clearTimeout(thinkingStatusTimer)
+    }
+
+    thinkingStatusSessionId = sessionId
+
     thinkingStatusTimer = setTimeout(() => {
       thinkingStatusTimer = null
+      thinkingStatusSessionId = null
+
+      if (getUiState().sid !== sessionId) {
+        return
+      }
+
       patchUiState({ status: pendingThinkingStatus || statusFromBusy() })
     }, STREAM_BATCH_MS)
   }
@@ -476,6 +497,12 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     const sid = getUiState().sid
 
     if (ev.session_id && sid && ev.session_id !== sid && !ev.type.startsWith('gateway.')) {
+      if (ev.type === 'approval.request') {
+        cacheHiddenApprovalRequest(ev.payload, ev.session_id)
+      } else if (ev.type === 'approval.retired') {
+        retireApprovalRequest(ev.payload, ev.session_id, sid)
+      }
+
       return
     }
 
@@ -515,7 +542,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
         if (text !== undefined) {
           const value = String(text)
-          scheduleThinkingStatus(value || statusFromBusy())
+          scheduleThinkingStatus(value || statusFromBusy(), ev.session_id ?? getUiState().sid)
 
           if (value) {
             turnController.recordReasoningDelta(value)
@@ -789,50 +816,21 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
         return
       case 'approval.request': {
-        const description = String(ev.payload.description ?? 'dangerous command')
-        // Only an explicit false (tirith warning) drops the permanent-allow option.
-        const allowPermanent = ev.payload.allow_permanent !== false
-        const allowSession = ev.payload.allow_session !== false
-        const choices = Array.isArray(ev.payload.choices)
-          ? ev.payload.choices
-              .map(choice =>
-                choice && typeof choice === 'object'
-                  ? {
-                      id: String(choice.id ?? ''),
-                      kind: choice.kind ? String(choice.kind) : undefined,
-                      label: String(choice.label ?? choice.id ?? ''),
-                      requiresFeedback: choice.requires_feedback === true || choice.requiresFeedback === true,
-                      ruleCount: typeof choice.rule_count === 'number' ? choice.rule_count : undefined,
-                      rules: Array.isArray(choice.rules) ? choice.rules.map(String) : undefined,
-                      scope: choice.scope ? String(choice.scope) : undefined
-                    }
-                  : null
-              )
-              .filter((choice): choice is NonNullable<typeof choice> => Boolean(choice?.id && choice.label))
-          : undefined
-        const approval = {
-          allowPermanent,
-          allowSession,
-          choices,
-          command: String(ev.payload.command ?? ''),
-          description,
-          requestId: ev.payload.request_id ? String(ev.payload.request_id) : undefined,
-          sessionId: ev.session_id ? String(ev.session_id) : undefined
+        if (enqueueApprovalRequest(approvalRequestFromPayload(ev.payload, ev.session_id))) {
+          setStatus('approval needed')
         }
 
-        patchOverlayState(state => {
-          if (!state.approval) {
-            return { ...state, approval }
-          }
-          const approvalQueue = [...state.approvalQueue, approval]
+        return
+      }
 
-          return {
-            ...state,
-            approval: { ...state.approval, queueDepth: approvalQueue.length },
-            approvalQueue
-          }
-        })
-        setStatus('approval needed')
+      case 'approval.retired': {
+        const removed = ev.session_id
+          ? retireApprovalRequest(ev.payload, ev.session_id, sid)
+          : false
+
+        if (removed) {
+          setStatus(getOverlayState().approval ? 'approval needed' : statusFromBusy())
+        }
 
         return
       }

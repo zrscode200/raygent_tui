@@ -33,6 +33,10 @@ _CHOICE_ALIASES = {
 _TEXT_LIMIT = 500
 _FEEDBACK_LIMIT = 1000
 APPROVAL_OPERATION_MAX_CHARS = 4096
+APPROVAL_PAYLOAD_MAX_BYTES = 64 * 1024
+_APPROVAL_REQUEST_ID_MAX_CHARS = 128
+_APPROVAL_RULE_TEXT_MAX_CHARS = 240
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
 _SECRET_KEY_RE = re.compile(r"(?i)(api[_-]?key|authorization|credential|password|secret|token)")
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"(?i)\b([a-z0-9_-]*(?:api[_-]?key|authorization|credential|password|secret|token)[a-z0-9_-]*)"
@@ -44,6 +48,24 @@ _BEARER_RE = re.compile(
 _AUTHORIZATION_RE = re.compile(
     r"(?i)\bauthorization\s*[:=]\s*(?:"
     r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|(?:bearer\s+)?[^\s,;]+)"
+)
+_SECRET_ARGUMENT_RE = re.compile(
+    r"(?i)((?:^|\s)--?(?:api[_-]?key|authorization|credential|password|passwd|"
+    r"secret|token|access[_-]?token|auth[_-]?token)\s+)"
+    r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^\s,;]+)"
+)
+_SECRET_FLAG_RE = re.compile(
+    r"(?i)^--?(?:api[_-]?key|authorization|credential|password|passwd|secret|"
+    r"token|access[_-]?token|auth[_-]?token)$"
+)
+_SECRET_VALUE_RE = re.compile(
+    r"(?i)(?:"
+    r"\bsk-(?:proj-)?[A-Za-z0-9_-]{8,}\b"
+    r"|\bgh[pousr]_[A-Za-z0-9_]{8,}\b"
+    r"|\bgithub_pat_[A-Za-z0-9_]{16,}\b"
+    r"|\bAKIA[0-9A-Z]{12,}\b"
+    r"|\bAIza[0-9A-Za-z_-]{20,}\b"
+    r")"
 )
 
 
@@ -103,7 +125,13 @@ class _PermissionChoice:
             payload["requires_feedback"] = True
         if self.rules:
             payload["rule_count"] = len(self.rules)
-            payload["rules"] = [_rule_value_to_string(rule) for rule in self.rules[:8]]
+            payload["rules"] = [
+                _transport_text(
+                    _rule_value_to_string(rule),
+                    limit=_APPROVAL_RULE_TEXT_MAX_CHARS,
+                )
+                for rule in self.rules[:8]
+            ]
         return payload
 
 
@@ -118,6 +146,7 @@ class _PendingPermission:
     request_id: str
     session_id: str | None
     choices: Mapping[str, _PermissionChoice]
+    payload: Mapping[str, Any]
     loop: asyncio.AbstractEventLoop
     future: asyncio.Future[_PermissionResponse]
 
@@ -128,6 +157,7 @@ class GatewayPermissionBridge:
     def __init__(self, event_sink: PermissionEventSink | None = None) -> None:
         self._event_sink = event_sink
         self._pending: dict[str, _PendingPermission] = {}
+        self._revision = 0
         self._sequence = 0
         self._lock = threading.RLock()
 
@@ -159,29 +189,60 @@ class GatewayPermissionBridge:
         loop = asyncio.get_running_loop()
         request_id = _request_id(request, self._next_sequence())
         choices = _permission_choices(request)
+        payload = _approval_payload(
+            request,
+            request_id=request_id,
+            choices=choices,
+            command=operation,
+        )
         future: asyncio.Future[_PermissionResponse] = loop.create_future()
         with self._lock:
             request_id = self._unique_request_id_locked(request_id)
+            next_revision = self._revision + 1
+            payload = {
+                **payload,
+                "approval_revision": next_revision,
+                "request_id": request_id,
+            }
+            if _approval_payload_size(payload) > APPROVAL_PAYLOAD_MAX_BYTES:
+                reason = _decision_reason("approval payload exceeds the safe display limit")
+                return _deny_decision(
+                    reason,
+                    message=(
+                        "operator approval denied because the bounded approval payload "
+                        "is too large to display safely"
+                    ),
+                    permission_reply=_permission_reply("deny"),
+                )
+            self._revision = next_revision
             pending = _PendingPermission(
                 request_id=request_id,
                 session_id=session_id,
                 choices=choices,
+                payload=payload,
                 loop=loop,
                 future=future,
             )
             self._pending[request_id] = pending
 
-        self._emit_request(
-            request,
-            request_id=request_id,
-            session_id=session_id,
-            choices=choices,
-        )
         try:
+            self._emit_request(
+                payload,
+                session_id=session_id,
+            )
             response = await future
         finally:
+            retired_revision: int | None = None
             with self._lock:
-                self._pending.pop(request_id, None)
+                if self._pending.pop(request_id, None) is not None:
+                    self._revision += 1
+                    retired_revision = self._revision
+            if retired_revision is not None:
+                self._emit_retired(
+                    request_id,
+                    revision=retired_revision,
+                    session_id=session_id,
+                )
         return _decision_for_response(response, pending.choices)
 
     def respond(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -211,6 +272,14 @@ class GatewayPermissionBridge:
                 raise ValueError("approval choice requires feedback")
 
             self._pending.pop(pending.request_id, None)
+            self._revision += 1
+            retired_revision = self._revision
+
+        self._emit_retired(
+            pending.request_id,
+            revision=retired_revision,
+            session_id=pending.session_id,
+        )
 
         def resolve() -> None:
             if not pending.future.done():
@@ -223,6 +292,7 @@ class GatewayPermissionBridge:
             "choice": choice,
             "decision": selected.decision,
             "ok": True,
+            "approval_revision": retired_revision,
             "reply_kind": selected.reply_kind,
             "request_id": pending.request_id,
             "scope": selected.scope,
@@ -231,10 +301,47 @@ class GatewayPermissionBridge:
             response["rule_count"] = len(selected.rules)
         return response
 
+    def pending_requests(self, session_id: str) -> tuple[dict[str, Any], ...]:
+        _, pending = self.pending_snapshot(session_id)
+        return pending
+
+    def pending_snapshot(
+        self,
+        session_id: str,
+    ) -> tuple[int, tuple[dict[str, Any], ...]]:
+        if not session_id:
+            with self._lock:
+                return self._revision, ()
+        with self._lock:
+            return (
+                self._revision,
+                tuple(
+                    dict(item.payload)
+                    for item in self._pending.values()
+                    if item.session_id == session_id
+                ),
+            )
+
+    def pending_count_for_session(self, session_id: str) -> int:
+        if not session_id:
+            return 0
+        with self._lock:
+            return sum(item.session_id == session_id for item in self._pending.values())
+
     def close(self) -> None:
+        retired: list[tuple[_PendingPermission, int]] = []
         with self._lock:
             pending = tuple(self._pending.values())
             self._pending.clear()
+            for item in pending:
+                self._revision += 1
+                retired.append((item, self._revision))
+        for item, revision in retired:
+            self._emit_retired(
+                item.request_id,
+                revision=revision,
+                session_id=item.session_id,
+            )
         for item in pending:
             item.loop.call_soon_threadsafe(item.future.cancel)
 
@@ -248,7 +355,7 @@ class GatewayPermissionBridge:
         if request_id not in self._pending:
             return request_id
         while True:
-            candidate = f"{request_id}-{self._sequence}"
+            candidate = f"approval-{self._sequence:04d}"
             self._sequence += 1
             if candidate not in self._pending:
                 return candidate
@@ -263,17 +370,33 @@ class GatewayPermissionBridge:
 
     def _emit_request(
         self,
-        request: object,
+        payload: Mapping[str, Any],
         *,
-        request_id: str,
         session_id: str | None,
-        choices: Mapping[str, _PermissionChoice],
     ) -> None:
         if self._event_sink is None:
             return
         self._event_sink(
             "approval.request",
-            _approval_payload(request, request_id=request_id, choices=choices),
+            payload,
+            session_id,
+        )
+
+    def _emit_retired(
+        self,
+        request_id: str,
+        *,
+        revision: int,
+        session_id: str | None,
+    ) -> None:
+        if self._event_sink is None:
+            return
+        self._event_sink(
+            "approval.retired",
+            {
+                "approval_revision": revision,
+                "request_id": request_id,
+            },
             session_id,
         )
 
@@ -283,13 +406,16 @@ def _approval_payload(
     *,
     request_id: str,
     choices: Mapping[str, _PermissionChoice],
+    command: str | None = None,
 ) -> dict[str, Any]:
     tool_name = _tool_name(request)
-    command = _authoritative_operation(request)
+    command = command or _authoritative_operation(request)
     description = _bounded(
-        _str(_get(request, "description"))
-        or _str(_get(_get(request, "decision"), "message"))
-        or f"Permission required for {tool_name}"
+        _redact_operation_text(
+            _str(_get(request, "description"))
+            or _str(_get(_get(request, "decision"), "message"))
+            or f"Permission required for {tool_name}"
+        )
     )
     return {
         "allow_permanent": "always" in choices,
@@ -300,6 +426,17 @@ def _approval_payload(
         "operation_kind": _operation_kind(request),
         "request_id": request_id,
     }
+
+
+def _approval_payload_size(payload: Mapping[str, Any]) -> int:
+    return len(
+        json.dumps(
+            payload,
+            ensure_ascii=True,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+    )
 
 
 def _decision_for_response(
@@ -497,13 +634,20 @@ def _rule_value_to_string(rule: object) -> str:
 
 
 def _request_id(request: object, sequence: int) -> str:
-    return (
+    candidate = (
         _str(_get(request, "permission_request_id"))
         or _str(_get(request, "tool_use_id"))
         or _str(_get(request, "id"))
         or _str(_get(request, "request_id"))
-        or f"approval-{sequence:04d}"
     )
+    if (
+        candidate
+        and len(candidate) <= _APPROVAL_REQUEST_ID_MAX_CHARS
+        and _SAFE_REQUEST_ID_RE.fullmatch(candidate)
+        and _redact_operation_text(candidate) == candidate
+    ):
+        return candidate
+    return f"approval-{sequence:04d}"
 
 
 def _request_session_id(request: object) -> str | None:
@@ -533,11 +677,6 @@ def _affected_scope(request: object) -> str:
 def _authoritative_operation(request: object) -> str:
     tool_name = _tool_name(request)
     input_mapping = _input_mapping(_get(request, "input"))
-    for key in ("command", "cmd", "script"):
-        value = _str(input_mapping.get(key))
-        if value is not None:
-            return _redact_operation_text(value)
-
     if _operation_kind(request) == "mcp":
         safe_input = _redacted_json_value(input_mapping)
         rendered = json.dumps(
@@ -548,16 +687,21 @@ def _authoritative_operation(request: object) -> str:
         )
         return f"{tool_name} {rendered}" if rendered != "{}" else tool_name
 
+    for key in ("command", "cmd", "script"):
+        value = _str(input_mapping.get(key))
+        if value is not None:
+            return _redact_operation_text(value)
+
     scope = _affected_scope(request)
     return f"{tool_name} {scope}".strip() or tool_name
 
 
 def _operation_kind(request: object) -> str:
     tool_name = _tool_name(request).lower()
-    if tool_name == "bash" or "shell" in tool_name:
-        return "shell"
     if tool_name == "mcp" or tool_name.startswith("mcp__"):
         return "mcp"
+    if tool_name == "bash" or "shell" in tool_name:
+        return "shell"
     return "tool"
 
 
@@ -570,7 +714,18 @@ def _redacted_json_value(value: object, *, key: str = "") -> object:
             for child_key, child in value.items()
         }
     if isinstance(value, list | tuple):
-        return [_redacted_json_value(child) for child in value]
+        redacted: list[object] = []
+        redact_next = False
+        for child in value:
+            if redact_next:
+                redacted.append("[redacted]")
+                redact_next = False
+                continue
+            redacted.append(_redacted_json_value(child))
+            redact_next = isinstance(child, str) and bool(
+                _SECRET_FLAG_RE.fullmatch(child.strip())
+            )
+        return redacted
     if isinstance(value, str):
         return _redact_operation_text(value)
     if isinstance(value, bool | int | float) or value is None:
@@ -582,7 +737,9 @@ def _redact_operation_text(value: str) -> str:
     text = value.replace("\x00", "")
     text = _AUTHORIZATION_RE.sub("Authorization=[redacted]", text)
     text = _SECRET_ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}=[redacted]", text)
-    return _BEARER_RE.sub("Bearer [redacted]", text)
+    text = _SECRET_ARGUMENT_RE.sub(lambda match: f"{match.group(1)}[redacted]", text)
+    text = _BEARER_RE.sub("Bearer [redacted]", text)
+    return _SECRET_VALUE_RE.sub("[redacted]", text)
 
 
 def _choice(value: object) -> str:
@@ -658,10 +815,24 @@ def _str(value: object) -> str | None:
 
 
 def _bounded(value: str) -> str:
+    return _bounded_to(value, limit=_TEXT_LIMIT)
+
+
+def _transport_text(value: str, *, limit: int) -> str:
+    redacted = _redact_operation_text(value)
+    ascii_text = redacted.encode("ascii", errors="backslashreplace").decode("ascii")
+    return _bounded_to(ascii_text, limit=limit)
+
+
+def _bounded_to(value: str, *, limit: int) -> str:
     squashed = " ".join(value.split())
-    if len(squashed) <= _TEXT_LIMIT:
+    if len(squashed) <= limit:
         return squashed
-    return squashed[: _TEXT_LIMIT - 3] + "..."
+    return squashed[: limit - 3] + "..."
 
 
-__all__ = ["APPROVAL_OPERATION_MAX_CHARS", "GatewayPermissionBridge"]
+__all__ = [
+    "APPROVAL_OPERATION_MAX_CHARS",
+    "APPROVAL_PAYLOAD_MAX_BYTES",
+    "GatewayPermissionBridge",
+]
