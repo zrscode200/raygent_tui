@@ -3,6 +3,8 @@ import { Box, Text } from '@raygent/ink'
 import { HOTKEYS } from '../content/hotkeys.js'
 import type { Theme } from '../theme.js'
 
+import { PopoverFrame } from './surfaces.js'
+
 const COMMON_COMMANDS: [string, string][] = [
   ['/help', 'full list of commands + hotkeys'],
   ['/clear', 'start a new session'],
@@ -12,62 +14,61 @@ const COMMON_COMMANDS: [string, string][] = [
   ['/quit', 'exit raygent']
 ]
 
-const HOTKEY_PREVIEW = HOTKEYS.slice(0, 8)
+export function HelpHint({ cols, t }: { cols: number; t: Theme }) {
+  const narrow = cols < 60
+  const commands = COMMON_COMMANDS.slice(0, narrow ? 4 : COMMON_COMMANDS.length)
+  const hotkeys = HOTKEYS.slice(0, narrow ? 4 : 8)
 
-export function HelpHint({ t }: { t: Theme }) {
   const labelW = Math.max(
-    ...COMMON_COMMANDS.map(([k]) => k.length),
-    ...HOTKEY_PREVIEW.map(([k]) => k.length)
+    ...commands.map(([key]) => key.length),
+    ...hotkeys.map(([key]) => key.length)
   )
 
-  const pad = (s: string) => s + ' '.repeat(Math.max(0, labelW - s.length + 2))
+  const contentWidth = Math.min(76, Math.max(28, cols - 4))
 
   return (
-    <Box alignItems="flex-start" bottom="100%" flexDirection="column" left={0} position="absolute" right={0}>
-      <Box
-        alignSelf="flex-start"
-        borderColor={t.color.primary}
-        borderStyle="round"
-        flexDirection="column"
-        marginBottom={1}
-        opaque
-        paddingX={1}
+    <Box alignItems="flex-start" bottom="100%" flexDirection="column" left={0} marginBottom={1} position="absolute" right={0}>
+      <PopoverFrame
+        footer={narrow ? '/help Full list · Backspace Close' : '/help Full panel · Backspace Close'}
+        t={t}
+        title="? Quick help"
       >
-        <Text>
-          <Text bold color={t.color.primary}>
-            ? quick help
-          </Text>
-          <Text color={t.color.muted}>
-            {'  ·  type /help for the full panel  ·  backspace to dismiss'}
-          </Text>
-        </Text>
-
-        <Box marginTop={1}>
-          <Text bold color={t.color.accent}>
+        <Box flexDirection="column" width={contentWidth}>
+          <Text bold color={t.color.accent} wrap="truncate-end">
             Common commands
           </Text>
+          {commands.map(([key, description]) => (
+            <Box key={key}>
+              <Box flexShrink={0} width={labelW + 2}>
+                <Text color={t.color.label}>{key}</Text>
+              </Box>
+              <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                <Text color={t.color.muted} wrap="truncate-end">
+                  {description}
+                </Text>
+              </Box>
+            </Box>
+          ))}
+
+          <Box marginTop={1}>
+            <Text bold color={t.color.accent} wrap="truncate-end">
+              Hotkeys
+            </Text>
+          </Box>
+          {hotkeys.map(([key, description]) => (
+            <Box key={key}>
+              <Box flexShrink={0} width={labelW + 2}>
+                <Text color={t.color.label}>{key}</Text>
+              </Box>
+              <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                <Text color={t.color.muted} wrap="truncate-end">
+                  {description}
+                </Text>
+              </Box>
+            </Box>
+          ))}
         </Box>
-
-        {COMMON_COMMANDS.map(([k, v]) => (
-          <Text key={k}>
-            <Text color={t.color.label}>{pad(k)}</Text>
-            <Text color={t.color.muted}>{v}</Text>
-          </Text>
-        ))}
-
-        <Box marginTop={1}>
-          <Text bold color={t.color.accent}>
-            Hotkeys
-          </Text>
-        </Box>
-
-        {HOTKEY_PREVIEW.map(([k, v]) => (
-          <Text key={k}>
-            <Text color={t.color.label}>{pad(k)}</Text>
-            <Text color={t.color.muted}>{v}</Text>
-          </Text>
-        ))}
-      </Box>
+      </PopoverFrame>
     </Box>
   )
 }

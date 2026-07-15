@@ -10,6 +10,7 @@ import {
   fmtK,
   hasAnsi,
   isToolTrailResultLine,
+  isTransientTrailLine,
   lastCotTrailIndex,
   parseToolTrailResultLine,
   pasteTokenLabel,
@@ -24,7 +25,16 @@ describe('isToolTrailResultLine', () => {
   it('detects completion markers', () => {
     expect(isToolTrailResultLine('foo ✓')).toBe(true)
     expect(isToolTrailResultLine('foo ✗')).toBe(true)
-    expect(isToolTrailResultLine('drafting x…')).toBe(false)
+    expect(isToolTrailResultLine('Reading x')).toBe(false)
+  })
+})
+
+describe('isTransientTrailLine', () => {
+  it('recognizes typed live tool and analysis copy without treating completion as transient', () => {
+    expect(isTransientTrailLine('Reading src/query.py')).toBe(true)
+    expect(isTransientTrailLine('Running custom tool')).toBe(true)
+    expect(isTransientTrailLine('Tool output analysis in progress')).toBe(true)
+    expect(isTransientTrailLine('Read src/query.py ✓')).toBe(false)
   })
 })
 
@@ -32,9 +42,9 @@ describe('buildToolTrailLine', () => {
   it('puts completion duration inline before the result marker', () => {
     const line = buildToolTrailLine('read_file', 'x', false, '', 0.94)
 
-    expect(line).toBe('Read File("x") (0.9s) ✓')
-    expect(parseToolTrailResultLine(line)).toEqual({ call: 'Read File("x") (0.9s)', detail: '', mark: '✓' })
-    expect(splitToolDuration('Read File("x") (0.9s)')).toEqual({ label: 'Read File("x")', duration: ' (0.9s)' })
+    expect(line).toBe('Read x (0.9s) ✓')
+    expect(parseToolTrailResultLine(line)).toEqual({ call: 'Read x (0.9s)', detail: '', mark: '✓' })
+    expect(splitToolDuration('Read x (0.9s)')).toEqual({ label: 'Read x', duration: ' (0.9s)' })
   })
 })
 
@@ -52,7 +62,7 @@ describe('buildVerboseToolTrailLine', () => {
     expect(line).toContain('Args:\n{')
     expect(line).toContain('Result:\nfirst line\nsecond :: line')
     expect(parseToolTrailResultLine(line)).toEqual({
-      call: 'Terminal("npm test") (1.3s)',
+      call: 'Ran npm test (1.3s)',
       detail: 'Args:\n{\n  "cmd": "npm test"\n}\nResult:\nfirst line\nsecond :: line',
       mark: '✓'
     })
@@ -64,7 +74,7 @@ describe('buildVerboseToolTrailLine', () => {
     expect(line).toContain('Error:\ncommand failed')
     expect(line).not.toContain('Result:\ncommand failed')
     expect(parseToolTrailResultLine(line)).toEqual({
-      call: 'Terminal("npm test") (0.5s)',
+      call: 'Ran npm test (0.5s)',
       detail: 'Error:\ncommand failed',
       mark: '✗'
     })

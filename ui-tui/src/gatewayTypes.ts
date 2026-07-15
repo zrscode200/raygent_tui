@@ -7,13 +7,63 @@ import type {
   WorkspaceProfileInfo
 } from './types.js'
 
+export type GatewaySkinSelection = 'auto' | 'high_contrast' | 'iris' | 'profile' | 'raygent_dark' | 'raygent_light'
+export type GatewaySkinId = Exclude<GatewaySkinSelection, 'auto'>
+
+export interface GatewaySkinColors {
+  accent: string
+  border: string
+  completionBg: string
+  completionCurrentBg: string
+  completionMetaBg: string
+  completionMetaCurrentBg: string
+  diffAdded: string
+  diffAddedWord: string
+  diffRemoved: string
+  diffRemovedWord: string
+  error: string
+  label: string
+  muted: string
+  ok: string
+  primary: string
+  prompt: string
+  selectionBg: string
+  sessionBorder: string
+  sessionLabel: string
+  shellDollar: string
+  statusBad: string
+  statusBg: string
+  statusCritical: string
+  statusFg: string
+  statusGood: string
+  statusWarn: string
+  text: string
+  warn: string
+}
+
+export interface GatewaySkinGlyphs {
+  disclosureClosed: string
+  disclosureOpen: string
+  focus: string
+  product: string
+}
+
 export interface GatewaySkin {
-  banner_hero?: string
-  banner_logo?: string
-  branding?: Record<string, string>
-  colors?: Record<string, string>
-  help_header?: string
-  tool_prefix?: string
+  color_mode: 'ansi256' | 'truecolor'
+  colors: GatewaySkinColors
+  glyphs: GatewaySkinGlyphs
+  id: GatewaySkinId
+  label: string
+  profile_preset?: string
+  schema_version: 1
+  selection: GatewaySkinSelection
+  variant: 'dark' | 'light'
+  warning?: string
+}
+
+export interface GatewaySkinChoice {
+  id: GatewaySkinSelection
+  label: string
 }
 
 export interface GatewayRenderingCapabilities {
@@ -100,7 +150,6 @@ export interface ConfigDisplayConfig {
   // narrowing-and-autocomplete contract on a value that requires runtime
   // validation anyway.
   tui_status_indicator?: string
-  tui_statusbar?: 'bottom' | 'off' | 'on' | 'top' | boolean
 }
 
 export interface ConfigVoiceConfig {
@@ -118,17 +167,21 @@ export interface ConfigMtimeResponse {
 }
 
 export interface ConfigGetValueResponse {
+  choices?: GatewaySkinChoice[]
   display?: string
   home?: string
+  skin?: GatewaySkin
   value?: string
 }
 
 export interface ConfigSetResponse {
+  choices?: GatewaySkinChoice[]
   confirm_message?: string
   confirm_required?: boolean
   credential_warning?: string
   history_reset?: boolean
   info?: SessionInfo
+  skin?: GatewaySkin
   value?: string
   warning?: string
 }

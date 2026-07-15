@@ -3,7 +3,9 @@ import { forceRedraw, type MouseTrackingMode } from '@raygent/ink'
 import { DASHBOARD_TUI_MODE, NO_CONFIRM_DESTRUCTIVE } from '../../../config/env.js'
 import { dailyFortune, randomFortune } from '../../../content/fortunes.js'
 import { HOTKEYS } from '../../../content/hotkeys.js'
+import { VOICE_STATUS } from '../../../content/voice.js'
 import { isSectionName, nextDetailsMode, parseDetailsMode, SECTION_NAMES } from '../../../domain/details.js'
+import { sessionInfoSections } from '../../../domain/sessionInspector.js'
 import type {
   ConfigGetValueResponse,
   ConfigSetResponse,
@@ -11,7 +13,6 @@ import type {
   SessionCopyTextResponse,
   SessionLastAssistantResponse,
   SessionSaveResponse,
-  SessionStatusResponse,
   SessionTitleResponse,
   SessionUndoResponse
 } from '../../../gatewayTypes.js'
@@ -19,7 +20,6 @@ import { writeClipboardText } from '../../../lib/clipboard.js'
 import { writeOsc52Clipboard } from '../../../lib/osc52.js'
 import { configureDetectedTerminalKeybindings, configureTerminalKeybindings } from '../../../lib/terminalSetup.js'
 import type { Msg, PanelSection } from '../../../types.js'
-import type { StatusBarMode } from '../../interfaces.js'
 import { patchOverlayState } from '../../overlayStore.js'
 import { patchUiState } from '../../uiStore.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
@@ -261,7 +261,7 @@ export const coreCommands: SlashCommand[] = [
       const requestedTitle = isNew ? arg.trim() : ''
 
       const commit = () => {
-        patchUiState({ status: 'forging session…' })
+        patchUiState({ status: VOICE_STATUS.startingSession })
         ctx.session.newSession(isNew ? 'new session started' : undefined, requestedTitle || undefined)
       }
 
@@ -292,17 +292,14 @@ export const coreCommands: SlashCommand[] = [
   },
 
   {
-    help: 'show live session info',
+    help: 'inspect current session and workspace facts',
     name: 'status',
     run: (_arg, ctx) => {
-      if (!ctx.sid) {
-        return ctx.transcript.sys('no active session')
+      if (!ctx.ui.info) {
+        return ctx.transcript.sys('session information is not available yet')
       }
 
-      ctx.gateway
-        .rpc<SessionStatusResponse>('session.status', { session_id: ctx.sid })
-        .then(ctx.guarded<SessionStatusResponse>(r => ctx.transcript.page(r.output || '(no status)', 'Status')))
-        .catch(ctx.guardedErr)
+      ctx.transcript.panel('Session inspector', sessionInfoSections(ctx.ui.info, ctx.sid))
     }
   },
 
@@ -474,10 +471,13 @@ export const coreCommands: SlashCommand[] = [
           .then(
             ctx.guarded<SessionLastAssistantResponse>(r => {
               const text = r?.text
+
               if (!text) {
                 sys('nothing to copy — start a conversation first')
+
                 return
               }
+
               void writeClipboardText(text)
                 .then(nativeOk => {
                   if (ctx.stale()) {
@@ -503,6 +503,7 @@ export const coreCommands: SlashCommand[] = [
               copyLocalAssistant(arg, ctx)
             }
           })
+
         return
       }
 
@@ -517,18 +518,23 @@ export const coreCommands: SlashCommand[] = [
       if (arg.trim()) {
         return ctx.transcript.sys('usage: /last')
       }
+
       if (!ctx.sid) {
         return ctx.transcript.sys('no active session — nothing to show')
       }
+
       ctx.gateway
         .rpc<SessionLastAssistantResponse>('session.last_assistant', { session_id: ctx.sid })
         .then(
           ctx.guarded<SessionLastAssistantResponse>(r => {
             const text = r?.text?.trim()
+
             if (!text) {
               ctx.transcript.sys('no assistant message persisted yet')
+
               return
             }
+
             ctx.transcript.page(text, 'Last Assistant')
           })
         )
@@ -641,34 +647,6 @@ export const coreCommands: SlashCommand[] = [
   },
 
   {
-    aliases: ['sb'],
-    help: 'status bar position (on|off|top|bottom)',
-    name: 'statusbar',
-    run: (arg, ctx) => {
-      const mode = arg.trim().toLowerCase()
-      const toggle: StatusBarMode = ctx.ui.statusBar === 'off' ? 'top' : 'off'
-
-      const next: null | StatusBarMode =
-        !mode || mode === 'toggle'
-          ? toggle
-          : mode === 'on' || mode === 'top'
-            ? 'top'
-            : mode === 'off' || mode === 'bottom'
-              ? mode
-              : null
-
-      if (!next) {
-        return ctx.transcript.sys('usage: /statusbar [on|off|top|bottom|toggle]')
-      }
-
-      patchUiState({ statusBar: next })
-      ctx.gateway.rpc<ConfigSetResponse>('config.set', { key: 'statusbar', value: next }).catch(() => {})
-
-      queueMicrotask(() => ctx.transcript.sys(`status bar ${next}`))
-    }
-  },
-
-  {
     aliases: ['compose'],
     help: 'compose a prompt in $EDITOR',
     name: 'editor',
@@ -744,6 +722,7 @@ export const coreCommands: SlashCommand[] = [
       // Raygent does not expose a steer/prompt-admission API yet. Keep the
       // operator's text, but make the unsupported status visible.
       ctx.composer.enqueue(payload)
+
       if (!ctx.ui.busy || !ctx.sid) {
         ctx.transcript.sys(
           `no active turn — queued for next: "${payload.slice(0, 50)}${payload.length > 50 ? '…' : ''}"`
@@ -770,11 +749,13 @@ export const coreCommands: SlashCommand[] = [
         ctx.guarded<RollbackRestoreResponse>(r => {
           if (!r.enabled) {
             ctx.transcript.sys(r.warning || 'checkpoints are not enabled')
+
             return
           }
 
           if (!r.success) {
             ctx.transcript.sys(r.message || r.error || 'nothing to undo')
+
             return
           }
 

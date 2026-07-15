@@ -5,6 +5,7 @@ import { isMac } from '../lib/platform.js'
 import type { Theme } from '../theme.js'
 import type { ApprovalReq, ClarifyReq, ConfirmReq } from '../types.js'
 
+import { FocusText, ModalFrame, OverflowRail } from './surfaces.js'
 import { TextInput } from './textInput.js'
 
 const APPROVAL_OPTS = ['once', 'session', 'always', 'deny'] as const
@@ -191,41 +192,47 @@ export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptPr
 
   if (feedbackChoice) {
     return (
-      <Box borderColor={t.color.warn} borderStyle="double" flexDirection="column" paddingX={1}>
-        <Text bold color={t.color.warn}>
-          approval feedback · {req.description}
-        </Text>
-
+      <ModalFrame
+        context={req.description}
+        footer="Enter Send · Esc Back · Ctrl+C Deny without feedback"
+        t={t}
+        title="Approval feedback"
+        tone="warning"
+      >
         <Box>
           <Text color={t.color.label}>{'> '}</Text>
           <TextInput columns={Math.max(20, cols - 6)} onChange={setFeedback} onSubmit={submitFeedback} value={feedback} />
         </Box>
-
-        <Text color={t.color.muted}>Enter send · Esc back · Ctrl+C deny without feedback</Text>
-      </Box>
+      </ModalFrame>
     )
   }
 
   return (
-    <Box borderColor={t.color.warn} borderStyle="double" flexDirection="column" paddingX={1}>
-      <Text bold color={t.color.warn}>
-        ⚠ approval required · {req.description}
-      </Text>
+    <ModalFrame
+      context={req.description}
+      footer={`↑/↓ Select · Enter Confirm · 1-${opts.length} Quick pick · Esc/Ctrl+C Deny`}
+      t={t}
+      title="⚠ Approval required"
+      tone="warning"
+    >
       {req.queueDepth ? <Text color={t.color.muted}>{req.queueDepth} more approval request{req.queueDepth === 1 ? '' : 's'} queued</Text> : null}
 
-      <Box flexDirection="column" paddingLeft={1}>
-        {shown.map((line, i) => (
-          <Text color={t.color.text} key={i} wrap="truncate-end">
-            {line || ' '}
-          </Text>
-        ))}
+      <Box flexDirection="row" paddingLeft={1}>
+        <Box flexDirection="column" flexGrow={1}>
+          {shown.map((line, i) => (
+            <Text color={t.color.text} key={i} wrap="truncate-end">
+              {line || ' '}
+            </Text>
+          ))}
 
-        {rawLines.length > CMD_PREVIEW_LINES ? (
-          <Text color={t.color.muted}>
-            command lines {commandOffset + 1}-{Math.min(rawLines.length, commandOffset + shown.length)} of {rawLines.length}
-            {' · '}PgUp/PgDn review
-          </Text>
-        ) : null}
+          {rawLines.length > CMD_PREVIEW_LINES ? (
+            <Text color={t.color.muted}>
+              command lines {commandOffset + 1}-{Math.min(rawLines.length, commandOffset + shown.length)} of {rawLines.length}
+              {' · '}PgUp/PgDn review
+            </Text>
+          ) : null}
+        </Box>
+        <OverflowRail offset={commandOffset} t={t} total={rawLines.length} visible={CMD_PREVIEW_LINES} />
       </Box>
 
       {reviewedCommandLines < rawLines.length ? (
@@ -234,20 +241,19 @@ export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptPr
 
       <Text />
 
-      {options.map((o, i) => (
-        <Text key={o.id}>
-          <Text bold={sel === i} color={sel === i ? t.color.warn : t.color.muted} inverse={sel === i}>
-            {sel === i ? '▸ ' : '  '}
-            {i + 1}. {o.label}
-          </Text>
-          {o.ruleCount ? <Text color={t.color.muted}> · {o.ruleCount} rule{o.ruleCount === 1 ? '' : 's'}</Text> : null}
-        </Text>
-      ))}
+      {options.map((o, i) => {
+        const disabledReason = approvalChoiceIsAvailable(o.id, reviewedCommandLines, rawLines.length)
+          ? undefined
+          : 'review every command page first'
 
-      <Text color={t.color.muted}>
-        ↑/↓ select · Enter confirm · 1-{opts.length} quick pick · Esc/Ctrl+C deny
-      </Text>
-    </Box>
+        return (
+          <FocusText disabledReason={disabledReason} focused={sel === i} key={o.id} t={t}>
+            {i + 1}. {o.label}
+            {o.ruleCount ? ` · ${o.ruleCount} rule${o.ruleCount === 1 ? '' : 's'}` : ''}
+          </FocusText>
+        )
+      })}
+    </ModalFrame>
   )
 }
 
@@ -256,13 +262,6 @@ export function ClarifyPrompt({ cols = 80, onAnswer, onCancel, req, t }: Clarify
   const [custom, setCustom] = useState('')
   const [typing, setTyping] = useState(false)
   const choices = req.choices ?? []
-
-  const heading = (
-    <Text bold>
-      <Text color={t.color.accent}>ask</Text>
-      <Text color={t.color.text}> {req.question}</Text>
-    </Text>
-  )
 
   useInput((ch, key) => {
     if (key.escape) {
@@ -296,37 +295,33 @@ export function ClarifyPrompt({ cols = 80, onAnswer, onCancel, req, t }: Clarify
 
   if (typing || !choices.length) {
     return (
-      <Box flexDirection="column">
-        {heading}
-
+      <ModalFrame
+        context={req.question}
+        footer={`Enter Send · Esc ${choices.length ? 'Back' : 'Cancel'} · ${isMac ? 'Cmd+C Copy · Cmd+V Paste · Ctrl+C Cancel' : 'Ctrl+C Cancel'}`}
+        t={t}
+        title="Clarification"
+      >
         <Box>
           <Text color={t.color.label}>{'> '}</Text>
           <TextInput columns={Math.max(20, cols - 6)} onChange={setCustom} onSubmit={onAnswer} value={custom} />
         </Box>
-
-        <Text color={t.color.muted}>
-          Enter send · Esc {choices.length ? 'back' : 'cancel'} ·{' '}
-          {isMac ? 'Cmd+C copy · Cmd+V paste · Ctrl+C cancel' : 'Ctrl+C cancel'}
-        </Text>
-      </Box>
+      </ModalFrame>
     )
   }
 
   return (
-    <Box flexDirection="column">
-      {heading}
-
+    <ModalFrame
+      context={req.question}
+      footer={`↑/↓ Select · Enter Confirm · 1-${choices.length} Quick pick · Esc/Ctrl+C Cancel`}
+      t={t}
+      title="Clarification"
+    >
       {[...choices, 'Other (type your answer)'].map((c, i) => (
-        <Text key={i}>
-          <Text bold={sel === i} color={sel === i ? t.color.label : t.color.muted} inverse={sel === i}>
-            {sel === i ? '▸ ' : '  '}
-            {i + 1}. {c}
-          </Text>
-        </Text>
+        <FocusText focused={sel === i} key={i} t={t}>
+          {i + 1}. {c}
+        </FocusText>
       ))}
-
-      <Text color={t.color.muted}>↑/↓ select · Enter confirm · 1-{choices.length} quick pick · Esc/Ctrl+C cancel</Text>
-    </Box>
+    </ModalFrame>
   )
 }
 
@@ -357,38 +352,27 @@ export function ConfirmPrompt({ onCancel, onConfirm, req, t }: ConfirmPromptProp
     }
   })
 
-  const accent = req.danger ? t.color.error : t.color.warn
-
   const rows = [
     { color: t.color.text, label: req.cancelLabel ?? 'No' },
     { color: req.danger ? t.color.error : t.color.text, label: req.confirmLabel ?? 'Yes' }
   ]
 
   return (
-    <Box borderColor={accent} borderStyle="double" flexDirection="column" paddingX={1}>
-      <Text bold color={accent}>
-        {req.danger ? '⚠' : '?'} {req.title}
-      </Text>
-
-      {req.detail ? (
-        <Box paddingLeft={1}>
-          <Text color={t.color.text} wrap="truncate-end">
-            {req.detail}
-          </Text>
-        </Box>
-      ) : null}
-
+    <ModalFrame
+      context={req.detail}
+      footer="↑/↓ Select · Enter Confirm · Y/N Quick pick · Esc Cancel"
+      t={t}
+      title={`${req.danger ? '⚠' : '?'} ${req.title}`}
+      tone={req.danger ? 'danger' : 'warning'}
+    >
       <Text />
 
       {rows.map((row, i) => (
-        <Text key={row.label}>
-          <Text color={sel === i ? accent : t.color.muted}>{sel === i ? '▸ ' : '  '}</Text>
+        <FocusText focused={sel === i} key={row.label} t={t}>
           <Text color={sel === i ? row.color : t.color.muted}>{row.label}</Text>
-        </Text>
+        </FocusText>
       ))}
-
-      <Text color={t.color.muted}>↑/↓ select · Enter confirm · Y/N quick · Esc cancel</Text>
-    </Box>
+    </ModalFrame>
   )
 }
 

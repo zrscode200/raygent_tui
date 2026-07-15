@@ -1,51 +1,5 @@
 import type { ThemeColors } from './theme.js'
 
-const RICH_RE = /\[(?:bold\s+)?(?:dim\s+)?(#(?:[0-9a-fA-F]{3,8}))\]([\s\S]*?)(\[\/\])/g
-
-export function parseRichMarkup(markup: string): Line[] {
-  const lines: Line[] = []
-
-  for (const raw of markup.split('\n')) {
-    const trimmed = raw.trimEnd()
-
-    if (!trimmed) {
-      lines.push([['', ' ']])
-
-      continue
-    }
-
-    const matches = [...trimmed.matchAll(RICH_RE)]
-
-    if (!matches.length) {
-      lines.push([['', trimmed]])
-
-      continue
-    }
-
-    let cursor = 0
-    const segments: Line = []
-
-    for (const m of matches) {
-      const before = trimmed.slice(cursor, m.index)
-
-      if (before) {
-        segments.push(['', before])
-      }
-
-      segments.push([m[1]!, m[2]!])
-      cursor = m.index! + m[0].length
-    }
-
-    if (cursor < trimmed.length) {
-      segments.push(['', trimmed.slice(cursor)])
-    }
-
-    lines.push(segments.length ? segments : [['', trimmed]])
-  }
-
-  return lines
-}
-
 const LOGO_ART = [
   '██████╗  █████╗ ██╗   ██╗ ██████╗ ███████╗███╗   ██╗████████╗',
   '██╔══██╗██╔══██╗╚██╗ ██╔╝██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝',
@@ -165,14 +119,9 @@ const richArtWidth = (art: RichArt) =>
 export const LOGO_WIDTH = Math.max(...LOGO_ART.map(line => line.length))
 export const HERO_WIDTH = richArtWidth(ARMILLARY_ORB_64)
 
-export const logo = (c: ThemeColors, customLogo?: string): Line[] =>
-  customLogo ? parseRichMarkup(customLogo) : colorize(LOGO_ART, LOGO_GRADIENT, c)
+export const logo = (c: ThemeColors): Line[] => colorize(LOGO_ART, LOGO_GRADIENT, c)
 
-export const hero = (c: ThemeColors, customHero?: string, maxWidth = Infinity): Line[] => {
-  if (customHero) {
-    return parseRichMarkup(customHero)
-  }
-
+export const hero = (c: ThemeColors, maxWidth = Infinity): Line[] => {
   if (maxWidth >= 64) {
     return fromRoles(ARMILLARY_ORB_64, c)
   }

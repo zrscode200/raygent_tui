@@ -1,5 +1,5 @@
-import { Box, NoSelect, ScrollBox, type ScrollBoxHandle, Text, useInput, useStdout } from '@raygent/ink'
 import { useStore } from '@nanostores/react'
+import { Box, NoSelect, ScrollBox, type ScrollBoxHandle, Text, useInput, useStdout } from '@raygent/ink'
 import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
@@ -33,6 +33,8 @@ import {
 import { compactPreview } from '../lib/text.js'
 import type { Theme } from '../theme.js'
 import type { SubagentNode, SubagentProgress } from '../types.js'
+
+import { focusAppearance, WorkspaceFrame } from './surfaces.js'
 
 // ── Types + lookup tables ────────────────────────────────────────────
 
@@ -380,7 +382,7 @@ function OverlaySection({
     <Box flexDirection="column" marginTop={1}>
       <Box onClick={() => toggleOverlaySection(title, defaultOpen)}>
         <Text color={t.color.label}>
-          <Text color={t.color.accent}>{open ? '▾ ' : '▸ '}</Text>
+          <Text color={t.color.accent}>{open ? `${t.glyph.disclosureOpen} ` : `${t.glyph.disclosureClosed} `}</Text>
           {title}
           {typeof count === 'number' ? ` (${count})` : ''}
         </Text>
@@ -566,11 +568,12 @@ function ListRow({
   const paren = line ? line.indexOf('(') : -1
   const toolShort = line ? (paren > 0 ? line.slice(0, paren) : line).trim() : ''
   const trailing = toolShort ? ` · ${compactPreview(toolShort, 14)}` : ''
-  const fg = active ? t.color.accent : t.color.text
+  const focus = focusAppearance(t, active)
+  const fg = t.color.text
 
   return (
-    <Text bold={active} color={fg} inverse={active} wrap="truncate-end">
-      {' '}
+    <Text backgroundColor={focus.backgroundColor} bold={active} color={fg} wrap="truncate-end">
+      <Text color={active ? t.color.accent : t.color.muted}>{focus.marker} </Text>
       <Text color={active ? fg : t.color.muted}>{formatRowId(index)} </Text>
       {indentFor(node.item.depth)}
       {heatMarker ? <Text color={heatMarker}>▍</Text> : null}
@@ -657,14 +660,7 @@ function DiffView({
   const dollars = (n: number) => fmtCost(n) || '$0.00'
 
   return (
-    <Box flexDirection="column" flexGrow={1} paddingX={1} paddingY={1}>
-      <Box flexDirection="column" marginBottom={1}>
-        <Text bold color={t.color.border}>
-          Replay diff
-        </Text>
-        <Text color={t.color.muted}>baseline vs candidate · esc/q close</Text>
-      </Box>
-
+    <WorkspaceFrame context="Baseline vs candidate" footer="Esc/q Close" t={t} title="Replay diff">
       <Box flexDirection="row" marginBottom={1}>
         <DiffPane label="A · baseline" snapshot={pair.baseline} t={t} totals={aTotals} width={paneWidth} />
         <Box width={2} />
@@ -689,7 +685,7 @@ function DiffView({
         <Text color={t.color.text}>{diffMetricLine('tokens', sumTokens(aTotals), sumTokens(bTotals), fmtTokens)}</Text>
         <Text color={t.color.text}>{diffMetricLine('cost', aTotals.costUsd, bTotals.costUsd, dollars)}</Text>
       </Box>
-    </Box>
+    </WorkspaceFrame>
   )
 }
 
@@ -701,14 +697,17 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, sessionId,
   const allHistory = useStore($spawnHistory)
   const storedDiffPair = useStore($spawnDiff)
   const { stdout } = useStdout()
+
   const history = useMemo(
     () => allHistory.filter(snapshot => snapshot.sessionId === sessionId),
     [allHistory, sessionId]
   )
+
   const diffPair =
     storedDiffPair?.baseline.sessionId === sessionId && storedDiffPair.candidate.sessionId === sessionId
       ? storedDiffPair
       : null
+
   const isCurrentSession = useCallback(
     () =>
       Boolean(
@@ -908,8 +907,10 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, sessionId,
     guardLive(() => {
       if (!delegation.pauseSupported) {
         setFlash('pause unsupported by runtime')
+
         return
       }
+
       if (!sessionId) {
         return
       }
@@ -1089,6 +1090,11 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, sessionId,
     ? ' · controls locked'
     : ` · x kill · X subtree${delegation.pauseSupported ? ` · p ${delegation.paused ? 'resume' : 'pause'}` : ''}`
 
+  const workspaceFooter =
+    mode === 'list'
+      ? `↑↓/jk move · g/G top/bottom · Enter/→ open detail${controlsHint} · s sort:${SORT_LABEL[sort]} · f filter:${FILTER_LABEL[filter]}${history.length > 0 ? ` · [ / ] history ${historyIndex}/${history.length}` : ''} · q close`
+      : `↑↓/jk scroll · PgUp/PgDn page · g/G top/bottom · Esc/← back to list${controlsHint} · q close`
+
   // ── Rendering ──────────────────────────────────────────────────────
 
   if (diffPair) {
@@ -1096,21 +1102,7 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, sessionId,
   }
 
   return (
-    <Box alignItems="stretch" flexDirection="column" flexGrow={1} paddingX={1} paddingY={1}>
-      <Box flexDirection="column" marginBottom={1}>
-        <Text wrap="truncate-end">
-          <Text bold color={replayMode ? t.color.border : t.color.primary}>
-            {title}
-          </Text>
-          {metaLine ? (
-            <Text color={t.color.muted}>
-              {'   '}
-              {metaLine}
-            </Text>
-          ) : null}
-        </Text>
-      </Box>
-
+    <WorkspaceFrame context={metaLine} footer={workspaceFooter} t={t} title={title}>
       {rows.length === 0 ? (
         <Box flexDirection="column" flexGrow={1}>
           <Text color={t.color.muted}>No subagents this turn. Trigger delegate_task to populate the tree.</Text>
@@ -1147,23 +1139,8 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, sessionId,
         </Box>
       )}
 
-      <Box flexDirection="column" marginTop={1}>
-        {flash ? <Text color={t.color.accent}>{flash}</Text> : null}
-
-        {mode === 'list' ? (
-          <Text color={t.color.muted}>
-            ↑↓/jk move · g/G top/bottom · Enter/→ open detail{controlsHint} · s sort:{SORT_LABEL[sort]} · f filter:
-            {FILTER_LABEL[filter]}
-            {history.length > 0 ? ` · [ / ] history ${historyIndex}/${history.length}` : ''}
-            {' · q close'}
-          </Text>
-        ) : (
-          <Text color={t.color.muted}>
-            ↑↓/jk scroll · PgUp/PgDn page · g/G top/bottom · Esc/← back to list{controlsHint} · q close
-          </Text>
-        )}
-      </Box>
-    </Box>
+      {flash ? <Text color={t.color.accent}>{flash}</Text> : null}
+    </WorkspaceFrame>
   )
 }
 

@@ -1,6 +1,7 @@
 import { Box, Text, useInput, useStdout } from '@raygent/ink'
-import { useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 
+import { emptyStateText, operationalText } from '../content/voice.js'
 import { providerDisplayNames } from '../domain/providers.js'
 import { TUI_SESSION_MODEL_FLAG } from '../domain/slash.js'
 import type { GatewayClient } from '../gatewayClient.js'
@@ -10,6 +11,7 @@ import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import type { Theme } from '../theme.js'
 
 import { OverlayHint, useOverlayKeys, windowItems } from './overlayControls.js'
+import { FocusText, OverflowRail } from './surfaces.js'
 
 const VISIBLE = 12
 const MCP_REVIEW_VISIBLE = 8
@@ -17,6 +19,17 @@ const MIN_WIDTH = 40
 const MAX_WIDTH = 90
 
 type Stage = 'preset' | 'provider' | 'model'
+
+function PickerWindow({ children, offset, t, total }: { children: ReactNode; offset: number; t: Theme; total: number }) {
+  return (
+    <Box flexDirection="row">
+      <Box flexDirection="column" flexGrow={1}>
+        {children}
+      </Box>
+      <OverflowRail offset={offset} t={t} total={total} visible={VISIBLE} />
+    </Box>
+  )
+}
 
 export const mcpTrustReviewComplete = (reviewed: number, servers: readonly string[]) => reviewed >= servers.length
 
@@ -122,6 +135,7 @@ const presetDetailFromDescriptor = (descriptor: RaygentPresetDescriptor) => {
 
 const presetAcknowledgementTextFromDescriptor = (descriptor: RaygentPresetDescriptor) => {
   const descriptions = descriptor.acknowledgement_descriptions ?? {}
+
   const lines = (descriptor.acknowledgements ?? [])
     .map(name => descriptions[name])
     .filter((line): line is string => Boolean(line?.trim()))
@@ -131,8 +145,10 @@ const presetAcknowledgementTextFromDescriptor = (descriptor: RaygentPresetDescri
 
 export const presetChoiceFromDescriptor = (descriptor: RaygentPresetDescriptor): RaygentPresetChoice => {
   const flags = descriptor.create_flags || fallbackPresetFlags(descriptor.id)
+
   const requirementBlock =
     descriptor.compatible === false ? descriptor.requirement_reason || 'requirements not satisfied' : undefined
+
   const disabledReason =
     requirementBlock ??
     (descriptor.supported === false
@@ -459,6 +475,7 @@ export function ModelPicker({
 
       if (key.pageUp) {
         setMcpReviewOffset(offset => Math.max(0, offset - MCP_REVIEW_VISIBLE))
+
         return
       }
 
@@ -468,8 +485,10 @@ export function ModelPicker({
           setReviewedMcpServers(reviewed =>
             Math.max(reviewed, Math.min(servers.length, next + MCP_REVIEW_VISIBLE))
           )
+
           return next
         })
+
         return
       }
     }
@@ -480,6 +499,7 @@ export function ModelPicker({
         : stage === 'model'
           ? models.length
           : presets.length
+
     const sel = stage === 'provider' ? providerIdx : stage === 'model' ? modelIdx : presetIdx
     const setSel = stage === 'provider' ? setProviderIdx : stage === 'model' ? setModelIdx : setPresetIdx
 
@@ -592,13 +612,15 @@ export function ModelPicker({
   })
 
   if (loading) {
-    return <Text color={t.color.muted}>loading models…</Text>
+    return <Text color={t.color.muted}>{operationalText({ kind: 'loading', target: 'model catalog' })}</Text>
   }
 
   if (err) {
     return (
       <Box flexDirection="column">
-        <Text color={t.color.label}>error: {err}</Text>
+        <Text color={t.color.label}>
+          {operationalText({ detail: err, kind: 'failed', next: 'Retry /model', target: 'Model catalog' })}
+        </Text>
         <OverlayHint t={t}>Esc/q cancel</OverlayHint>
       </Box>
     )
@@ -607,7 +629,7 @@ export function ModelPicker({
   if (!providers.length && !presetOnly) {
     return (
       <Box flexDirection="column">
-        <Text color={t.color.muted}>no providers available</Text>
+        <Text color={t.color.muted}>{emptyStateText('providers available')}</Text>
         <OverlayHint t={t}>Esc/q cancel</OverlayHint>
       </Box>
     )
@@ -644,7 +666,7 @@ export function ModelPicker({
           {filter ? `filter: ${filter}▎` : 'type to filter · ↑/↓ select'}
         </Text>
         <Text color={t.color.label} wrap="truncate-end">
-          {provider?.warning ? `warning: ${provider.warning}` : ' '}
+          {provider?.warning || ' '}
         </Text>
         <Text color={t.color.muted} wrap="truncate-end">
           {offset > 0 ? ` ↑ ${offset} more` : ' '}
@@ -652,32 +674,29 @@ export function ModelPicker({
 
         {noMatches ? (
           <Text color={t.color.muted} wrap="truncate-end">
-            no providers match
+            {emptyStateText('matching providers')}
           </Text>
         ) : (
-          Array.from({ length: VISIBLE }, (_, i) => {
-            const row = items[i]
-            const idx = offset + i
-            const p = filteredProviderRows[idx]?.provider
-            const dimmed = providerNeedsSetup(p)
+          <PickerWindow offset={offset} t={t} total={rows.length}>
+            {Array.from({ length: VISIBLE }, (_, i) => {
+              const row = items[i]
+              const idx = offset + i
+              const p = filteredProviderRows[idx]?.provider
+              const dimmed = providerNeedsSetup(p)
 
-            return row ? (
-              <Text
-                bold={providerIdx === idx}
-                color={providerIdx === idx ? t.color.accent : dimmed ? t.color.label : t.color.muted}
-                inverse={providerIdx === idx}
-                key={p?.slug ?? `row-${idx}`}
-                wrap="truncate-end"
-              >
-                {providerIdx === idx ? '▸ ' : '  '}
-                {idx + 1}. {row}
-              </Text>
-            ) : (
-              <Text color={t.color.muted} key={`pad-${i}`} wrap="truncate-end">
-                {' '}
-              </Text>
-            )
-          })
+              return row ? (
+                <FocusText focused={providerIdx === idx} key={p?.slug ?? `row-${idx}`} t={t}>
+                  <Text color={providerIdx === idx ? t.color.text : dimmed ? t.color.label : t.color.muted}>
+                    {idx + 1}. {row}
+                  </Text>
+                </FocusText>
+              ) : (
+                <Text color={t.color.muted} key={`pad-${i}`} wrap="truncate-end">
+                  {' '}
+                </Text>
+              )
+            })}
+          </PickerWindow>
         )}
 
         <Text color={t.color.muted} wrap="truncate-end">
@@ -693,9 +712,7 @@ export function ModelPicker({
   }
 
   if (stage === 'preset') {
-    const presetRows = presets.map(choice =>
-      `${choice.disabledReason ? '○ ' : '● '}${choice.label} · ${choice.disabledReason || choice.detail}`
-    )
+    const presetRows = presets.map(choice => `${choice.label} · ${choice.detail}`)
     const { items, offset } = windowItems(presetRows, presetIdx, VISIBLE)
     const selectedPreset = presets[presetIdx]
     const acknowledging = presetRequiresAcknowledgement(selectedPreset) && acknowledgingPresetId === selectedPreset?.id
@@ -736,27 +753,29 @@ export function ModelPicker({
               <Text color={t.color.label}>Review every MCP server page before Enter can grant trust.</Text>
             ) : null}
           </Box>
-        ) : Array.from({ length: VISIBLE }, (_, i) => {
-          const row = items[i]
-          const idx = offset + i
+        ) : (
+          <PickerWindow offset={offset} t={t} total={presetRows.length}>
+            {Array.from({ length: VISIBLE }, (_, i) => {
+              const row = items[i]
+              const idx = offset + i
 
-          return row ? (
-            <Text
-              bold={presetIdx === idx}
-              color={presetIdx === idx ? t.color.accent : presets[idx]?.disabledReason ? t.color.label : t.color.muted}
-              inverse={presetIdx === idx}
-              key={presets[idx]?.id ?? `preset-${idx}`}
-              wrap="truncate-end"
-            >
-              {presetIdx === idx ? '▸ ' : '  '}
-              {idx + 1}. {row}
-            </Text>
-          ) : (
-            <Text color={t.color.muted} key={`pad-${i}`} wrap="truncate-end">
-              {' '}
-            </Text>
-          )
-        })}
+              return row ? (
+                <FocusText
+                  disabledReason={presets[idx]?.disabledReason}
+                  focused={presetIdx === idx}
+                  key={presets[idx]?.id ?? `preset-${idx}`}
+                  t={t}
+                >
+                  {idx + 1}. {row}
+                </FocusText>
+              ) : (
+                <Text color={t.color.muted} key={`pad-${i}`} wrap="truncate-end">
+                  {' '}
+                </Text>
+              )
+            })}
+          </PickerWindow>
+        )}
 
         {!acknowledging ? (
           <Text color={t.color.muted} wrap="truncate-end">
@@ -797,43 +816,40 @@ export function ModelPicker({
         {filter ? `filter: ${filter}▎` : 'type to filter · ↑/↓ select'}
       </Text>
       <Text color={t.color.label} wrap="truncate-end">
-        {provider?.warning ? `warning: ${provider.warning}` : ' '}
+        {provider?.warning || ' '}
       </Text>
       <Text color={t.color.muted} wrap="truncate-end">
         {offset > 0 ? ` ↑ ${offset} more` : ' '}
       </Text>
 
-      {Array.from({ length: VISIBLE }, (_, i) => {
-        const row = items[i]
-        const idx = offset + i
+      <PickerWindow offset={offset} t={t} total={models.length}>
+        {Array.from({ length: VISIBLE }, (_, i) => {
+          const row = items[i]
+          const idx = offset + i
 
-        if (!row) {
-          return (!allModels.length || noModelMatches) && i === 0 ? (
-            <Text color={t.color.muted} key="empty" wrap="truncate-end">
-              {noModelMatches ? 'no models match filter' : 'no models listed for this provider'}
-            </Text>
-          ) : (
-            <Text color={t.color.muted} key={`pad-${i}`} wrap="truncate-end">
-              {' '}
-            </Text>
+          if (!row) {
+            return (!allModels.length || noModelMatches) && i === 0 ? (
+              <Text color={t.color.muted} key="empty" wrap="truncate-end">
+                {noModelMatches
+                  ? emptyStateText('models matching this filter')
+                  : emptyStateText('models listed for this provider')}
+              </Text>
+            ) : (
+              <Text color={t.color.muted} key={`pad-${i}`} wrap="truncate-end">
+                {' '}
+              </Text>
+            )
+          }
+
+          const prefix = row === currentModel ? '* ' : ''
+
+          return (
+            <FocusText focused={modelIdx === idx} key={`${provider?.slug ?? 'prov'}:${idx}:${row}`} t={t}>
+              {prefix}{idx + 1}. {row}
+            </FocusText>
           )
-        }
-
-        const prefix = modelIdx === idx ? '▸ ' : row === currentModel ? '* ' : '  '
-
-        return (
-          <Text
-            bold={modelIdx === idx}
-            color={modelIdx === idx ? t.color.accent : t.color.muted}
-            inverse={modelIdx === idx}
-            key={`${provider?.slug ?? 'prov'}:${idx}:${row}`}
-            wrap="truncate-end"
-          >
-            {prefix}
-            {idx + 1}. {row}
-          </Text>
-        )
-      })}
+        })}
+      </PickerWindow>
 
       <Text color={t.color.muted} wrap="truncate-end">
         {offset + VISIBLE < models.length ? ` ↓ ${models.length - offset - VISIBLE} more` : ' '}

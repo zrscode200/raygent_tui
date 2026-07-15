@@ -1,6 +1,7 @@
 import { STARTUP_IMAGE, STARTUP_QUERY } from '../config/env.js'
 import { STREAM_BATCH_MS } from '../config/timing.js'
 import { buildSetupRequiredSections, SETUP_REQUIRED_TITLE } from '../content/setup.js'
+import { liveToolText, operationalText, statusFromGateway, VOICE_STATUS } from '../content/voice.js'
 import type {
   CommandsCatalogResponse,
   ConfigFullResponse,
@@ -14,7 +15,7 @@ import type {
 import { rpcErrorMessage } from '../lib/rpc.js'
 import { topLevelSubagents } from '../lib/subagentTree.js'
 import { formatAbandonedClarify, formatToolCall, stripAnsi } from '../lib/text.js'
-import { fromSkin } from '../theme.js'
+import { themeFromSkin } from '../theme.js'
 import type { Msg, SessionInfo, SubagentProgress, SubagentStatus } from '../types.js'
 
 import {
@@ -32,18 +33,11 @@ import { getUiState, patchUiState } from './uiStore.js'
 
 const NO_PROVIDER_RE = /\bNo (?:LLM|inference) provider configured\b/i
 
-const statusFromBusy = () => (getUiState().busy ? 'running…' : 'ready')
+const statusFromBusy = () => (getUiState().busy ? VOICE_STATUS.runningTurn : VOICE_STATUS.ready)
 
 const applySkin = (s: GatewaySkin) =>
   patchUiState({
-    theme: fromSkin(
-      s.colors ?? {},
-      s.branding ?? {},
-      s.banner_logo ?? '',
-      s.banner_hero ?? '',
-      s.tool_prefix ?? '',
-      s.help_header ?? ''
-    )
+    theme: themeFromSkin(s)
   })
 
 const dropBgTask = (taskId: string) =>
@@ -336,6 +330,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       }
 
       let imageRemainder = ''
+
       if (STARTUP_IMAGE) {
         try {
           const attached = await rpc<ImageAttachResponse>('image.attach', { path: STARTUP_IMAGE, session_id: sid })
@@ -356,7 +351,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     }
 
     return {
-      model: 'workspace idle',
+      model: '',
       skills: {},
       tools: {},
       workspace_capabilities: setup.workspace_capabilities,
@@ -380,13 +375,13 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
   }
 
   const enterIdleWorkspace = () => {
-    patchUiState({ status: 'ready' })
+    patchUiState({ status: VOICE_STATUS.ready })
     refreshIdleSetupPreview()
   }
 
   const createStartupPromptSessionOrIdle = () => {
     if (STARTUP_QUERY || STARTUP_IMAGE) {
-      patchUiState({ status: 'forging session…' })
+      patchUiState({ status: VOICE_STATUS.startingSession })
       newSession()
       scheduleStartupPrompt()
 
@@ -447,13 +442,13 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       // After resumeById: it synchronously sets status to 'resuming…' on entry,
       // so override it here to keep the distinct "recovering" label visible for
       // the duration of the resume RPC (which later flips status to 'ready').
-      patchUiState({ status: 'recovering session…' })
+      patchUiState({ status: VOICE_STATUS.recoveringSession })
 
       return
     }
 
     if (STARTUP_RESUME_ID) {
-      patchUiState({ status: 'resuming…' })
+      patchUiState({ status: VOICE_STATUS.resumingSession })
       resumeById(STARTUP_RESUME_ID)
       scheduleStartupPrompt()
 
@@ -478,7 +473,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           const target = r?.session_id
 
           if (target) {
-            patchUiState({ status: 'resuming most recent…' })
+            patchUiState({ status: VOICE_STATUS.resumingRecentSession })
             resumeById(target)
             scheduleStartupPrompt()
 
@@ -494,6 +489,18 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
   }
 
   return (ev: GatewayEvent) => {
+    // Skin authority is gateway-global. During create/activate/resume the
+    // gateway publishes the new Profile descriptor before the RPC caller has
+    // installed the destination session id, so this event must precede the
+    // ordinary stale-session guard.
+    if (ev.type === 'skin.changed') {
+      if (ev.payload) {
+        applySkin(ev.payload)
+      }
+
+      return
+    }
+
     const sid = getUiState().sid
 
     if (ev.session_id && sid && ev.session_id !== sid && !ev.type.startsWith('gateway.')) {
@@ -511,20 +518,13 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         handleReady(ev.payload?.skin)
 
         return
-
-      case 'skin.changed':
-        if (ev.payload) {
-          applySkin(ev.payload)
-        }
-
-        return
       case 'session.info': {
         const info = ev.payload
 
         patchUiState(state => ({
           ...state,
           info,
-          status: state.status === 'starting agent…' ? 'ready' : state.status,
+          status: state.status === VOICE_STATUS.startingAgent ? VOICE_STATUS.ready : state.status,
           usage: info.usage ? { ...state.usage, ...info.usage } : state.usage
         }))
 
@@ -542,7 +542,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
         if (text !== undefined) {
           const value = String(text)
-          scheduleThinkingStatus(value || statusFromBusy(), ev.session_id ?? getUiState().sid)
+          scheduleThinkingStatus(VOICE_STATUS.runningTurn, ev.session_id ?? getUiState().sid)
 
           if (value) {
             turnController.recordReasoningDelta(value)
@@ -560,20 +560,20 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       case 'status.update': {
         const p = ev.payload
 
-        if (!p?.text) {
+        if (!p) {
           return
         }
 
-        if (p.kind === 'goal') {
+        if (p.kind === 'goal' && p.text) {
           sys(p.text)
 
           const brief = p.text.startsWith('✓')
-            ? '✓ goal complete'
+            ? VOICE_STATUS.goalComplete
             : p.text.startsWith('↻')
-              ? '↻ goal continuing'
+              ? VOICE_STATUS.goalContinuing
               : p.text.startsWith('⏸')
-                ? '⏸ goal paused'
-                : 'ready'
+                ? VOICE_STATUS.goalPaused
+                : VOICE_STATUS.ready
 
           setStatus(brief)
           restoreStatusAfter(6000)
@@ -581,9 +581,9 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           return
         }
 
-        setStatus(p.text)
+        setStatus(statusFromGateway(p.kind, p.text, getUiState().busy))
 
-        if (!p.kind || p.kind === 'status') {
+        if (!p.text || (p.kind !== 'activity' && p.kind !== 'compressing')) {
           return
         }
 
@@ -596,7 +596,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         // Runtime notice from the gateway. Payload is snake_case on the
         // wire and stays snake_case in UiState.notice (no mapping layer). The
         // text already carries its own glyph; turnController decides whether to
-        // show now or hold until turn end (FaceTicker wins while busy).
+        // show now or hold until turn end (live activity wins while busy).
         const p = ev.payload
 
         if (!p?.text) {
@@ -694,7 +694,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         const { cwd, python, stderr_tail: stderrTail } = ev.payload ?? {}
         const trace = python || cwd ? ` · ${String(python || '')} ${String(cwd || '')}`.trim() : ''
 
-        setStatus('gateway startup timeout')
+        setStatus(VOICE_STATUS.gatewayTimeout)
         turnController.pushActivity(`gateway startup timed out${trace} · /logs to inspect`, 'error')
 
         // Surface the most useful stderr lines inline so users can tell
@@ -720,7 +720,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       }
 
       case 'gateway.protocol_error':
-        setStatus('protocol warning')
+        setStatus(VOICE_STATUS.protocolWarning)
         restoreStatusAfter(4000)
 
         if (!turnController.protocolWarned) {
@@ -755,7 +755,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
       case 'tool.generating':
         if (ev.payload?.name) {
-          turnController.pushTrail(`drafting ${ev.payload.name}…`)
+          turnController.pushTrail(liveToolText(ev.payload.name))
         }
 
         return
@@ -812,12 +812,12 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         patchOverlayState({
           clarify: { choices: ev.payload.choices, question: ev.payload.question, requestId: ev.payload.request_id }
         })
-        setStatus('waiting for input…')
+        setStatus(VOICE_STATUS.waitingInput)
 
         return
       case 'approval.request': {
         if (enqueueApprovalRequest(approvalRequestFromPayload(ev.payload, ev.session_id))) {
-          setStatus('approval needed')
+          setStatus(VOICE_STATUS.waitingApproval)
         }
 
         return
@@ -829,7 +829,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           : false
 
         if (removed) {
-          setStatus(getOverlayState().approval ? 'approval needed' : statusFromBusy())
+          setStatus(getOverlayState().approval ? VOICE_STATUS.waitingApproval : statusFromBusy())
         }
 
         return
@@ -837,7 +837,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
       case 'sudo.request':
         patchOverlayState({ sudo: { requestId: ev.payload.request_id } })
-        setStatus('sudo password needed')
+        setStatus(VOICE_STATUS.waitingSudo)
 
         return
 
@@ -845,7 +845,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         patchOverlayState({
           secret: { envVar: ev.payload.env_var, prompt: ev.payload.prompt, requestId: ev.payload.request_id }
         })
-        setStatus('secret input needed')
+        setStatus(VOICE_STATUS.waitingSecret)
 
         return
 
@@ -989,7 +989,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           }
         }
 
-        setStatus('ready')
+        setStatus(VOICE_STATUS.ready)
 
         if (ev.payload?.usage) {
           patchUiState(state => ({ ...state, usage: { ...state.usage, ...ev.payload!.usage } }))
@@ -1008,13 +1008,18 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
           if (NO_PROVIDER_RE.test(message)) {
             panel(SETUP_REQUIRED_TITLE, buildSetupRequiredSections())
-            setStatus('setup required')
+            setStatus(VOICE_STATUS.setupRequired)
 
             return
           }
 
-          sys(`error: ${message}`)
-          setStatus('ready')
+          sys(operationalText({
+            detail: message,
+            kind: 'failed',
+            next: 'Retry or open /logs',
+            target: 'Turn'
+          }))
+          setStatus(VOICE_STATUS.ready)
         }
     }
   }

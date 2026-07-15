@@ -58,10 +58,10 @@ transcript-hydration arc:
   provider profile, model, Raygent preset/overlays, or manual runtime profile.
   Explicit operator choices always win. Invalid profiles fail visibly before
   provider resolution or Raygent session construction.
-- The intro panel shows compact Workspace Profile and Workspace Capabilities
-  summaries when profile, instruction-file, skill, or agent facts are present.
-  No profile file, no instruction files, and no enabled workspace capabilities
-  keeps the prior no-profile UI.
+- The compact identity rail keeps the active session visible without occupying
+  transcript space. `/status`, or selecting that rail, opens the on-demand
+  session inspector with Workspace Profile, Workspace Capabilities, tool, MCP,
+  model, preset, and session facts.
 - Workspaces can opt into project-local skills and agents through
   `.raygent/project.toml`. The gateway resolves bounded metadata only:
   names, descriptions, relative metadata paths, disabled reasons, and safe
@@ -159,8 +159,10 @@ transcript-hydration arc:
   provide a bounded durable "what happened" view over Raygent-owned
   runtime-event rows without exposing raw provider payloads, tool inputs/results,
   local paths, env, or secrets.
-- `/skin` lists local theme choices and `/terminal-setup` remains the local
-  keymap surface for IDE terminal multiline and undo/redo bindings.
+- `/skin` lists the gateway-owned `Auto`, `Raygent Dark`, `Raygent Light`,
+  `High Contrast`, `Profile`, and `Iris` choices. The selection persists in
+  Raygent's external TUI state root. `/terminal-setup` remains the local keymap
+  surface for IDE terminal multiline and undo/redo bindings.
 - Long-running tool hints remain in-app Activity messages. OS/system completion
   notifications are intentionally staged until there is an explicit operator
   permission path for external notification delivery.

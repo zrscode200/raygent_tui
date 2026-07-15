@@ -11,22 +11,22 @@ from __future__ import annotations
 import json
 import sys
 
-from tui_gateway.server import GatewayServer, ready_event
+from tui_gateway.server import GatewayServer
 from tui_gateway.transport import write_json
 
 _PARSE_ERROR = {"jsonrpc": "2.0", "error": {"code": -32700, "message": "parse error"}, "id": None}
 
 
 def main() -> None:
-    if not write_json(ready_event()):
-        return
-
     server = GatewayServer(
         event_sink=write_json,
         response_sink=write_json,
         async_long_handlers=True,
     )
     try:
+        if not write_json(server.ready_event()):
+            return
+
         for raw in sys.stdin:
             line = raw.strip()
             if not line:

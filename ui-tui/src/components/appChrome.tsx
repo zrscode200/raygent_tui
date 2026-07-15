@@ -1,13 +1,12 @@
-import { Box, type ScrollBoxHandle, stringWidth, Text } from '@raygent/ink'
 import { useStore } from '@nanostores/react'
-import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import { Box, type ScrollBoxHandle, stringWidth, Text } from '@raygent/ink'
+import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import unicodeSpinners from 'unicode-animations'
 
 import { $delegationState } from '../app/delegationStore.js'
 import type { IndicatorStyle, Notice } from '../app/interfaces.js'
 import { useTurnSelector } from '../app/turnStore.js'
-import { FACES } from '../content/faces.js'
-import { VERBS } from '../content/verbs.js'
+import { VOICE_STATUS } from '../content/voice.js'
 import { fmtDuration } from '../domain/messages.js'
 import { stickyPromptFromViewport } from '../domain/viewport.js'
 import { buildSubagentTree, treeTotals, widthByDepth } from '../lib/subagentTree.js'
@@ -16,13 +15,7 @@ import { useScrollbarSnapshot, useViewportSnapshot } from '../lib/viewportStore.
 import type { Theme } from '../theme.js'
 import type { Msg, SessionInfo, Usage } from '../types.js'
 
-const FACE_TICK_MS = 2500
 const HEART_COLORS = ['#ff5fa2', '#ff4d6d']
-
-// Keep verb segment width stable so status-bar content to the right doesn't
-// jitter when the ticker rotates between short/long verbs.
-export const VERB_PAD_LEN = VERBS.reduce((max, v) => Math.max(max, v.length), 0) + 1 // + ellipsis
-export const padVerb = (verb: string) => `${verb}…`.padEnd(VERB_PAD_LEN, ' ')
 
 // Compact alternates for the `emoji` and `ascii` indicator styles.
 // Each entry is a fixed-width (display-width) glyph.
@@ -36,31 +29,20 @@ const SPINNER_TICK_MS = 100
 interface IndicatorRender {
   frame: string
   intervalMs: number
-  // When false, FaceTicker hides the rotating verb and just shows the
-  // glyph + duration.  Lets `unicode` stay minimal while the other
-  // styles keep the verb-rotation flavour users associate with the
-  // running… status.
-  showVerb: boolean
 }
 
 const renderIndicator = (style: IndicatorStyle, tick: number): IndicatorRender => {
-  if (style === 'kaomoji') {
-    return { frame: FACES[tick % FACES.length] ?? '', intervalMs: FACE_TICK_MS, showVerb: true }
-  }
-
-  if (style === 'emoji') {
+  if (style === 'kaomoji' || style === 'emoji') {
     return {
       frame: OPERATOR_EMOJI_FRAMES[tick % OPERATOR_EMOJI_FRAMES.length] ?? '◆ ',
-      intervalMs: SPINNER_TICK_MS * 6,
-      showVerb: true
+      intervalMs: SPINNER_TICK_MS * 6
     }
   }
 
   if (style === 'ascii') {
     return {
       frame: ASCII_FRAMES[tick % ASCII_FRAMES.length] ?? '|',
-      intervalMs: SPINNER_TICK_MS,
-      showVerb: true
+      intervalMs: SPINNER_TICK_MS
     }
   }
 
@@ -71,20 +53,13 @@ const renderIndicator = (style: IndicatorStyle, tick: number): IndicatorRender =
   const spinner = unicodeSpinners.braille
   const frame = spinner.frames[tick % spinner.frames.length] ?? '⠋'
 
-  return { frame, intervalMs: Math.max(SPINNER_TICK_MS, spinner.interval), showVerb: false }
+  return { frame, intervalMs: Math.max(SPINNER_TICK_MS, spinner.interval) }
 }
 
-// `FACES` / `OPERATOR_EMOJI_FRAMES` are static, so measure their widest glyph
-// once at module load instead of rescanning on every status render.
-const KAOMOJI_FRAME_WIDTH = FACES.reduce((max, f) => Math.max(max, stringWidth(f)), 1)
 const EMOJI_FRAME_WIDTH = OPERATOR_EMOJI_FRAMES.reduce((max, f) => Math.max(max, stringWidth(f)), 1)
 
 const indicatorFrameWidth = (style: IndicatorStyle): number => {
-  if (style === 'kaomoji') {
-    return KAOMOJI_FRAME_WIDTH
-  }
-
-  if (style === 'emoji') {
+  if (style === 'kaomoji' || style === 'emoji') {
     return EMOJI_FRAME_WIDTH
   }
 
@@ -101,51 +76,34 @@ export const MAX_DURATION_WIDTH = Math.max(
   stringWidth(fmtDuration(99 * 3_600_000 + 59 * 60_000)) // "99h 59m"
 )
 
-// Display width to reserve for the busy indicator so its verb + elapsed-time
-// tail can't shove the model off-screen on narrow terminals. Style-aware:
-// `unicode` is a bare 1-col braille spinner with no verb, while kaomoji/emoji/
-// ascii add a fixed-width verb; any style adds a bounded elapsed-time tail.
-// Mirrors FaceTicker's `frame + verbSegment + durationSegment` layout.
+// Display width reserved for the deterministic live row so its label and
+// elapsed-time tail cannot shove the model off-screen.
 export const busyIndicatorWidth = (style: IndicatorStyle, hasDuration: boolean): number => {
-  const { showVerb } = renderIndicator(style, 0)
-  const verb = showVerb ? 1 + VERB_PAD_LEN : 0
-  // ` · ` plus the bounded clock (e.g. `59m 59s`).
+  const labelGap = indicatorFrameWidth(style) > 1 ? 0 : 1
   const duration = hasDuration ? stringWidth(' · ') + MAX_DURATION_WIDTH : 0
 
-  return indicatorFrameWidth(style) + verb + duration
+  return indicatorFrameWidth(style) + labelGap + stringWidth(VOICE_STATUS.runningTurn) + duration
 }
 
-function FaceTicker({ color, startedAt, style }: { color: string; startedAt?: null | number; style: IndicatorStyle }) {
-  const [tick, setTick] = useState(() => Math.floor(Math.random() * 1000))
-  const [verbTick, setVerbTick] = useState(() => Math.floor(Math.random() * VERBS.length))
+function ActivityTicker({ color, startedAt, style }: { color: string; startedAt?: null | number; style: IndicatorStyle }) {
+  const [tick, setTick] = useState(0)
   const [now, setNow] = useState(() => Date.now())
 
-  // Pre-compute cadence + verb-visibility for the active style so an
-  // `/indicator` switch re-arms the interval (and skips the verb timer
-  // for verb-less styles like `unicode`) without leaving the previous
-  // timer dangling.
-  const { intervalMs, showVerb } = renderIndicator(style, 0)
+  // Switching indicator styles re-arms the glyph cadence without changing
+  // the stable operational label.
+  const { intervalMs } = renderIndicator(style, 0)
 
   useEffect(() => {
     const glyph = setInterval(() => setTick(n => n + 1), intervalMs)
     const clock = setInterval(() => setNow(Date.now()), 1000)
-    // Verb timer is gated on `showVerb` — `unicode` style hides the verb
-    // entirely, so cycling `verbTick` would be an avoidable re-render.
-    const verb = showVerb ? setInterval(() => setVerbTick(n => n + 1), FACE_TICK_MS) : null
-
     return () => {
       clearInterval(glyph)
       clearInterval(clock)
-
-      if (verb !== null) {
-        clearInterval(verb)
-      }
     }
-  }, [intervalMs, showVerb])
+  }, [intervalMs])
 
   const { frame } = renderIndicator(style, tick)
-  const verb = VERBS[verbTick % VERBS.length] ?? ''
-  const verbSegment = showVerb ? ` ${padVerb(verb)}` : ''
+  const labelGap = indicatorFrameWidth(style) > 1 ? '' : ' '
   // Leading space keeps a gap between the frame and the duration when the
   // verb segment is hidden (e.g. `unicode` spinner style).  When the verb
   // IS shown, its trailing padding already provides the gap, so the extra
@@ -155,7 +113,8 @@ function FaceTicker({ color, startedAt, style }: { color: string; startedAt?: nu
   return (
     <Text color={color}>
       {frame}
-      {verbSegment}
+      {labelGap}
+      {VOICE_STATUS.runningTurn}
       {durationSegment}
     </Text>
   )
@@ -525,7 +484,7 @@ export function StatusRule({
   const modelText = modelLabel(model, modelReasoningEffort, modelFast)
 
   // A quota notice replaces the status/verb slot, but only when idle —
-  // while busy the FaceTicker always wins (R1 render priority). The notice
+  // while busy the activity ticker always wins (R1 render priority). The notice
   // text carries its own glyph; we only tint it (R1) and let it shrink (R3-M7).
   const showNotice = !busy && !!notice?.text
   // The notice slot is shrinkable (flexShrink={1}, truncate-end), so reserve
@@ -589,7 +548,7 @@ export function StatusRule({
     !budgetExceededHidden && !!bar && fits(SEP + stringWidth(`[${bar}] ${pct != null ? `${pct}%` : ''}`))
   const showDuration = !budgetExceededHidden && segs.duration && !!sessionStartedAt && fits(SEP + MAX_DURATION_WIDTH)
   // Idle clock — time since the last final agent response. Hidden while busy
-  // (the FaceTicker's elapsed tail covers the live turn) and before the first
+  // (the activity ticker's elapsed tail covers the live turn) and before the first
   // turn completes. Shares the duration breakpoint and width reservation.
   const showIdle =
     !budgetExceededHidden &&
@@ -626,7 +585,7 @@ export function StatusRule({
         <Box flexDirection="row" flexShrink={0}>
           <Text color={t.color.border}>{'─ '}</Text>
           {busy ? (
-            <FaceTicker color={statusColor} startedAt={turnStartedAt} style={indicatorStyle} />
+            <ActivityTicker color={statusColor} startedAt={turnStartedAt} style={indicatorStyle} />
           ) : showNotice ? null : (
             <Text color={statusColor} wrap="truncate-end">
               {status}
@@ -746,22 +705,6 @@ export function StatusRule({
           </Box>
         </>
       ) : null}
-    </Box>
-  )
-}
-
-export function FloatBox({ children, color }: { children: ReactNode; color: string }) {
-  return (
-    <Box
-      alignSelf="flex-start"
-      borderColor={color}
-      borderStyle="double"
-      flexDirection="column"
-      marginTop={1}
-      opaque
-      paddingX={1}
-    >
-      {children}
     </Box>
   )
 }

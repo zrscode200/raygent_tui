@@ -5,7 +5,13 @@ import {
   VERBOSE_TRAIL_MAX_CHARS,
   VERBOSE_TRAIL_MAX_LINES
 } from '../config/limits.js'
-import { VERBS } from '../content/verbs.js'
+import {
+  completedToolText,
+  isLiveToolText,
+  LEGACY_REASONING_STATUS_WORDS,
+  toolVoice,
+  VOICE_STATUS
+} from '../content/voice.js'
 import type { ThinkingMode } from '../types.js'
 
 const ESC = String.fromCharCode(27)
@@ -17,7 +23,17 @@ const ANSI_OSC_RE = new RegExp(`${ESC}\\][\\s\\S]*?(?:${BEL}|${ESC}\\\\)`, 'g')
 const ANSI_STRING_RE = new RegExp(`${ESC}[PX^_][\\s\\S]*?(?:${BEL}|${ESC}\\\\)`, 'g')
 const ANSI_NON_CSI_ESC_SEQ_RE = new RegExp(`${ESC}(?!\\[|\\]|P|X|\\^|_)[ -/]*[0-~]`, 'g')
 const ANSI_STRAY_ESC_RE = new RegExp(`${ESC}(?!\\[)[\\s\\S]?`, 'g')
-const CONTROL_RE = /[\x00-\x08\x0B\x0C\x0D\x0E-\x1A\x1C-\x1F\x7F]/g
+
+const CONTROL_CODES = [
+  ...Array.from({ length: 9 }, (_, code) => code),
+  11,
+  12,
+  ...Array.from({ length: 14 }, (_, index) => index + 13),
+  ...Array.from({ length: 4 }, (_, index) => index + 28),
+  127
+]
+
+const CONTROL_RE = new RegExp(`[${String.fromCharCode(...CONTROL_CODES)}]`, 'g')
 const WS_RE = /\s+/g
 
 export const stripAnsi = (s: string) =>
@@ -105,8 +121,8 @@ export const pasteTokenLabel = (text: string, lineCount: number) => {
     : `[[ ${preview} [${fmtK(lineCount)} lines] ]]`
 }
 
-const THINKING_STATUS_RE = new RegExp(`^(?:${VERBS.join('|')})\\.{0,3}$`, 'i')
-const THINKING_STATUS_CHUNK_RE = new RegExp(`[^A-Za-z\n]+\\s*(?:${VERBS.join('|')})\\.{0,3}\\s*`, 'giu')
+const THINKING_STATUS_RE = new RegExp(`^(?:${LEGACY_REASONING_STATUS_WORDS.join('|')})\\.{0,3}$`, 'i')
+const THINKING_STATUS_CHUNK_RE = new RegExp(`[^A-Za-z\n]+\\s*(?:${LEGACY_REASONING_STATUS_WORDS.join('|')})\\.{0,3}\\s*`, 'giu')
 
 export const cleanThinkingText = (reasoning: string) =>
   reasoning
@@ -187,12 +203,7 @@ const countNewlines = (text: string, end: number) => {
 
 export const stripTrailingPasteNewlines = (text: string) => (/[^\n]/.test(text) ? text.replace(/\n+$/, '') : text)
 
-export const toolTrailLabel = (name: string) =>
-  name
-    .split('_')
-    .filter(Boolean)
-    .map(p => p[0]!.toUpperCase() + p.slice(1))
-    .join(' ') || name
+export const toolTrailLabel = (name: string) => toolVoice(name).label
 
 export const formatToolCall = (name: string, context = '') => {
   const label = toolTrailLabel(name)
@@ -208,10 +219,11 @@ export const buildToolTrailLine = (
   note?: string,
   duration?: number
 ) => {
+  const target = compactPreview(context, 64)
   const detail = compactPreview(note ?? '', 72)
   const took = duration !== undefined ? ` (${duration.toFixed(1)}s)` : ''
 
-  return `${formatToolCall(name, context)}${took}${detail ? ` :: ${detail}` : ''} ${error ? '✗' : '✓'}`
+  return `${completedToolText(name, target)}${took}${detail ? ` :: ${detail}` : ''} ${error ? '✗' : '✓'}`
 }
 
 const verboseToolBlock = (label: string, text?: string) => {
@@ -237,12 +249,15 @@ export const buildVerboseToolTrailLine = (
   argsText?: string,
   resultText?: string
 ) => {
+  const target = compactPreview(context, 64)
+
   const detail = [verboseToolBlock('Args', argsText), verboseToolBlock(error ? 'Error' : 'Result', resultText)]
     .filter(Boolean)
     .join('\n')
+
   const took = duration !== undefined ? ` (${duration.toFixed(1)}s)` : ''
 
-  return `${formatToolCall(name, context)}${took}${detail ? ` :: ${detail}` : ''} ${error ? '✗' : '✓'}`
+  return `${completedToolText(name, target)}${took}${detail ? ` :: ${detail}` : ''} ${error ? '✗' : '✓'}`
 }
 
 export const isToolTrailResultLine = (line: string) => line.endsWith(' ✓') || line.endsWith(' ✗')
@@ -275,7 +290,8 @@ export const splitToolDuration = (call: string) => {
   return match ? { label: match[1]!, duration: match[2]! } : { label: call, duration: '' }
 }
 
-export const isTransientTrailLine = (line: string) => line.startsWith('drafting ') || line === 'analyzing tool output…'
+export const isTransientTrailLine = (line: string) =>
+  isLiveToolText(line) || line === VOICE_STATUS.analyzingToolOutput
 
 export const sameToolTrailGroup = (label: string, entry: string) =>
   entry === `${label} ✓` ||

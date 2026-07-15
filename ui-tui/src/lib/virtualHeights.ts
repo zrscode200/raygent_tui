@@ -88,7 +88,7 @@ export const estimatedMsgHeight = (
   }
 ) => {
   if (msg.kind === 'intro') {
-    return msg.info?.version ? 9 : 5
+    return 0
   }
 
   if (msg.kind === 'panel') {

@@ -5,6 +5,7 @@ import {
   STREAM_SCROLL_BATCH_MS,
   STREAM_TYPING_BATCH_MS
 } from '../config/timing.js'
+import { VOICE_STATUS } from '../content/voice.js'
 import type { SessionInterruptResponse, SubagentEventPayload } from '../gatewayTypes.js'
 import { appendToolShelfMessage, isToolShelfMessage } from '../lib/liveProgress.js'
 import { hasReasoningTag, splitReasoning } from '../lib/reasoning.js'
@@ -135,7 +136,7 @@ class TurnController {
 
   // ── Quota notice machinery (Strategy B) ───────────────────────────
   //
-  // A notice arriving mid-turn must NOT show (FaceTicker wins while busy);
+  // A notice arriving mid-turn must NOT show (live activity wins while busy);
   // it is held here, latest-wins, and applied at turn end via onTurnEnd().
   // The TTL clock starts only when the notice becomes VISIBLE (on apply),
   // never on arrival, so an 8s "restored" notice shows for its full life.
@@ -172,7 +173,7 @@ class TurnController {
   // ── Notice: arrival ──────────────────────────────────────────────────
   //
   // A `notification.show` arrived. If a turn is in flight (`busy`), the
-  // FaceTicker owns the verb slot, so we hold the notice (latest-wins) and
+  // Live activity owns the status slot, so we hold the notice (latest-wins) and
   // let onTurnEnd() apply it when the turn finishes. If idle, apply it now.
   // The Python side emits STABLE ids per notice kind (e.g. `quota.warn90`,
   // `quota.restored`), NOT unique-per-emission ids.  The id-guard in
@@ -239,7 +240,7 @@ class TurnController {
   // Invoked ONLY by the three real turn-end sites (recordMessageComplete,
   // interruptTurn, recordError) — NEVER by idle()/reset(), which would leak
   // session A's notice into session B. Applies a pending NEW notice so it
-  // appears now that FaceTicker has yielded; the TTL clock starts here, when
+  // appears now that live activity has yielded; the TTL clock starts here, when
   // the notice first becomes visible. With no pending notice this is a
   // no-op, so a standing sticky notice REappears untouched after the turn.
   private flushPendingNotice() {
@@ -333,16 +334,16 @@ class TurnController {
 
     if (opts.keepBusy) {
       // `idle()` already cleared busy; re-assert it so the drain waits for settle.
-      patchUiState({ busy: true, status: 'interrupting…' })
+      patchUiState({ busy: true, status: VOICE_STATUS.interrupting })
 
       return
     }
 
-    patchUiState({ status: 'interrupted' })
+    patchUiState({ status: VOICE_STATUS.interrupted })
 
     this.statusTimer = setTimeout(() => {
       this.statusTimer = null
-      patchUiState({ status: 'ready' })
+      patchUiState({ status: VOICE_STATUS.ready })
     }, INTERRUPT_COOLDOWN_MS)
 
     // Real turn end: surface any notice held back while busy.
@@ -776,10 +777,10 @@ class TurnController {
 
     this.activeTools = this.activeTools.filter(tool => tool.id !== toolId)
 
-    const next = this.turnTools.filter(item => !sameToolTrailGroup(label, item))
+    const next = this.turnTools.filter(item => !isTransientTrailLine(item) && !sameToolTrailGroup(label, item))
 
     if (!this.activeTools.length) {
-      next.push('analyzing tool output…')
+      next.push(VOICE_STATUS.analyzingToolOutput)
     }
 
     this.turnTools = next.slice(-TRAIL_LIMIT)
@@ -920,9 +921,11 @@ class TurnController {
     // sticky until the policy clears them. The Python `active` latch retains the key,
     // so a yielded notice won't re-fire on the next turn.
     const yieldingNoticeKey = getUiState().notice?.key
+
     if (yieldingNoticeKey === 'quota.usage' || yieldingNoticeKey === 'quota.grant_used') {
       this.clearNotice(yieldingNoticeKey)
     }
+
     patchUiState({ busy: true })
     patchTurnState({ activity: currentActivity, outcome: '', subagents: [], toolTokens: 0, tools: [], turnTrail: [] })
   }

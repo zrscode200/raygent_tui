@@ -3,6 +3,7 @@ import { memo, type ReactNode, useEffect, useMemo, useState } from 'react'
 import spinners, { type BrailleSpinnerName } from 'unicode-animations'
 
 import { THINKING_COT_MAX } from '../config/limits.js'
+import { isLiveToolText, VOICE_STATUS } from '../content/voice.js'
 import { sectionMode } from '../domain/details.js'
 import {
   buildSubagentTree,
@@ -24,8 +25,7 @@ import {
   parseToolTrailResultLine,
   pick,
   splitToolDuration,
-  thinkingPreview,
-  toolTrailLabel
+  thinkingPreview
 } from '../lib/text.js'
 import type { Theme } from '../theme.js'
 import type {
@@ -815,21 +815,19 @@ export const ToolTrail = memo(function ToolTrail({
       continue
     }
 
-    if (line.startsWith('drafting ')) {
-      const label = toolTrailLabel(line.slice(9).replace(/…$/, '').trim())
-
+    if (isLiveToolText(line)) {
       groups.push({
         color: t.color.text,
-        content: label,
-        details: [{ color: t.color.muted, content: 'drafting...', dimColor: true, key: `tr-${i}-d` }],
+        content: line,
+        details: [],
         key: `tr-${i}`,
-        label
+        label: line
       })
 
       continue
     }
 
-    if (line === 'analyzing tool output…') {
+    if (line === VOICE_STATUS.analyzingToolOutput) {
       pushDetail({
         color: t.color.muted,
         dimColor: true,

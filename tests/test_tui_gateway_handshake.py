@@ -60,6 +60,8 @@ class DispatchHandshakeTests(unittest.TestCase):
         self.assertEqual(ev["params"]["type"], "gateway.ready")
         self.assertTrue(ev["params"]["payload"]["rendering"]["assistant_complete"])
         self.assertTrue(ev["params"]["payload"]["rendering"]["message_delta"])
+        self.assertEqual(ev["params"]["payload"]["skin"]["schema_version"], 1)
+        self.assertIn(ev["params"]["payload"]["skin"]["selection"], {"auto", "high_contrast", "iris", "profile", "raygent_dark", "raygent_light"})
 
 
 class EntrySubprocessHandshakeTests(unittest.TestCase):
@@ -77,6 +79,7 @@ class EntrySubprocessHandshakeTests(unittest.TestCase):
         self.assertGreaterEqual(len(lines), 2, proc.stdout)
         ready = json.loads(lines[0])
         self.assertEqual(ready["params"]["type"], "gateway.ready")
+        self.assertEqual(ready["params"]["payload"]["skin"]["schema_version"], 1)
         pong = json.loads(lines[1])
         self.assertEqual(pong["id"], 7)
         self.assertTrue(pong["result"]["pong"])

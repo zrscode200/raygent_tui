@@ -1,6 +1,7 @@
 import { Box, Text, useInput, useStdout } from '@raygent/ink'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { emptyStateText, operationalText } from '../content/voice.js'
 import { TUI_SESSION_MODEL_FLAG } from '../domain/slash.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import type {
@@ -16,6 +17,7 @@ import type { Theme } from '../theme.js'
 
 import { ModelPicker, runtimeProfileLabelFromArg } from './modelPicker.js'
 import { windowOffset } from './overlayControls.js'
+import { OverflowRail } from './surfaces.js'
 import { TextInput } from './textInput.js'
 
 const VISIBLE = 12
@@ -193,6 +195,7 @@ export const catalogTitleText = (item: SessionListItem) => {
   const base = item.title || item.preview || '(untitled)'
   const snippet = item.search_matches?.[0]?.snippet?.trim()
   const branch = sessionIndexBranchLabel(item)
+
   const fact = sessionRuntimeFactLabel(item)
     .split(' · ')
     .filter(part => !branch || base.toLowerCase() !== branch.toLowerCase() || part !== branch)
@@ -382,6 +385,7 @@ export const draftModelNameFromArg = (value: string) => {
 
     if (DRAFT_MODEL_VALUE_FLAGS.has(part)) {
       i++
+
       continue
     }
 
@@ -464,6 +468,7 @@ function OrchestratorHintText({ segments, t }: OrchestratorHintTextProps) {
 
 export function ActiveSessionSwitcher({
   currentSessionId,
+  embedded = false,
   gw,
   onCancel,
   onClose,
@@ -538,6 +543,7 @@ export function ActiveSessionSwitcher({
               })
             : Promise.resolve(null)
         ])
+
         const r = liveRes.status === 'fulfilled' ? asRpcResult<SessionActiveListResponse>(liveRes.value) : null
 
         if (!r) {
@@ -749,6 +755,7 @@ export function ActiveSessionSwitcher({
       if (kind === 'history') {
         const row = history[index - 1 - items.length]
         setSel(clamped)
+
         if (row) {
           if (row.recoverable === false) {
             setErr(catalogRecoveryUnavailableMessage(row))
@@ -895,15 +902,15 @@ export function ActiveSessionSwitcher({
           setDraftModel(draftModelArgFromPickerValue(value))
           setPickingModel(false)
         }}
-        sessionPresets
         sessionId={currentSessionId}
+        sessionPresets
         t={t}
       />
     )
   }
 
   if (loading) {
-    return <Text color={t.color.muted}>loading sessions…</Text>
+    return <Text color={t.color.muted}>{operationalText({ kind: 'loading', target: 'session catalog' })}</Text>
   }
 
   // The "+ new" row (sel 0) is pinned at the top so it's always visible; the
@@ -921,10 +928,14 @@ export function ActiveSessionSwitcher({
 
   return (
     <Box flexDirection="column" width={width}>
-      <Text bold color={t.color.accent}>
-        Sessions
-      </Text>
-      <Text color={t.color.muted}>{sessionsCountLabel(items.length, history.length)}</Text>
+      {!embedded ? (
+        <>
+          <Text bold color={t.color.accent}>
+            Sessions
+          </Text>
+          <Text color={t.color.muted}>{sessionsCountLabel(items.length, history.length)}</Text>
+        </>
+      ) : null}
 
       {searching ? (
         <Box>
@@ -937,7 +948,11 @@ export function ActiveSessionSwitcher({
         </Text>
       ) : null}
 
-      {err && <Text color={t.color.label}>error: {err}</Text>}
+      {err && (
+        <Text color={t.color.label}>
+          {operationalText({ detail: err, kind: 'failed', next: 'Retry /sessions', target: 'Session catalog' })}
+        </Text>
+      )}
 
       <Box
         backgroundColor={newRowStyle?.backgroundColor}
@@ -946,7 +961,7 @@ export function ActiveSessionSwitcher({
         width="100%"
       >
         <Text bold={newSelectedRow} color={newRowTextColor ?? t.color.muted}>
-          {newSelectedRow ? '▸ ' : '  '}
+          {newSelectedRow ? `${t.glyph.focus} ` : '  '}
         </Text>
 
         <Box {...fixedSessionColumnStyle()} width={5}>
@@ -980,10 +995,13 @@ export function ActiveSessionSwitcher({
         </Box>
       </Box>
 
-      {offset > 0 && <Text color={t.color.muted}> ↑ {offset} more</Text>}
-      {!listLen && <Text color={t.color.muted}>no other sessions — Enter on +new to start one</Text>}
+      {!listLen && (
+        <Text color={t.color.muted}>{emptyStateText('other sessions')} · Enter on +new to start one</Text>
+      )}
 
-      {visibleRows.map(i => {
+      <Box flexDirection="row">
+        <Box flexDirection="column" flexGrow={1}>
+          {visibleRows.map(i => {
         const selected = sel === i
         const selectedStyle = selected ? selectedSessionRowStyle(t) : null
         const rowTextColor = selectedStyle?.color
@@ -993,6 +1011,7 @@ export function ActiveSessionSwitcher({
           const h = history[i - 1 - items.length]!
           const pendingDelete = confirmDelete === h.id
           const sessionLabel = h.session_key || h.id
+
           const title = pendingDelete
             ? 'press d again to delete'
             : deleting && selected
@@ -1008,7 +1027,7 @@ export function ActiveSessionSwitcher({
               width="100%"
             >
               <Text bold={selected} color={rowTextColor ?? t.color.muted}>
-                {selected ? '▸ ' : '  '}
+                {selected ? `${t.glyph.focus} ` : '  '}
               </Text>
 
               <Box {...fixedSessionColumnStyle()} width={5}>
@@ -1062,7 +1081,7 @@ export function ActiveSessionSwitcher({
             width="100%"
           >
             <Text bold={selected} color={rowTextColor ?? t.color.muted}>
-              {selected ? '▸ ' : '  '}
+              {selected ? `${t.glyph.focus} ` : '  '}
             </Text>
 
             <Box {...fixedSessionColumnStyle()} width={5}>
@@ -1106,9 +1125,10 @@ export function ActiveSessionSwitcher({
             </Box>
           </Box>
         )
-      })}
-
-      {offset + VISIBLE < listLen && <Text color={t.color.muted}> ↓ {listLen - offset - VISIBLE} more</Text>}
+          })}
+        </Box>
+        <OverflowRail offset={offset} t={t} total={listLen} visible={Math.max(1, visibleCount)} />
+      </Box>
 
       {newSelected ? (
         <>
@@ -1149,6 +1169,7 @@ interface OrchestratorHintTextProps {
 
 interface ActiveSessionSwitcherProps {
   currentSessionId: null | string
+  embedded?: boolean
   gw: GatewayClient
   onCancel: () => void
   onClose: (id: string) => Promise<null | SessionCloseResponse>

@@ -1,47 +1,14 @@
-import { PassThrough } from 'stream'
-
-import { renderSync } from '@raygent/ink'
-import React from 'react'
 import { describe, expect, it } from 'vitest'
 
 import {
   presetCapabilityLines,
   presetDisplayName,
   presetToolFallbackLines,
-  SessionPanel,
+  sessionInfoSections,
   workspaceCapabilityLines,
   workspaceProfileLines
-} from '../components/branding.js'
-import { DEFAULT_THEME } from '../theme.js'
+} from '../domain/sessionInspector.js'
 import type { McpServerStatus, SessionInfo } from '../types.js'
-
-// Invariant under test: the TUI banner's MCP headline counts *connected*
-// servers, never configured-but-disabled ones. This mirrors the classic CLI
-// banner (`mcp_connected = sum(1 for s in mcp_status if s["connected"])` in
-// raygent_cli/banner.py) and the "connected" label on the MCP collapse toggle.
-//
-// Regression: branding.tsx used the raw `info.mcp_servers.length`, so a
-// disabled `linear` server alongside a connected `nous-support` server made
-// the TUI report "2 MCP" while the classic CLI correctly reported "1 MCP".
-
-const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
-
-const makeStreams = (columns = 100) => {
-  const stdout = new PassThrough()
-  const stdin = new PassThrough()
-  const stderr = new PassThrough()
-
-  Object.assign(stdout, { columns, isTTY: false, rows: 40 })
-  Object.assign(stdin, { isTTY: false })
-  Object.assign(stderr, { isTTY: false })
-
-  let captured = ''
-  stdout.on('data', chunk => {
-    captured += chunk.toString()
-  })
-
-  return { capture: () => captured, stderr, stdin, stdout }
-}
 
 const mcp = (over: Partial<McpServerStatus> & Pick<McpServerStatus, 'name'>): McpServerStatus => ({
   connected: false,
@@ -57,54 +24,42 @@ const baseInfo = (mcp_servers: McpServerStatus[]): SessionInfo => ({
   tools: { file: ['read_file', 'write_file'] }
 })
 
-async function renderFooter(info: SessionInfo): Promise<string> {
-  const streams = makeStreams()
+const inspectorText = (info: SessionInfo) =>
+  sessionInfoSections(info, 'test')
+    .flatMap(section => [
+      section.title ?? '',
+      ...(section.rows ?? []).map(([key, value]) => `${key}: ${value}`),
+      ...(section.items ?? []),
+      section.text ?? ''
+    ])
+    .filter(Boolean)
+    .join('\n')
 
-  const instance = renderSync(React.createElement(SessionPanel, { info, sid: 'test', t: DEFAULT_THEME }), {
-    patchConsole: false,
-    stderr: streams.stderr as NodeJS.WriteStream,
-    stdin: streams.stdin as NodeJS.ReadStream,
-    stdout: streams.stdout as NodeJS.WriteStream
-  })
-
-  try {
-    await delay(20)
-
-    // Strip ANSI so we can assert on the rendered text content.
-    // eslint-disable-next-line no-control-regex
-    return streams.capture().replace(/\u001b\[[0-9;]*m/g, '')
-  } finally {
-    instance.unmount()
-    instance.cleanup()
-  }
-}
-
-describe('branding MCP headline count', () => {
-  it('counts only connected servers, not configured-but-disabled ones', async () => {
-    const frame = await renderFooter(
+describe('session inspector MCP truth', () => {
+  it('distinguishes connected and disabled servers', () => {
+    const frame = inspectorText(
       baseInfo([
         mcp({ connected: true, name: 'nous-support', status: 'connected', tools: 6 }),
         mcp({ connected: false, disabled: true, name: 'linear', status: 'disabled' })
       ])
     )
 
-    // One connected server → "1 MCP", never "2 MCP".
-    expect(frame).toContain('1 MCP')
-    expect(frame).not.toContain('2 MCP')
+    expect(frame).toContain('MCP Servers')
+    expect(frame).toContain('nous-support: 6 tools connected · http')
+    expect(frame).toContain('linear: disabled · http')
   })
 
-  it('drops the MCP segment entirely when no server is connected', async () => {
-    const frame = await renderFooter(
+  it('keeps configured-but-disabled servers visible', () => {
+    const frame = inspectorText(
       baseInfo([mcp({ connected: false, disabled: true, name: 'linear', status: 'disabled' })])
     )
 
-    // Matches the classic CLI, which only appends "· N MCP" when N > 0.
-    expect(frame).not.toContain('MCP servers')
-    expect(frame).not.toMatch(/\d MCP\b/)
+    expect(frame).toContain('MCP Servers')
+    expect(frame).toContain('linear: disabled · http')
   })
 
-  it('counts every connected server when several are connected', async () => {
-    const frame = await renderFooter(
+  it('reports every configured server independently', () => {
+    const frame = inspectorText(
       baseInfo([
         mcp({ connected: true, name: 'alpha', status: 'connected' }),
         mcp({ connected: true, name: 'beta', status: 'connected' }),
@@ -112,13 +67,14 @@ describe('branding MCP headline count', () => {
       ])
     )
 
-    expect(frame).toContain('2 MCP')
-    expect(frame).not.toContain('3 MCP')
+    expect(frame).toContain('alpha: 0 tools connected · http')
+    expect(frame).toContain('beta: 0 tools connected · http')
+    expect(frame).toContain('gamma: disabled · http')
   })
 })
 
 describe('branding Raygent preset summary', () => {
-  it('summarizes durable session capability truth in the intro panel', async () => {
+  it('summarizes durable session capability truth in the inspector', () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
@@ -130,19 +86,19 @@ describe('branding Raygent preset summary', () => {
       }
     } satisfies SessionInfo
 
-    const frame = await renderFooter(info)
+    const frame = inspectorText(info)
 
     expect(presetDisplayName(info.runtime_profile.preset)).toBe('Durable session')
     expect(presetCapabilityLines(info)).toContain('active: no tools · no project context')
     expect(presetCapabilityLines(info)).toContain('capabilities: transcripts · artifacts · compaction · session index')
-    expect(frame).toContain('Raygent Preset')
+    expect(frame).toContain('Runtime Profile')
     expect(frame).toContain('Durable session')
     expect(frame).toContain('capabilities: transcripts')
     expect(frame).toContain('file: read_file')
     expect(frame).not.toContain('concrete tool inventory is not exposed yet')
   })
 
-  it('summarizes developer read-only floor distinctly from no tools', async () => {
+  it('summarizes developer read-only floor distinctly from no tools', () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
@@ -153,14 +109,14 @@ describe('branding Raygent preset summary', () => {
       }
     } satisfies SessionInfo
 
-    const frame = await renderFooter(info)
+    const frame = inspectorText(info)
 
     expect(presetCapabilityLines(info)).toContain('active: read-only tools · project context')
     expect(frame).toContain('Developer')
     expect(frame).toContain('active: read-only tools')
   })
 
-  it('does not expose raw developer acknowledgement field names', async () => {
+  it('does not expose raw developer acknowledgement field names', () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
@@ -177,7 +133,7 @@ describe('branding Raygent preset summary', () => {
       }
     } satisfies SessionInfo
 
-    const frame = await renderFooter(info)
+    const frame = inspectorText(info)
 
     expect(presetCapabilityLines(info)).toContain(
       'safety: explicit acknowledgements supplied'
@@ -188,7 +144,7 @@ describe('branding Raygent preset summary', () => {
     expect(frame).not.toContain('allow_full_developer')
   })
 
-  it('shows no-tool preset truth when concrete tool inventory is empty', async () => {
+  it('shows no-tool preset truth when concrete tool inventory is empty', () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
@@ -200,17 +156,17 @@ describe('branding Raygent preset summary', () => {
       tools: {}
     } satisfies SessionInfo
 
-    const frame = await renderFooter(info)
+    const frame = inspectorText(info)
 
     expect(presetToolFallbackLines(info)).toContain('preset: no tools enabled')
     expect(frame).toContain('Chat')
     expect(frame).toContain('preset: no tools enabled')
     expect(frame).toContain('context: no project context')
-    expect(frame).toContain('0 tools')
+    expect(frame).not.toContain('effective tool inventory pending')
     expect(frame).not.toContain('concrete tool inventory is not exposed yet')
   })
 
-  it('shows preset tool profile when concrete tool inventory is pending', async () => {
+  it('shows preset tool profile when concrete tool inventory is pending', () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
@@ -231,19 +187,18 @@ describe('branding Raygent preset summary', () => {
       tools: {}
     } satisfies SessionInfo
 
-    const frame = await renderFooter(info)
+    const frame = inspectorText(info)
 
     expect(presetToolFallbackLines(info)).toContain('preset tool profile: project tools')
     expect(frame).toContain('Developer')
     expect(frame).toContain('preset tool profile: project tools')
     expect(frame).toContain('effective tool inventory pending')
-    expect(frame).toContain('tools pending')
     expect(frame).toContain('capabilities: project tools')
     expect(frame).not.toContain('allow_shell')
     expect(frame).not.toContain('0 tools')
   })
 
-  it('shows the authoritative runtime count when displayed names are bounded', async () => {
+  it('shows the authoritative runtime count when displayed names are bounded', () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
@@ -264,7 +219,7 @@ describe('branding Raygent preset summary', () => {
       }
     } satisfies SessionInfo
 
-    const frame = await renderFooter(info)
+    const frame = inspectorText(info)
 
     expect(frame).toContain('runtime:')
     expect(frame).toContain('Read')
@@ -273,7 +228,7 @@ describe('branding Raygent preset summary', () => {
     expect(frame).not.toContain('effective tool inventory pending')
   })
 
-  it('shows fallback-catalog warnings in active tool chrome', async () => {
+  it('shows fallback-catalog warnings in the inspector', () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
@@ -292,18 +247,16 @@ describe('branding Raygent preset summary', () => {
       tools: { runtime: ['Read'] }
     } satisfies SessionInfo
 
-    const frame = await renderFooter(info)
+    const frame = inspectorText(info)
 
-    expect(frame).toContain('warning:')
     expect(frame).toContain('fallback catalog used for this turn')
 
-    const noRowsFrame = await renderFooter({ ...info, tools: {} })
+    const noRowsFrame = inspectorText({ ...info, tools: {} })
 
-    expect(noRowsFrame).toContain('warning:')
     expect(noRowsFrame).toContain('fallback catalog used for this turn')
   })
 
-  it('renders a readable fallback for future preset ids', async () => {
+  it('renders a readable fallback for future preset ids', () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
@@ -315,7 +268,7 @@ describe('branding Raygent preset summary', () => {
       tools: {}
     } satisfies SessionInfo
 
-    const frame = await renderFooter(info)
+    const frame = inspectorText(info)
 
     expect(presetDisplayName(info.runtime_profile.preset)).toBe('Personal Writer')
     expect(frame).toContain('Personal Writer')
@@ -325,7 +278,7 @@ describe('branding Raygent preset summary', () => {
 })
 
 describe('branding workspace profile summary', () => {
-  it('renders safe workspace profile facts in the intro panel', async () => {
+  it('renders safe workspace profile facts in the inspector', () => {
     const info = {
       ...baseInfo([]),
       workspace_profile: {
@@ -341,7 +294,7 @@ describe('branding workspace profile summary', () => {
       }
     } satisfies SessionInfo
 
-    const frame = await renderFooter(info)
+    const frame = inspectorText(info)
 
     expect(workspaceProfileLines(info)).toContain('config: detected')
     expect(workspaceProfileLines(info)).toContain('profile: Clean Space')
@@ -353,7 +306,7 @@ describe('branding workspace profile summary', () => {
     expect(frame).toContain('provider deepseek')
   })
 
-  it('keeps the no-profile intro clean when nothing was detected', async () => {
+  it('keeps the no-profile inspector clean when nothing was detected', () => {
     const info = {
       ...baseInfo([]),
       workspace_profile: {
@@ -363,13 +316,13 @@ describe('branding workspace profile summary', () => {
       }
     } satisfies SessionInfo
 
-    const frame = await renderFooter(info)
+    const frame = inspectorText(info)
 
     expect(workspaceProfileLines(info)).toEqual([])
     expect(frame).not.toContain('Workspace Profile')
   })
 
-  it('renders invalid profile diagnostics without secret text', async () => {
+  it('renders invalid profile diagnostics without secret text', () => {
     const info = {
       ...baseInfo([]),
       workspace_profile: {
@@ -383,7 +336,7 @@ describe('branding workspace profile summary', () => {
       }
     } satisfies SessionInfo
 
-    const frame = await renderFooter(info)
+    const frame = inspectorText(info)
 
     expect(workspaceProfileLines(info)).toContain('status: invalid')
     expect(workspaceProfileLines(info)).toContain('error: session.api_key looks like a secret value')
@@ -394,7 +347,7 @@ describe('branding workspace profile summary', () => {
 })
 
 describe('branding workspace capability summary', () => {
-  it('renders workspace skill and no-tool agent facts without raw paths', async () => {
+  it('renders workspace skill and no-tool agent facts without raw paths', () => {
     const info = {
       ...baseInfo([]),
       runtime_profile: {
@@ -440,7 +393,7 @@ describe('branding workspace capability summary', () => {
       }
     } satisfies SessionInfo
 
-    const frame = await renderFooter(info)
+    const frame = inspectorText(info)
     const lines = workspaceCapabilityLines(info)
 
     expect(lines).toContain('skills: 1 skill command · 1 disabled')

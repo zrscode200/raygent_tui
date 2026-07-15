@@ -1,6 +1,7 @@
+import { PassThrough } from 'stream'
+
 import { renderSync } from '@raygent/ink'
 import React from 'react'
-import { PassThrough } from 'stream'
 import { describe, expect, it } from 'vitest'
 
 import { MessageLine } from '../components/messageLine.js'
@@ -23,7 +24,7 @@ describe('toTranscriptMessages', () => {
       ['assistant', 'first answer'],
       ['user', 'second prompt']
     ])
-    expect(toTranscriptMessages(rows)[1]?.tools?.[0]).toContain('Search Files')
+    expect(toTranscriptMessages(rows)[1]?.tools?.[0]).toContain('Searched repo')
     expect(toTranscriptMessages(rows)[1]?.assistantOrdinal).toBe(7)
   })
 })

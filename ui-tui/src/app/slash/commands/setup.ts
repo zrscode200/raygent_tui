@@ -12,7 +12,6 @@ export const setupCommands: SlashCommand[] = [
       void runExternalSetup({
         args: ['setup', ...arg.split(/\s+/).filter(Boolean)],
         ctx,
-        done: 'setup complete — starting session…',
         launcher: launchRaygentCommand,
         suspend: withInkSuspended
       })

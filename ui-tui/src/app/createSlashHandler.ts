@@ -1,3 +1,4 @@
+import { operationalText } from '../content/voice.js'
 import { parseSlashCommand } from '../domain/slash.js'
 import type { SlashExecResponse } from '../gatewayTypes.js'
 import { asCommandDispatch, rpcErrorMessage } from '../lib/rpc.js'
@@ -31,7 +32,12 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
 
     const guardedErr = (e: unknown) => {
       if (!stale()) {
-        sys(`error: ${rpcErrorMessage(e)}`)
+        sys(operationalText({
+          detail: rpcErrorMessage(e),
+          kind: 'failed',
+          next: 'Retry the command',
+          target: `/${parsed.name}`
+        }))
       }
     }
 
@@ -78,7 +84,12 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
       const d = asCommandDispatch(raw)
 
       if (!d) {
-        return sys('error: invalid response: command.dispatch')
+        return sys(operationalText({
+          detail: 'Invalid command.dispatch response',
+          kind: 'failed',
+          next: 'Retry or open /logs',
+          target: `/${parsed.name}`
+        }))
       }
 
       if (d.type === 'exec' || d.type === 'plugin') {
@@ -90,16 +101,31 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
       }
 
       if (d.type === 'skill') {
-        sys(`⚡ loading skill: ${d.name}`)
+        sys(operationalText({ kind: 'loading', target: `skill ${d.name}` }))
 
-        return d.message?.trim() ? send(d.message) : sys(`/${parsed.name}: skill payload missing message`)
+        return d.message?.trim()
+          ? send(d.message)
+          : sys(operationalText({
+              detail: 'Skill payload did not include a message',
+              kind: 'failed',
+              next: 'Retry or open /logs',
+              target: `/${parsed.name}`
+            }))
       }
 
       if (d.type === 'send') {
         if (d.notice?.trim()) {
           sys(d.notice)
         }
-        return d.message?.trim() ? send(d.message) : sys(`/${parsed.name}: empty message`)
+
+        return d.message?.trim()
+          ? send(d.message)
+          : sys(operationalText({
+              detail: 'Command returned an empty message',
+              kind: 'failed',
+              next: 'Retry or open /logs',
+              target: `/${parsed.name}`
+            }))
       }
 
       if (d.type === 'prefill') {
@@ -109,6 +135,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
         if (d.notice?.trim()) {
           sys(d.notice)
         }
+
         if (d.message) {
           ctx.composer.setInput(d.message)
         }
@@ -126,7 +153,11 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
         }
 
         const body = r?.output || `/${parsed.name}: no output`
-        const text = r?.warning ? `warning: ${r.warning}\n${body}` : body
+
+        const text = r?.warning
+          ? `${operationalText({ detail: r.warning, kind: 'attention', target: `/${parsed.name}` })}\n${body}`
+          : body
+
         const long = text.length > 180 || text.split('\n').filter(Boolean).length > 2
 
         long ? page(text, parsed.name[0]!.toUpperCase() + parsed.name.slice(1)) : sys(text)

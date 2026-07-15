@@ -30,6 +30,7 @@ from tui_gateway.rendering_events import (
 )
 from tui_gateway.permissions import GatewayPermissionBridge
 from tui_gateway.session import GatewaySessionBusyError, GatewaySessionManager
+from tui_gateway.skins import SkinService
 from tui_gateway.workspace_capabilities import (
     WorkspaceCapabilities,
     WorkspaceSkillSummary,
@@ -133,8 +134,17 @@ def event_frame(
     return {"jsonrpc": "2.0", "method": "event", "params": params}
 
 
-def ready_event() -> dict[str, Any]:
+def _default_workspace_cwd() -> str:
+    for key in ("RAYGENT_TUI_WORKSPACE_CWD", "RAYGENT_CWD"):
+        value = os.environ.get(key)
+        if value and value.strip():
+            return value.strip()
+    return os.getcwd()
+
+
+def ready_event(*, skin_service: SkinService | None = None) -> dict[str, Any]:
     """The first frame the gateway emits, mirroring the UI's expected shape."""
+    service = skin_service or SkinService(_default_workspace_cwd())
     return event_frame(
         "gateway.ready",
         {
@@ -143,6 +153,7 @@ def ready_event() -> dict[str, Any]:
             "version": GATEWAY_VERSION,
             "capabilities": CORE_CHAT_CAPABILITIES,
             "rendering": rendering_capabilities_payload(),
+            "skin": service.descriptor(),
         },
     )
 
@@ -534,6 +545,7 @@ class GatewayServer:
         response_sink: GatewayResponseSink | None = None,
         permission_bridge: GatewayPermissionBridge | None = None,
         session_manager: GatewaySessionManager | None = None,
+        skin_service: SkinService | None = None,
         async_long_handlers: bool = False,
         executor: concurrent.futures.Executor | None = None,
     ) -> None:
@@ -545,6 +557,7 @@ class GatewayServer:
         self._session_manager = session_manager or GatewaySessionManager(
             permission_handler=self._permission_bridge,
         )
+        self._skin_service = skin_service or SkinService(_default_workspace_cwd())
         self._async_long_handlers = async_long_handlers
         self._executor = (
             executor
@@ -557,6 +570,9 @@ class GatewayServer:
             else None
         )
         self._owns_executor = executor is None and self._executor is not None
+
+    def ready_event(self) -> dict[str, Any]:
+        return ready_event(skin_service=self._skin_service)
 
     def dispatch(self, req: Any) -> Optional[dict[str, Any]]:
         """Handle one parsed JSON-RPC request.
@@ -657,12 +673,18 @@ class GatewayServer:
             return self._session_manager.setup_status()
 
         if method == "config.get":
+            if params.get("key") == "skin":
+                return self._skin_service.get()
             return _config_get(params)
 
         if method == "config.set":
             key = params.get("key")
             if key == "model":
                 return self._session_manager.set_model(params)
+            if key == "skin":
+                response = self._skin_service.set_selection(params.get("value"))
+                self._emit("skin.changed", response["skin"])
+                return response
             return _config_set(params)
 
         if method == "commands.catalog":
@@ -695,6 +717,7 @@ class GatewayServer:
         if method == "session.create":
             record = self._session_manager.create_session(params)
             payload = record.info.payload()
+            self._refresh_profile_skin(payload, session_id=record.session_id)
             self._emit("session.info", payload, session_id=record.session_id)
             response: dict[str, Any] = {"session_id": record.session_id, "info": payload}
             if record.catalog_warnings:
@@ -710,9 +733,14 @@ class GatewayServer:
             )
 
         if method == "session.activate":
-            return self._with_pending_approvals(
+            response = self._with_pending_approvals(
                 self._session_manager.activate(params)
             )
+            self._refresh_profile_skin(
+                response.get("info"),
+                session_id=str(response.get("session_id") or ""),
+            )
+            return response
 
         if method == "session.list":
             return self._session_manager.list_sessions(params)
@@ -724,9 +752,14 @@ class GatewayServer:
             return self._session_manager.most_recent(params)
 
         if method == "session.resume":
-            return self._with_pending_approvals(
+            response = self._with_pending_approvals(
                 self._session_manager.resume(params)
             )
+            self._refresh_profile_skin(
+                response.get("info"),
+                session_id=str(response.get("session_id") or ""),
+            )
+            return response
 
         if method == "session.delete":
             return self._session_manager.delete(params)
@@ -874,6 +907,19 @@ class GatewayServer:
         if self._event_sink is not None:
             self._event_sink(event_frame(event_type, payload, session_id=session_id))
 
+    def _refresh_profile_skin(self, info: object, *, session_id: str) -> None:
+        if not isinstance(info, Mapping):
+            return
+        runtime_profile = info.get("runtime_profile")
+        preset = (
+            runtime_profile.get("preset")
+            if isinstance(runtime_profile, Mapping)
+            else None
+        )
+        descriptor = self._skin_service.set_preset(preset)
+        if descriptor is not None:
+            self._emit("skin.changed", descriptor, session_id=session_id or None)
+
     def _with_pending_approvals(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         response = dict(payload)
         session_id = str(response.get("session_id") or "")
@@ -973,7 +1019,6 @@ def _config_get(params: Mapping[str, Any]) -> dict[str, Any]:
                     "tui_compact": True,
                     "tui_mouse": True,
                     "tui_status_indicator": "dots",
-                    "tui_statusbar": "bottom",
                 },
                 "paste_collapse_char_threshold": 4000,
                 "paste_collapse_threshold": 8,
@@ -989,7 +1034,6 @@ def _config_get(params: Mapping[str, Any]) -> dict[str, Any]:
         "fast": "off",
         "indicator": "dots",
         "reasoning": "off",
-        "skin": "default",
     }
     value = value_map.get(key, "")
     return {"display": value, "value": value}
@@ -1012,11 +1056,7 @@ def _workspace_cwd(params: Mapping[str, Any]) -> str:
     raw = params.get("cwd")
     if isinstance(raw, str) and raw.strip():
         return raw.strip()
-    for key in ("RAYGENT_TUI_WORKSPACE_CWD", "RAYGENT_CWD"):
-        value = os.environ.get(key)
-        if value and value.strip():
-            return value.strip()
-    return os.getcwd()
+    return _default_workspace_cwd()
 
 
 def _commands_catalog(params: Mapping[str, Any]) -> dict[str, Any]:

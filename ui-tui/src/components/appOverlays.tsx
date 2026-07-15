@@ -1,5 +1,5 @@
-import { Box, Text } from '@raygent/ink'
 import { useStore } from '@nanostores/react'
+import { Box, Text } from '@raygent/ink'
 
 import { useGateway } from '../app/gatewayContext.js'
 import type { AppOverlaysProps } from '../app/interfaces.js'
@@ -7,11 +7,10 @@ import { $overlayState, activeFloatingOverlayKind, patchOverlayState } from '../
 import { $uiSessionId, $uiTheme } from '../app/uiStore.js'
 
 import { ActiveSessionSwitcher } from './activeSessionSwitcher.js'
-import { FloatBox } from './appChrome.js'
 import { MaskedPrompt } from './maskedPrompt.js'
 import { ModelPicker } from './modelPicker.js'
-import { OverlayHint } from './overlayControls.js'
 import { ApprovalPrompt, ClarifyPrompt, ConfirmPrompt } from './prompts.js'
+import { ModalFrame, OverflowRail, PopoverFrame } from './surfaces.js'
 
 const COMPLETION_WINDOW = 16
 
@@ -135,9 +134,10 @@ export function FloatingOverlays({
   return (
     <Box alignItems="flex-start" flexDirection="column" marginBottom={1}>
       {activeFloating === 'sessions' && (
-        <FloatBox color={theme.color.border}>
+        <ModalFrame context="Live and recoverable sessions" t={theme} title="Sessions">
           <ActiveSessionSwitcher
             currentSessionId={sid}
+            embedded
             gw={gw}
             onCancel={() => patchOverlayState({ sessions: false })}
             onClose={onActiveSessionClose}
@@ -147,11 +147,11 @@ export function FloatingOverlays({
             onSelect={onActiveSessionSelect}
             t={theme}
           />
-        </FloatBox>
+        </ModalFrame>
       )}
 
       {activeFloating === 'modelPicker' && (
-        <FloatBox color={theme.color.border}>
+        <ModalFrame context="Session-scoped runtime selection" t={theme} title="Runtime selection">
           <ModelPicker
             gw={gw}
             onCancel={() => patchOverlayState({ modelPicker: false })}
@@ -160,54 +160,55 @@ export function FloatingOverlays({
             sessionId={sid}
             t={theme}
           />
-        </FloatBox>
+        </ModalFrame>
       )}
 
       {activeFloating === 'pager' && overlay.pager && (
-        <FloatBox color={theme.color.border}>
-          <Box flexDirection="column" paddingX={1} paddingY={1}>
-            {overlay.pager.title && (
-              <Box justifyContent="center" marginBottom={1}>
-                <Text bold color={theme.color.primary}>
-                  {overlay.pager.title}
-                </Text>
-              </Box>
-            )}
-
-            {overlay.pager.lines.slice(overlay.pager.offset, overlay.pager.offset + pagerPageSize).map((line, i) => (
-              <Text key={i}>{line}</Text>
-            ))}
-
-            <Box marginTop={1}>
-              <OverlayHint t={theme}>
-                {overlay.pager.offset + pagerPageSize < overlay.pager.lines.length
-                  ? `↑↓/jk line · Enter/Space/PgDn page · b/PgUp back · g/G top/bottom · Esc/q close (${Math.min(overlay.pager.offset + pagerPageSize, overlay.pager.lines.length)}/${overlay.pager.lines.length})`
-                  : `end · ↑↓/jk · b/PgUp back · g top · Esc/q close (${overlay.pager.lines.length} lines)`}
-              </OverlayHint>
+        <ModalFrame
+          footer={
+            overlay.pager.offset + pagerPageSize < overlay.pager.lines.length
+              ? `↑↓/jk line · Enter/Space/PgDn page · b/PgUp back · g/G top/bottom · Esc/q close (${Math.min(overlay.pager.offset + pagerPageSize, overlay.pager.lines.length)}/${overlay.pager.lines.length})`
+              : `end · ↑↓/jk · b/PgUp back · g top · Esc/q close (${overlay.pager.lines.length} lines)`
+          }
+          t={theme}
+          title={overlay.pager.title || 'Details'}
+        >
+          <Box flexDirection="row">
+            <Box flexDirection="column" flexGrow={1}>
+              {overlay.pager.lines.slice(overlay.pager.offset, overlay.pager.offset + pagerPageSize).map((line, i) => (
+                <Text key={i}>{line}</Text>
+              ))}
             </Box>
+            <OverflowRail
+              offset={overlay.pager.offset}
+              t={theme}
+              total={overlay.pager.lines.length}
+              visible={pagerPageSize}
+            />
           </Box>
-        </FloatBox>
+        </ModalFrame>
       )}
 
       {activeFloating === 'completions' && !!completions.length && (
-        <FloatBox color={theme.color.primary}>
-          <Box flexDirection="column" width={Math.max(28, cols - 6)}>
-            {completions.slice(start, start + viewportSize).map((item, i) => {
-              const active = start + i === compIdx
+        <PopoverFrame footer="↑↓ Select · Tab Apply" t={theme} title="Commands">
+          <Box flexDirection="row" width={Math.max(28, cols - 6)}>
+            <Box flexDirection="column" flexGrow={1}>
+              {completions.slice(start, start + viewportSize).map((item, i) => {
+                const active = start + i === compIdx
 
-              return (
-                <Box
-                  backgroundColor={active ? theme.color.completionCurrentBg : theme.color.completionBg}
-                  flexDirection="row"
-                  key={`${start + i}:${item.text}:${item.display}:${item.meta ?? ''}`}
-                  width="100%"
-                >
+                return (
+                  <Box
+                    backgroundColor={active ? theme.color.completionCurrentBg : theme.color.completionBg}
+                    flexDirection="row"
+                    key={`${start + i}:${item.text}:${item.display}:${item.meta ?? ''}`}
+                    width="100%"
+                  >
                   {/* flexShrink=0 — when meta overflows the row, Ink/Yoga
                       otherwise shaves the last char off the display column
                       (e.g. /goal renders as /goa). */}
                   <Box flexShrink={0}>
                     <Text bold color={theme.color.label}>
-                      {' '}
+                      {active ? `${theme.glyph.focus} ` : '  '}
                       {item.display}
                     </Text>
                   </Box>
@@ -220,11 +221,13 @@ export function FloatingOverlays({
                       {item.meta}
                     </Text>
                   ) : null}
-                </Box>
-              )
-            })}
+                  </Box>
+                )
+              })}
+            </Box>
+            <OverflowRail offset={start} t={theme} total={completions.length} visible={viewportSize} />
           </Box>
-        </FloatBox>
+        </PopoverFrame>
       )}
     </Box>
   )

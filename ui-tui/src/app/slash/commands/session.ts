@@ -1,3 +1,4 @@
+import { operationalText } from '../../../content/voice.js'
 import { attachedImageNotice, introMsg, toTranscriptMessages } from '../../../domain/messages.js'
 import { promptSessionCreateParamsFromModelArg } from '../../../domain/sessionCreateParams.js'
 import { TUI_SESSION_MODEL_FLAG } from '../../../domain/slash.js'
@@ -6,8 +7,8 @@ import type {
   ConfigGetValueResponse,
   ConfigSetResponse,
   ImageAttachResponse,
-  SessionBranchResponse,
   SessionActivityResponse,
+  SessionBranchResponse,
   SessionCompressResponse,
   SessionCreateParams,
   SessionUsageResponse,
@@ -16,7 +17,7 @@ import type {
 import { formatVoiceRecordKey, parseVoiceRecordKey } from '../../../lib/platform.js'
 import { rpcErrorMessage } from '../../../lib/rpc.js'
 import { fmtK } from '../../../lib/text.js'
-import { DARK_THEME, DEFAULT_THEME, LIGHT_THEME } from '../../../theme.js'
+import { themeFromSkin } from '../../../theme.js'
 import type { Msg, PanelSection } from '../../../types.js'
 import { DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES, type IndicatorStyle } from '../../interfaces.js'
 import { openModelPickerOverlay, openSessionsOverlay, patchOverlayState } from '../../overlayStore.js'
@@ -26,6 +27,7 @@ import type { SlashCommand, SlashRunCtx } from '../types.js'
 
 const TUI_SESSION_MODEL_RE = new RegExp(`(?:^|\\s)${TUI_SESSION_MODEL_FLAG}(?:\\s|$)`)
 const TUI_SESSION_STRIP_RE = new RegExp(`\\s*${TUI_SESSION_MODEL_FLAG}\\b\\s*`, 'g')
+
 const TUI_CREATE_VALUE_FLAGS = new Set([
   '--ack',
   '--acknowledge',
@@ -39,6 +41,7 @@ const TUI_CREATE_VALUE_FLAGS = new Set([
   '--preset-memory-dir',
   '--tools'
 ])
+
 const TUI_CREATE_BOOL_FLAGS = new Set([
   '--allow-agents',
   '--allow-filesystem-mutation',
@@ -51,21 +54,20 @@ const TUI_CREATE_BOOL_FLAGS = new Set([
   '--enable-goal-runtime',
   '--goal-runtime-install-on-create'
 ])
+
 const CUSTOM_PROVIDER_PROFILE = 'custom'
 const REPLAYABLE_PROVIDER_PROFILES = new Set(['anthropic', 'deepseek', 'openai'])
-const SKIN_CHOICES = ['default', 'light', 'dark']
 
-const themeForSkinChoice = (skin: string) => {
-  if (skin === 'light') {
-    return LIGHT_THEME
-  }
+const sessionCommandFailureText = (target: string, error: unknown, next: string) =>
+  operationalText({
+    detail: rpcErrorMessage(error),
+    kind: 'failed',
+    next,
+    target
+  })
 
-  if (skin === 'dark') {
-    return DARK_THEME
-  }
-
-  return DEFAULT_THEME
-}
+const presetSwitchFailureText = (error: unknown) =>
+  sessionCommandFailureText('Preset switch', error, 'Open /preset_agent to choose an available preset')
 
 const stripTuiSessionFlag = (trimmed: string) => trimmed.replace(TUI_SESSION_STRIP_RE, ' ').replace(/\s+/g, ' ').trim()
 
@@ -98,6 +100,7 @@ const formatActivityValue = (value: unknown): string => {
 
 const formatActivityRows = (response: SessionActivityResponse): string => {
   const rows = response.events ?? []
+
   const lines = rows.map(event => {
     const payload = formatActivityValue(event.payload)
     const prefix = String(event.sequence).padStart(4, ' ')
@@ -107,7 +110,7 @@ const formatActivityRows = (response: SessionActivityResponse): string => {
   })
 
   if (response.warning) {
-    lines.push(`warning: ${response.warning}`)
+    lines.push(operationalText({ detail: response.warning, kind: 'attention', target: 'Activity stream' }))
   }
 
   if (response.truncated) {
@@ -130,16 +133,20 @@ const parseActivityInteger = (value: string | undefined, min: number): null | nu
   if (!value || !/^\d+$/.test(value)) {
     return null
   }
+
   const parsed = Number(value)
+
   return Number.isSafeInteger(parsed) && parsed >= min ? parsed : null
 }
 
 const readFlagValue = (parts: string[], index: number, flag: string): { next: number; value?: string } => {
   const part = parts[index]
   const prefix = `${flag}=`
+
   if (part.startsWith(prefix)) {
     return { next: index + 1, value: part.slice(prefix.length) }
   }
+
   return { next: index + 2, value: parts[index + 1] }
 }
 
@@ -151,29 +158,39 @@ const parseActivityCommand = (arg: string, currentSessionId: null | string): Par
 
   for (let index = 0; index < parts.length;) {
     const part = parts[index]
+
     if (part === '--after' || part.startsWith('--after=')) {
       const read = readFlagValue(parts, index, '--after')
       const parsed = parseActivityInteger(read.value, 0)
+
       if (parsed === null) {
         return { error: ACTIVITY_USAGE, limit, sessionId }
       }
+
       afterSequence = parsed
       index = read.next
+
       continue
     }
+
     if (part === '--limit' || part.startsWith('--limit=')) {
       const read = readFlagValue(parts, index, '--limit')
       const parsed = parseActivityInteger(read.value, 1)
+
       if (parsed === null) {
         return { error: ACTIVITY_USAGE, limit, sessionId }
       }
+
       limit = parsed
       index = read.next
+
       continue
     }
+
     if (part.startsWith('--') || sessionId) {
       return { error: ACTIVITY_USAGE, limit, sessionId }
     }
+
     sessionId = part
     index += 1
   }
@@ -194,6 +211,7 @@ const stripTuiCreateOnlyFlags = (trimmed: string) => {
 
     if (TUI_CREATE_VALUE_FLAGS.has(part)) {
       i++
+
       continue
     }
 
@@ -261,7 +279,7 @@ const attachModelToEmptySession = (arg: string, ctx: SlashRunCtx) => {
             }
           }
         : {
-            model: createParams.model || 'workspace idle',
+            model: createParams.model || '',
             profile_name: createParams.provider_profile,
             runtime_profile: {
               ...createParams.runtime_profile,
@@ -282,7 +300,9 @@ const attachModelToEmptySession = (arg: string, ctx: SlashRunCtx) => {
   const result = ctx.session.newSession('model session started', undefined, createParams)
 
   if (result && typeof result === 'object' && 'then' in result) {
-    void result.catch((e: unknown) => ctx.transcript.sys(`error: ${rpcErrorMessage(e)}`))
+    void result.catch((e: unknown) =>
+      ctx.transcript.sys(sessionCommandFailureText('Model session', e, 'Retry /model or open /sessions'))
+    )
   }
 
   return true
@@ -391,17 +411,18 @@ const switchPresetAgent = (arg: string, ctx: SlashRunCtx) => {
   try {
     createParams = presetAgentCreateParams(trimmed, ctx)
   } catch (e: unknown) {
-    return ctx.transcript.sys(`error: ${rpcErrorMessage(e)}`)
+    return ctx.transcript.sys(presetSwitchFailureText(e))
   }
 
   const hasConversation = hasConversationMessages(ctx.local.getHistoryItems())
   const label = presetDisplay(createParams.preset)
+
   const result = hasConversation
     ? ctx.session.newLiveSession(`preset runtime boundary started: ${label}`, undefined, createParams)
     : ctx.session.newSession(`preset session started: ${label}`, undefined, createParams)
 
   if (result && typeof result === 'object' && 'then' in result) {
-    void result.catch((e: unknown) => ctx.transcript.sys(`error: ${rpcErrorMessage(e)}`))
+    void result.catch((e: unknown) => ctx.transcript.sys(presetSwitchFailureText(e)))
   }
 }
 
@@ -464,13 +485,17 @@ export const sessionCommands: SlashCommand[] = [
             }
 
             if (!r.value) {
-              return ctx.transcript.sys('error: invalid response: model switch')
+              return ctx.transcript.sys(
+                sessionCommandFailureText('Model switch', 'Invalid response', 'Retry /model')
+              )
             }
 
             ctx.transcript.sys(`model → ${r.value}`)
+
             if (isConfiguredSessionSelection(arg)) {
               ctx.transcript.sys('model metadata only; start an empty/new session to attach a provider')
             }
+
             ctx.local.maybeWarn(r)
 
             patchUiState(state => ({
@@ -508,7 +533,9 @@ export const sessionCommands: SlashCommand[] = [
         const result = ctx.session.newLiveSession('new live session started', undefined, createParams)
 
         if (result && typeof result === 'object' && 'then' in result) {
-          void result.catch((e: unknown) => ctx.transcript.sys(`error: ${rpcErrorMessage(e)}`))
+          void result.catch((e: unknown) =>
+            ctx.transcript.sys(sessionCommandFailureText('New session', e, 'Retry /sessions new'))
+          )
         }
 
         return
@@ -539,6 +566,7 @@ export const sessionCommands: SlashCommand[] = [
       if (parsed.error) {
         return ctx.transcript.sys(parsed.error)
       }
+
       if (!parsed.sessionId) {
         return ctx.transcript.sys('activity: no active session')
       }
@@ -547,6 +575,7 @@ export const sessionCommands: SlashCommand[] = [
         limit: parsed.limit,
         session_id: parsed.sessionId
       }
+
       if (parsed.afterSequence !== undefined) {
         request.after_sequence = parsed.afterSequence
       }
@@ -774,14 +803,11 @@ export const sessionCommands: SlashCommand[] = [
         return ctx.gateway
           .rpc<ConfigGetValueResponse>('config.get', { key: 'skin' })
           .then(
-            ctx.guarded<ConfigGetValueResponse>(r =>
-              ctx.transcript.sys(`skin: ${r.value || 'default'}  choices: ${SKIN_CHOICES.join(', ')}`)
-            )
+            ctx.guarded<ConfigGetValueResponse>(r => {
+              const choices = (r.choices ?? []).map(choice => `${choice.id} (${choice.label})`).join(', ')
+              ctx.transcript.sys(`skin: ${r.value || 'auto'}${choices ? `  choices: ${choices}` : ''}`)
+            })
           )
-      }
-
-      if (!SKIN_CHOICES.includes(requested)) {
-        return ctx.transcript.sys(`usage: /skin [${SKIN_CHOICES.join('|')}]`)
       }
 
       ctx.gateway
@@ -790,7 +816,10 @@ export const sessionCommands: SlashCommand[] = [
           ctx.guarded<ConfigSetResponse>(r => {
             const value = r.value || requested
 
-            patchUiState({ theme: themeForSkinChoice(value) })
+            if (r.skin) {
+              patchUiState({ theme: themeFromSkin(r.skin) })
+            }
+
             ctx.transcript.sys(`skin → ${value}`)
           })
         )
@@ -1010,6 +1039,7 @@ export const sessionCommands: SlashCommand[] = [
 
         if (!r?.calls && (!r || (!usageHasCostOrBudgetFacts(r) && !usageHasSessionOperationFacts(r)))) {
           ctx.transcript.sys('no API calls yet')
+
           return
         }
 
@@ -1029,15 +1059,19 @@ export const sessionCommands: SlashCommand[] = [
         if (cost) {
           rows.push(['Cost', cost])
         }
+
         if (r.cost_source) {
           rows.push(['Cost source', r.cost_source])
         }
+
         if (r.budget_max_turns != null) {
           rows.push(['Budget max turns', f(r.budget_max_turns)])
         }
+
         if (r.budget_max_usd != null) {
           rows.push(['Budget max spend', formatUsd(r.budget_max_usd)])
         }
+
         if (r.budget_exceeded || r.budget_max_turns != null || r.budget_max_usd != null) {
           rows.push(['Budget state', r.budget_exceeded ? 'exceeded' : 'not exceeded'])
         }

@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 // `theme.js` reads `process.env` at module-load to compute DEFAULT_THEME,
-// and `fromSkin` closes over DEFAULT_THEME.  A developer shell with
+// and `themeFromSkin` closes over terminal normalization. A developer shell with
 // RAYGENT_TUI_THEME=light (or RAYGENT_TUI_BACKGROUND set to something
 // bright) would flip the base and turn these assertions into a local-
 // only failure.  We sterilize the relevant env vars + dynamically
 // import the module fresh so EVERY symbol that closes over the env
-// (DEFAULT_THEME, DARK_THEME, LIGHT_THEME, fromSkin) is loaded against
+// (DEFAULT_THEME, DARK_THEME, LIGHT_THEME, themeFromSkin) is loaded against
 // a known-empty environment.
 //
 // `detectLightMode` takes env as an explicit arg, so it's safe to import
@@ -194,130 +194,143 @@ describe('detectLightMode', () => {
   })
 })
 
-describe('fromSkin', () => {
-  // `fromSkin` closes over DEFAULT_THEME (which is env-derived), so we
-  // must dynamic-import it after sterilizing env — otherwise an ambient
-  // RAYGENT_TUI_THEME=light would flip the base palette and make these
-  // assertions order-dependent on the developer's shell.
+describe('themeFromSkin', () => {
+  it('preserves semantic and non-color cues across the complete skin matrix', async () => {
+    const { DARK_THEME, LIGHT_THEME, themeFromSkin } = await importThemeWithCleanEnv()
+    const selections = [
+      'auto',
+      'raygent_dark',
+      'raygent_light',
+      'high_contrast',
+      'profile',
+      'iris'
+    ] as const
+    const labels = {
+      auto: 'Auto',
+      high_contrast: 'High Contrast',
+      iris: 'Iris',
+      profile: 'Profile',
+      raygent_dark: 'Raygent Dark',
+      raygent_light: 'Raygent Light'
+    } as const
 
-  it('overrides banner colors', async () => {
-    const { fromSkin } = await importThemeWithCleanEnv()
+    for (const background of ['dark', 'light'] as const) {
+      for (const colorMode of ['truecolor', 'ansi256'] as const) {
+        for (const selection of selections) {
+          const variant = selection === 'raygent_dark'
+            ? 'dark'
+            : selection === 'raygent_light'
+              ? 'light'
+              : background
+          const id = selection === 'auto'
+            ? variant === 'light' ? 'raygent_light' : 'raygent_dark'
+            : selection
+          const base = variant === 'light' ? LIGHT_THEME : DARK_THEME
+          const theme = themeFromSkin({
+            color_mode: colorMode,
+            colors: base.color,
+            glyphs: base.glyph,
+            id,
+            label: labels[selection],
+            ...(selection === 'profile' ? { profile_preset: 'developer' } : {}),
+            schema_version: 1,
+            selection,
+            variant
+          })
 
-    expect(fromSkin({ banner_title: '#FF0000' }, {}).color.primary).toBe('#FF0000')
+          expect(theme.skin).toMatchObject({ color_mode: colorMode, id, selection, variant })
+          expect(theme.glyph.focus).toBe('▌')
+          expect(theme.glyph.disclosureClosed).not.toBe(theme.glyph.disclosureOpen)
+          expect(theme.color.text).not.toBe(theme.color.completionBg)
+          expect(theme.color.muted).not.toBe(theme.color.completionBg)
+          expect(theme.color.selectionBg).not.toBe(theme.color.completionBg)
+          expect(theme.color.ok).not.toBe(theme.color.error)
+          expect(theme.color.warn).not.toBe(theme.color.error)
+          expect(theme.color.diffAdded).not.toBe(theme.color.diffRemoved)
+          expect(theme.color.diffAddedWord).not.toBe(theme.color.diffRemovedWord)
+        }
+      }
+    }
   })
 
-  it('preserves unset colors', async () => {
-    const { DEFAULT_THEME, fromSkin } = await importThemeWithCleanEnv()
+  it('consumes a complete typed palette while keeping Raygent identity fixed', async () => {
+    const { DARK_THEME, themeFromSkin } = await importThemeWithCleanEnv()
+    const theme = themeFromSkin({
+      color_mode: 'truecolor',
+      colors: { ...DARK_THEME.color, primary: '#FF0000', selectionBg: '#123456' },
+      glyphs: { disclosureClosed: '▸', disclosureOpen: '▾', focus: '▌', product: '◆' },
+      id: 'iris',
+      label: 'Iris',
+      schema_version: 1,
+      selection: 'iris',
+      variant: 'dark'
+    })
 
-    expect(fromSkin({ banner_title: '#FF0000' }, {}).color.accent).toBe(DEFAULT_THEME.color.accent)
-  })
-
-  it('derives completion current background from resolved completion background', async () => {
-    const { fromSkin } = await importThemeWithCleanEnv()
-
-    const theme = fromSkin({ banner_accent: '#000000', completion_menu_bg: '#ffffff' }, {})
-
-    expect(theme.color.completionBg).toBe('#ffffff')
-    expect(theme.color.completionCurrentBg).toBe('#bfbfbf')
-  })
-
-  it('uses active completion color as the selection highlight fallback', async () => {
-    const { fromSkin } = await importThemeWithCleanEnv()
-
-    const theme = fromSkin({ completion_menu_current_bg: '#123456' }, {})
-
+    expect(theme.color.primary).toBe('#FF0000')
     expect(theme.color.selectionBg).toBe('#123456')
+    expect(theme.brand).toEqual(DARK_THEME.brand)
+    expect(theme).not.toHaveProperty('bannerLogo')
+    expect(theme).not.toHaveProperty('bannerHero')
+    expect(theme.skin).toMatchObject({ id: 'iris', label: 'Iris', selection: 'iris', variant: 'dark' })
+    expect(theme.glyph.focus).toBe('▌')
   })
 
-  it('maps completion meta background colors from skins', async () => {
-    const { fromSkin } = await importThemeWithCleanEnv()
+  it('keeps the bootstrap theme when the descriptor is missing or incomplete', async () => {
+    const { DEFAULT_THEME, themeFromSkin } = await importThemeWithCleanEnv()
 
-    const theme = fromSkin({
-      completion_menu_meta_bg: '#111111',
-      completion_menu_meta_current_bg: '#222222'
-    }, {})
-
-    expect(theme.color.completionMetaBg).toBe('#111111')
-    expect(theme.color.completionMetaCurrentBg).toBe('#222222')
+    expect(themeFromSkin(undefined)).toBe(DEFAULT_THEME)
+    expect(themeFromSkin({ schema_version: 1, colors: {} } as any)).toBe(DEFAULT_THEME)
   })
 
-  it('lets selection_bg override completion highlight colors', async () => {
-    const { fromSkin } = await importThemeWithCleanEnv()
+  it('normalizes descriptor foregrounds on light Apple Terminal', async () => {
+    const { LIGHT_THEME, themeFromSkin } = await importThemeWithEnv({ TERM_PROGRAM: 'Apple_Terminal' })
+    const theme = themeFromSkin({
+      color_mode: 'ansi256',
+      colors: { ...LIGHT_THEME.color, text: '#FFF8DC', prompt: '#FFF8DC', muted: '#B8860B' },
+      glyphs: LIGHT_THEME.glyph,
+      id: 'raygent_light',
+      label: 'Raygent Light',
+      schema_version: 1,
+      selection: 'raygent_light',
+      variant: 'light'
+    })
 
-    const theme = fromSkin({ completion_menu_current_bg: '#123456', selection_bg: '#654321' }, {})
-
-    expect(theme.color.selectionBg).toBe('#654321')
-  })
-
-  it('overrides branding', async () => {
-    const { fromSkin } = await importThemeWithCleanEnv()
-    const { brand } = fromSkin({}, { agent_name: 'TestBot', prompt_symbol: '$' })
-
-    expect(brand.name).toBe('TestBot')
-    expect(brand.prompt).toBe('$')
-  })
-
-  it('normalizes skin prompt symbols to trimmed single-line text', async () => {
-    const { DEFAULT_THEME, fromSkin } = await importThemeWithCleanEnv()
-
-    expect(fromSkin({}, { prompt_symbol: ' ⚔ ❯ \n' }).brand.prompt).toBe('⚔ ❯')
-    expect(fromSkin({}, { prompt_symbol: ' Ψ > \n' }).brand.prompt).toBe('Ψ >')
-    expect(fromSkin({}, { prompt_symbol: '\n\t' }).brand.prompt).toBe(DEFAULT_THEME.brand.prompt)
-  })
-
-  it('defaults for empty skin', async () => {
-    const { DEFAULT_THEME, fromSkin } = await importThemeWithCleanEnv()
-
-    expect(fromSkin({}, {}).color).toEqual(DEFAULT_THEME.color)
-    expect(fromSkin({}, {}).brand.icon).toBe(DEFAULT_THEME.brand.icon)
-  })
-
-  it('normalizes non-banner foregrounds on light Apple Terminal', async () => {
-    const { fromSkin } = await importThemeWithEnv({ TERM_PROGRAM: 'Apple_Terminal' })
-
-    const theme = fromSkin({
-      banner_accent: '#FFBF00',
-      banner_border: '#CD7F32',
-      banner_dim: '#B8860B',
-      banner_text: '#FFF8DC',
-      banner_title: '#FFD700',
-      prompt: '#FFF8DC'
-    }, {})
-
-    expect(theme.color.primary).toBe('#FFD700')
-    expect(theme.color.accent).toBe('#FFBF00')
-    expect(theme.color.border).toBe('#CD7F32')
+    expect(theme.color.primary).toBe(LIGHT_THEME.color.primary)
     expect(theme.color.muted).toBe('ansi256(245)')
     expect(theme.color.text).toBe('ansi256(136)')
     expect(theme.color.prompt).toBe('ansi256(136)')
   })
 
-  it('does not normalize light Apple Terminal when truecolor is advertised', async () => {
-    const { fromSkin } = await importThemeWithEnv({ COLORTERM: 'truecolor', TERM_PROGRAM: 'Apple_Terminal' })
-    const theme = fromSkin({ banner_text: '#FFF8DC' }, {})
+  it('does not normalize Apple Terminal when truecolor is advertised', async () => {
+    const { LIGHT_THEME, themeFromSkin } = await importThemeWithEnv({ COLORTERM: 'truecolor', TERM_PROGRAM: 'Apple_Terminal' })
+    const theme = themeFromSkin({
+      color_mode: 'truecolor',
+      colors: { ...LIGHT_THEME.color, text: '#FFF8DC' },
+      glyphs: LIGHT_THEME.glyph,
+      id: 'raygent_light',
+      label: 'Raygent Light',
+      schema_version: 1,
+      selection: 'raygent_light',
+      variant: 'light'
+    })
 
     expect(theme.color.text).toBe('#FFF8DC')
   })
 
-  it('normalizes Apple Terminal names before matching', async () => {
-    const { fromSkin } = await importThemeWithEnv({ TERM_PROGRAM: ' Apple_Terminal ' })
-    const theme = fromSkin({ banner_text: '#FFF8DC' }, {})
+  it('retains the resolved Profile preset as display metadata', async () => {
+    const { DARK_THEME, themeFromSkin } = await importThemeWithCleanEnv()
+    const theme = themeFromSkin({
+      color_mode: 'truecolor',
+      colors: DARK_THEME.color,
+      glyphs: DARK_THEME.glyph,
+      id: 'profile',
+      label: 'Profile',
+      profile_preset: 'developer',
+      schema_version: 1,
+      selection: 'profile',
+      variant: 'dark'
+    })
 
-    expect(theme.color.text).toBe('ansi256(136)')
-  })
-
-  it('passes banner logo/hero', async () => {
-    const { fromSkin } = await importThemeWithCleanEnv()
-
-    expect(fromSkin({}, {}, 'LOGO', 'HERO').bannerLogo).toBe('LOGO')
-    expect(fromSkin({}, {}, 'LOGO', 'HERO').bannerHero).toBe('HERO')
-  })
-
-  it('maps ui_ color keys + cascades to status', async () => {
-    const { fromSkin } = await importThemeWithCleanEnv()
-    const { color } = fromSkin({ ui_ok: '#008000' }, {})
-
-    expect(color.ok).toBe('#008000')
-    expect(color.statusGood).toBe('#008000')
+    expect(theme.skin.profile_preset).toBe('developer')
   })
 })

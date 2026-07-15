@@ -5,6 +5,7 @@ import { evictInkCaches } from '@raygent/ink'
 import { type RefObject, useCallback } from 'react'
 
 import { buildSetupRequiredSections, SETUP_REQUIRED_TITLE } from '../content/setup.js'
+import { VOICE_STATUS } from '../content/voice.js'
 import { introMsg, toTranscriptMessages } from '../domain/messages.js'
 import { ZERO } from '../domain/usage.js'
 import { withDefaultSessionCwd } from '../domain/workspace.js'
@@ -36,14 +37,14 @@ const usageFrom = (info: null | SessionInfo): Usage => (info?.usage ? { ...ZERO,
 
 const statusFromLiveSession = (status?: string, running = false) => {
   if (status === 'waiting') {
-    return 'waiting for input…'
+    return VOICE_STATUS.waitingInput
   }
 
   if (status === 'starting') {
-    return 'starting agent…'
+    return VOICE_STATUS.startingAgent
   }
 
-  return running || status === 'working' ? 'running…' : 'ready'
+  return running || status === 'working' ? VOICE_STATUS.runningTurn : VOICE_STATUS.ready
 }
 
 export const writeActiveSessionFile = (sessionId: null | string, file = process.env.RAYGENT_TUI_ACTIVE_SESSION_FILE) => {
@@ -225,7 +226,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
 
       if (setup?.provider_configured === false) {
         panel(SETUP_REQUIRED_TITLE, buildSetupRequiredSections())
-        patchUiState({ status: 'setup required' })
+        patchUiState({ status: VOICE_STATUS.setupRequired })
 
         return null
       }
@@ -246,7 +247,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
       })
 
       if (!r) {
-        patchUiState({ status: 'ready' })
+        patchUiState({ status: VOICE_STATUS.ready })
 
         return null
       }
@@ -261,7 +262,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
       patchUiState({
         info,
         sid: r.session_id,
-        status: info?.version ? 'ready' : 'starting agent…',
+        status: info?.version ? VOICE_STATUS.ready : VOICE_STATUS.startingAgent,
         usage: usageFrom(info)
       })
 
@@ -328,7 +329,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
   const activateLiveSession = useCallback(
     (id: string) => {
       patchOverlayState({ sessions: false })
-      patchUiState({ status: 'switching session…' })
+      patchUiState({ status: VOICE_STATUS.switchingSession })
 
       gw.request<SessionActivateResponse>('session.activate', { session_id: id })
         .then(raw => {
@@ -337,7 +338,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
           if (!r) {
             sys('error: invalid response: session.activate')
 
-            return patchUiState({ status: 'ready' })
+            return patchUiState({ status: VOICE_STATUS.ready })
           }
 
           const info = r.info ?? null
@@ -357,7 +358,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
             busy: running,
             info,
             sid: r.session_id,
-            status: pendingApprovalCount ? 'approval needed' : statusFromLiveSession(r.status, running),
+            status: pendingApprovalCount ? VOICE_STATUS.waitingApproval : statusFromLiveSession(r.status, running),
             usage: usageFrom(info)
           })
           hydrateLiveSessionInflight(r.inflight)
@@ -365,7 +366,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
         })
         .catch((e: Error) => {
           sys(`error: ${e.message}`)
-          patchUiState({ status: 'ready' })
+          patchUiState({ status: VOICE_STATUS.ready })
         })
     },
     [gw, resetSession, scrollRef, setHistoryItems, setSessionStartedAt, sys]
@@ -374,12 +375,12 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
   const resumeById = useCallback(
     (id: string) => {
       patchOverlayState({ sessions: false })
-      patchUiState({ status: 'resuming…' })
+      patchUiState({ status: VOICE_STATUS.resumingSession })
 
       rpc<SetupStatusResponse>('setup.status', {}).then(setup => {
         if (setup?.provider_configured === false) {
           panel(SETUP_REQUIRED_TITLE, buildSetupRequiredSections())
-          patchUiState({ status: 'setup required' })
+          patchUiState({ status: VOICE_STATUS.setupRequired })
 
           return
         }
@@ -393,7 +394,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
             if (!r) {
               sys('error: invalid response: session.resume')
 
-              return patchUiState({ status: 'ready' })
+              return patchUiState({ status: VOICE_STATUS.ready })
             }
 
             const info = r.info ?? null
@@ -415,7 +416,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               busy: running,
               info,
               sid: r.session_id,
-              status: pendingApprovalCount ? 'approval needed' : statusFromLiveSession(r.status, running),
+              status: pendingApprovalCount ? VOICE_STATUS.waitingApproval : statusFromLiveSession(r.status, running),
               usage: usageFrom(info)
             })
             hydrateLiveSessionInflight(r.inflight)
@@ -433,7 +434,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
           })
           .catch((e: Error) => {
             sys(`error: ${e.message}`)
-            patchUiState({ status: 'ready' })
+            patchUiState({ status: VOICE_STATUS.ready })
           })
       })
     },

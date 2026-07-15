@@ -148,11 +148,11 @@ command = "gh"
 args = ["mcp", "serve"]
 ```
 
-When a profile is detected, the intro panel shows a compact Workspace Profile
-summary. When workspace skills or agents are enabled, the intro panel also
-shows a compact Workspace Capabilities summary. New sessions use valid profile
-defaults only for fields you did not choose explicitly. Picker selections and
-typed command flags always win.
+When a profile is detected, `/status` shows a compact Workspace Profile
+summary. When workspace skills or agents are enabled, the same inspector shows
+Workspace Capabilities. Select the identity rail or enter `/status` to open it.
+New sessions use valid profile defaults only for fields you did not choose
+explicitly. Picker selections and typed command flags always win.
 
 Supported profile keys:
 
@@ -529,6 +529,7 @@ Useful slash commands:
 /compress
 /save
 /usage
+/status
 /activity [session-id] [--after N] [--limit N]
 /artifacts
 /artifact <id> [--offset n] [--bytes n]
@@ -536,7 +537,7 @@ Useful slash commands:
 /queue drop <n>
 /queue clear
 /editor
-/skin [default|light|dark]
+/skin [auto|raygent_dark|raygent_light|high_contrast|profile|iris]
 /terminal-setup [auto|vscode|cursor|windsurf]
 /redraw
 ```
@@ -554,9 +555,10 @@ activity page over Raygent-owned runtime-event rows. It is for "what happened"
 inspection after or outside a turn; live streaming status still appears in the
 turn Activity lane. Use the displayed `more after sequence N` cursor with
 `--after N` to page forward. `--limit` must be at least 1.
-`/skin` lists local skin choices and `/skin <name>` applies one through the
-gateway display config path. `/terminal-setup` is the keymap surface for IDE
-terminal multiline and undo/redo bindings.
+`/skin` lists the gateway-owned curated choices and `/skin <name>` applies one
+through the gateway. The selection persists in Raygent's external TUI state
+root, and `Profile` follows the active preset accent. `/terminal-setup` is the
+keymap surface for IDE terminal multiline and undo/redo bindings.
 Long-running tool hints stay inside the Activity lane. OS/system completion
 notifications are not enabled by default and remain staged until there is an
 explicit operator permission path for external notification delivery.
@@ -572,12 +574,12 @@ tool lifecycle updates appears as turn activity.
 
 ## Tools And Permissions
 
-The `Available Tools` area distinguishes preset policy from observed runtime
-truth. Before the first turn catalog event, active tools are shown as pending.
-Afterward, the count comes from Raygent's authoritative event even when the
-displayed name list is bounded. Bare `/tools` shows the same observed state.
-Preset capability rows describe policy only; they are not proof that a tool is
-active.
+The `Tools` section in `/status` distinguishes preset policy from observed
+runtime truth. Before the first turn catalog event, a tool-capable profile is
+shown as pending. Afterward, the count comes from Raygent's authoritative event
+even when the displayed name list is bounded. Bare `/tools` shows the same
+observed state. Preset capability rows describe policy only; they are not proof
+that a tool is active.
 
 When a tool-enabled runtime asks for permission, the TUI can show a permission
 prompt backed by Raygent's permission handler. Raygent may offer choices for

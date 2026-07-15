@@ -1,9 +1,10 @@
-import { type ScrollBoxHandle, useApp, useHasSelection, useSelection, useStdout, useTerminalTitle } from '@raygent/ink'
 import { useStore } from '@nanostores/react'
+import { type ScrollBoxHandle, useApp, useHasSelection, useSelection, useStdout, useTerminalTitle } from '@raygent/ink'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { STARTUP_RESUME_ID } from '../config/env.js'
 import { MAX_HISTORY, WHEEL_SCROLL_STEP } from '../config/limits.js'
+import { VOICE_STATUS } from '../content/voice.js'
 import { hasLeadGap, prevRenderedMsg } from '../domain/blockLayout.js'
 import { SECTION_NAMES, sectionMode } from '../domain/details.js'
 import { attachedImageNotice, imageTokenMeta } from '../domain/messages.js'
@@ -50,7 +51,6 @@ import { $uiState, getUiState, patchUiState } from './uiStore.js'
 import { useComposerState } from './useComposerState.js'
 import { useConfigSync } from './useConfigSync.js'
 import { useInputHandlers } from './useInputHandlers.js'
-import { useLongRunToolCharms } from './useLongRunToolCharms.js'
 import { useSessionLifecycle } from './useSessionLifecycle.js'
 import { useSubmission } from './useSubmission.js'
 
@@ -71,15 +71,15 @@ const capHistory = (items: Msg[]): Msg[] => {
 }
 
 const statusColorOf = (status: string, t: { error: string; muted: string; ok: string; warn: string }) => {
-  if (status === 'ready') {
+  if (status === VOICE_STATUS.ready) {
     return t.ok
   }
 
-  if (status.startsWith('error')) {
+  if (status.includes('failed')) {
     return t.error
   }
 
-  if (status === 'interrupted') {
+  if (status === VOICE_STATUS.interrupted || status.startsWith('Waiting for')) {
     return t.warn
   }
 
@@ -745,7 +745,7 @@ export function useMainApp(gw: GatewayClient) {
             tools: [buildToolTrailLine('clarify', clarify.question)]
           })
           appendMessage({ role: 'user', text: answer })
-          patchUiState({ status: 'running…' })
+          patchUiState({ status: VOICE_STATUS.runningTurn })
         } else {
           // Esc / Ctrl+C cancel: persist the question + options as a system
           // line (not a transient "prompt cancelled" flash) so the prompt
@@ -816,7 +816,7 @@ export function useMainApp(gw: GatewayClient) {
     const next = composerActions.dequeue()
 
     if (next) {
-      patchUiState({ busy: true, status: 'running…' })
+      patchUiState({ busy: true, status: VOICE_STATUS.runningTurn })
       sendQueued(next)
     }
   }, [ui.sid, ui.busy, composerActions, composerRefs, sendQueued])
@@ -913,7 +913,7 @@ export function useMainApp(gw: GatewayClient) {
       // dead/respawning gateway. recoverSidRef carries the session forward, and
       // resumeById restores sid once the fresh gateway is ready.
       recoveryAtRef.current = plan.attempts
-      patchUiState({ busy: false, sid: null, status: 'gateway exited' })
+      patchUiState({ busy: false, sid: null, status: VOICE_STATUS.gatewayExited })
 
       if (plan.recover && plan.sid) {
         recoverSidRef.current = plan.sid
@@ -939,8 +939,6 @@ export function useMainApp(gw: GatewayClient) {
       gw.off('exit', exitHandler)
     }
   }, [gw, sys])
-
-  useLongRunToolCharms()
 
   const slash = useMemo(
     () =>
@@ -1021,7 +1019,7 @@ export function useMainApp(gw: GatewayClient) {
           }
 
           patchTurnState({ outcome: choice.startsWith('deny') ? 'denied' : `approved (${choice})` })
-          patchUiState({ status: 'running…' })
+          patchUiState({ status: VOICE_STATUS.runningTurn })
         }
       )
     },
@@ -1036,7 +1034,7 @@ export function useMainApp(gw: GatewayClient) {
 
       return respondWith('sudo.respond', { password: pw, request_id: overlay.sudo.requestId }, () => {
         patchOverlayState({ sudo: null })
-        patchUiState({ status: 'running…' })
+        patchUiState({ status: VOICE_STATUS.runningTurn })
       })
     },
     [overlay.sudo, respondWith]
@@ -1050,7 +1048,7 @@ export function useMainApp(gw: GatewayClient) {
 
       return respondWith('secret.respond', { request_id: overlay.secret.requestId, value }, () => {
         patchOverlayState({ secret: null })
-        patchUiState({ status: 'running…' })
+        patchUiState({ status: VOICE_STATUS.runningTurn })
       })
     },
     [overlay.secret, respondWith]
@@ -1066,18 +1064,18 @@ export function useMainApp(gw: GatewayClient) {
 
   const closeLiveSession = useCallback(
     async (id: string) => {
-      patchUiState({ status: 'closing session…' })
+      patchUiState({ status: VOICE_STATUS.closingSession })
 
       try {
         const result = (await session.closeSession(id)) as null | SessionCloseResponse
         clearApprovalRequestsForSession(id)
-        patchUiState({ status: 'ready' })
+        patchUiState({ status: VOICE_STATUS.ready })
 
         return result
       } catch (e: unknown) {
         const message = e instanceof Error ? e.message : String(e)
         sys(`error: ${message}`)
-        patchUiState({ status: 'ready' })
+        patchUiState({ status: VOICE_STATUS.ready })
 
         throw e
       }
@@ -1180,6 +1178,7 @@ export function useMainApp(gw: GatewayClient) {
 
         session.resumeById(id)
       },
+      showSessionInfo: () => slashRef.current('/status'),
       setStickyPrompt
     }),
     [

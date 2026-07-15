@@ -9,12 +9,21 @@ const maxWidthOf = (lines: Line[]) => Math.max(...lines.map(line => line.reduce(
 
 describe('default banner art', () => {
   it('uses Raygent logo art by default', () => {
-    const text = textOf(logo(DEFAULT_THEME.color))
+    const lines = logo(DEFAULT_THEME.color)
+    const text = textOf(lines)
 
     expect(text).toContain('██████╗')
     expect(text).not.toContain('                         RAYGENT')
     expect(text).not.toMatch(/HERMES/i)
     expect(LOGO_WIDTH).toBeGreaterThan(0)
+    expect(lines.map(line => line[0]?.[0])).toEqual([
+      DEFAULT_THEME.color.primary,
+      DEFAULT_THEME.color.primary,
+      DEFAULT_THEME.color.accent,
+      DEFAULT_THEME.color.accent,
+      DEFAULT_THEME.color.border,
+      DEFAULT_THEME.color.border
+    ])
   })
 
   it('uses Raygent armillary hero art by default', () => {
@@ -30,9 +39,9 @@ describe('default banner art', () => {
   })
 
   it('uses smaller armillary art when the available hero width is constrained', () => {
-    const expanded = hero(DEFAULT_THEME.color, undefined, 64)
-    const wide = hero(DEFAULT_THEME.color, undefined, 48)
-    const compact = hero(DEFAULT_THEME.color, undefined, 36)
+    const expanded = hero(DEFAULT_THEME.color, 64)
+    const wide = hero(DEFAULT_THEME.color, 48)
+    const compact = hero(DEFAULT_THEME.color, 36)
 
     expect(HERO_WIDTH).toBeGreaterThan(48)
     expect(maxWidthOf(expanded)).toBeGreaterThan(48)
@@ -42,8 +51,8 @@ describe('default banner art', () => {
     expect(maxWidthOf(compact)).toBeLessThanOrEqual(36)
   })
 
-  it('preserves custom skin overrides for logo and hero art', () => {
-    expect(textOf(logo(DEFAULT_THEME.color, '[#ff0000]CUSTOM LOGO[/]'))).toBe('CUSTOM LOGO')
-    expect(textOf(hero(DEFAULT_THEME.color, '[#00ff00]CUSTOM HERO[/]'))).toBe('CUSTOM HERO')
+  it('keeps product identity fixed rather than accepting skin-authored art', () => {
+    expect(textOf(logo(DEFAULT_THEME.color))).toContain('██████╗')
+    expect(textOf(hero(DEFAULT_THEME.color))).toContain('⣿')
   })
 })

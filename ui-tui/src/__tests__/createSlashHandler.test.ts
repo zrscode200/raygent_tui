@@ -7,16 +7,28 @@ import { clearSessionDraftCreateParams, getSessionDraftCreateParams } from '../a
 import { DASHBOARD_EXIT_DISABLED_MESSAGE, DASHBOARD_UPDATE_DISABLED_MESSAGE } from '../app/slash/commands/core.js'
 import { clearSpawnHistory, pushSnapshot } from '../app/spawnHistoryStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
+import type * as EnvModule from '../config/env.js'
 import { TUI_SESSION_MODEL_FLAG } from '../domain/slash.js'
 import { writeClipboardText } from '../lib/clipboard.js'
 import { LIGHT_THEME } from '../theme.js'
+
+const LIGHT_SKIN = {
+  color_mode: 'truecolor' as const,
+  colors: LIGHT_THEME.color,
+  glyphs: LIGHT_THEME.glyph,
+  id: 'raygent_light' as const,
+  label: 'Raygent Light',
+  schema_version: 1 as const,
+  selection: 'raygent_light' as const,
+  variant: 'light' as const
+}
 
 // DASHBOARD_TUI_MODE resolves once at module load from RAYGENT_TUI_DASHBOARD,
 // so toggling process.env in a test body can't move it. Mock just that one
 // export (everything else stays real) and flip the holder per test.
 const envState = { dashboardTuiMode: false }
 vi.mock('../config/env.js', async importActual => {
-  const actual = await importActual<typeof import('../config/env.js')>()
+  const actual = await importActual<typeof EnvModule>()
 
   return {
     ...actual,
@@ -52,6 +64,7 @@ describe('createSlashHandler', () => {
   it('/agents pause sends and accepts only the active session', async () => {
     patchUiState({ sid: 'sid-abc' })
     resetDelegationState('sid-abc')
+
     const request = vi.fn(() =>
       Promise.resolve({
         pause_supported: false,
@@ -59,6 +72,7 @@ describe('createSlashHandler', () => {
         session_id: 'sid-abc'
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), gw: { ...buildGateway().gw, request } } })
 
     createSlashHandler(ctx)('/agents pause')
@@ -104,12 +118,14 @@ describe('createSlashHandler', () => {
 
   it('/replay list rejects a response for another session', async () => {
     patchUiState({ sid: 'session-b' })
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         entries: [{ count: 1, token: 'st1_1700000000000_0123456789abcdef' }],
         session_id: 'session-a'
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     createSlashHandler(ctx)('/replay list')
@@ -174,12 +190,14 @@ describe('createSlashHandler', () => {
           ],
           last_sequence: 2,
           session_id: 'sid-old',
-          truncated: true
+          truncated: true,
+          warning: 'Older events are unavailable'
         })
       }
 
       return Promise.resolve({})
     })
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/activity sid-old')).toBe(true)
@@ -194,6 +212,11 @@ describe('createSlashHandler', () => {
       expect.stringContaining('more after sequence 2'),
       'Activity sid-old'
     )
+    expect(ctx.transcript.page).toHaveBeenCalledWith(
+      expect.stringContaining('Activity stream needs attention · Older events are unavailable'),
+      'Activity sid-old'
+    )
+    expect(ctx.transcript.page).not.toHaveBeenCalledWith(expect.stringContaining('warning:'), expect.any(String))
   })
 
   it('passes activity paging arguments to the gateway', async () => {
@@ -204,6 +227,7 @@ describe('createSlashHandler', () => {
 
       return Promise.resolve({})
     })
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/activity sid-old --after 2 --limit 3')).toBe(true)
@@ -224,6 +248,7 @@ describe('createSlashHandler', () => {
 
       return Promise.resolve({})
     })
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/activity --after=2 --limit=3 sid-old')).toBe(true)
@@ -245,14 +270,21 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.rpc).not.toHaveBeenCalled()
   })
 
-  it('lists local skin choices without applying a skin', async () => {
+  it('lists gateway-owned skin choices without applying a skin', async () => {
     const rpc = vi.fn((method: string) => {
       if (method === 'config.get') {
-        return Promise.resolve({ value: 'default' })
+        return Promise.resolve({
+          choices: [
+            { id: 'auto', label: 'Auto' },
+            { id: 'raygent_light', label: 'Raygent Light' }
+          ],
+          value: 'auto'
+        })
       }
 
       return Promise.resolve({})
     })
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/skin list')).toBe(true)
@@ -260,24 +292,26 @@ describe('createSlashHandler', () => {
 
     expect(rpc).toHaveBeenCalledWith('config.get', { key: 'skin' })
     expect(rpc).not.toHaveBeenCalledWith('config.set', expect.anything())
-    expect(ctx.transcript.sys).toHaveBeenCalledWith('skin: default  choices: default, light, dark')
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('skin: auto  choices: auto (Auto), raygent_light (Raygent Light)')
   })
 
-  it('applies a local skin choice after gateway config accepts it', async () => {
+  it('applies only the resolved descriptor returned by the gateway', async () => {
     const rpc = vi.fn((method: string) => {
       if (method === 'config.set') {
-        return Promise.resolve({ value: 'light' })
+        return Promise.resolve({ skin: LIGHT_SKIN, value: 'raygent_light' })
       }
 
       return Promise.resolve({})
     })
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
-    expect(createSlashHandler(ctx)('/skin light')).toBe(true)
-    await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalledWith('skin → light'))
+    expect(createSlashHandler(ctx)('/skin raygent_light')).toBe(true)
+    await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalledWith('skin → raygent_light'))
 
-    expect(rpc).toHaveBeenCalledWith('config.set', { key: 'skin', value: 'light' })
-    expect(getUiState().theme).toBe(LIGHT_THEME)
+    expect(rpc).toHaveBeenCalledWith('config.set', { key: 'skin', value: 'raygent_light' })
+    expect(getUiState().theme.color).toEqual(LIGHT_THEME.color)
+    expect(getUiState().theme.skin).toMatchObject({ id: 'raygent_light', selection: 'raygent_light' })
   })
 
   it('handles /redraw locally without slash worker fallback', () => {
@@ -356,21 +390,23 @@ describe('createSlashHandler', () => {
     vi.useRealTimers()
   })
 
-  it('routes /status to live session.status instead of slash worker', async () => {
-    patchUiState({ sid: 'sid-abc' })
-    const rpc = vi.fn(() => Promise.resolve({ output: 'Raygent TUI Status' }))
+  it('renders /status from the current truthful session descriptor without an RPC', () => {
+    patchUiState({ info: { cwd: '/tmp/repo', model: 'demo-model', skills: {}, tools: {} }, sid: 'sid-abc' })
+    const rpc = vi.fn(() => Promise.resolve({}))
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/status')).toBe(true)
-    expect(rpc).toHaveBeenCalledWith('session.status', { session_id: 'sid-abc' })
+    expect(rpc).not.toHaveBeenCalled()
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
-    await vi.waitFor(() => {
-      expect(ctx.transcript.page).toHaveBeenCalledWith('Raygent TUI Status', 'Status')
-    })
+    expect(ctx.transcript.panel).toHaveBeenCalledWith(
+      'Session inspector',
+      expect.arrayContaining([expect.objectContaining({ title: 'Session' }), expect.objectContaining({ title: 'Tools' })])
+    )
   })
 
   it('renders /usage with Raygent cost source and budget facts', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         budget_exceeded: true,
@@ -393,6 +429,7 @@ describe('createSlashHandler', () => {
         total: 240
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/usage')).toBe(true)
@@ -430,6 +467,7 @@ describe('createSlashHandler', () => {
 
   it('renders /usage unknown cost facts even before calls are counted', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         budget_max_turns: 100,
@@ -441,6 +479,7 @@ describe('createSlashHandler', () => {
         total: 0
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/usage')).toBe(true)
@@ -457,6 +496,7 @@ describe('createSlashHandler', () => {
 
   it('renders /usage context facts even before calls are counted', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         calls: 0,
@@ -469,6 +509,7 @@ describe('createSlashHandler', () => {
         total: 0
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/usage')).toBe(true)
@@ -595,6 +636,53 @@ describe('createSlashHandler', () => {
       }
     })
     expect(ctx.gateway.rpc).not.toHaveBeenCalledWith('config.set', expect.anything())
+  })
+
+  it('formats empty-session model creation failures through typed operational copy', async () => {
+    patchUiState({ sid: 'sid-abc' })
+
+    const ctx = buildCtx({
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [{ kind: 'intro', role: 'system', text: 'Raygent TUI' }])
+      },
+      session: {
+        ...buildSession(),
+        newSession: vi.fn(() => Promise.reject(new Error('provider attach failed')))
+      }
+    })
+
+    expect(
+      createSlashHandler(ctx)(
+        `/model deepseek-v4-flash --provider deepseek ${TUI_SESSION_MODEL_FLAG}`
+      )
+    ).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(
+        'Model session failed · provider attach failed · Retry /model or open /sessions'
+      )
+    })
+  })
+
+  it('formats invalid model-switch responses through typed operational copy', async () => {
+    patchUiState({ sid: 'sid-abc' })
+
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), rpc: vi.fn(() => Promise.resolve({})) },
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [{ role: 'user', text: 'hello' }])
+      }
+    })
+
+    expect(createSlashHandler(ctx)('/model demo-model')).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(
+        'Model switch failed · Invalid response · Retry /model'
+      )
+    })
   })
 
   it('stores /model as a draft on the idle no-session shell', () => {
@@ -731,7 +819,7 @@ describe('createSlashHandler', () => {
 
     expect(createSlashHandler(ctx)('/preset_agent full_developer')).toBe(true)
     expect(ctx.transcript.sys).toHaveBeenCalledWith(
-      'error: full_developer was replaced by developer; run /preset_agent and select Developer'
+      'Preset switch failed · full_developer was replaced by developer; run /preset_agent and select Developer · Open /preset_agent to choose an available preset'
     )
     expect(ctx.session.newSession).not.toHaveBeenCalled()
     expect(ctx.session.newLiveSession).not.toHaveBeenCalled()
@@ -739,6 +827,7 @@ describe('createSlashHandler', () => {
 
   it('surfaces gateway validation failures for unsupported typed /preset_agent presets', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const ctx = buildCtx({
       session: {
         ...buildSession(),
@@ -752,7 +841,9 @@ describe('createSlashHandler', () => {
     })
 
     await vi.waitFor(() => {
-      expect(ctx.transcript.sys).toHaveBeenCalledWith('error: unsupported Raygent preset: repo_maintainer')
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(
+        'Preset switch failed · unsupported Raygent preset: repo_maintainer · Open /preset_agent to choose an available preset'
+      )
     })
   })
 
@@ -845,7 +936,7 @@ describe('createSlashHandler', () => {
 
     expect(createSlashHandler(ctx)('/preset_agent chat')).toBe(true)
     expect(ctx.transcript.sys).toHaveBeenCalledWith(
-      'error: /preset_agent cannot replay custom provider sessions yet; start a new configured session from /sessions +new'
+      'Preset switch failed · /preset_agent cannot replay custom provider sessions yet; start a new configured session from /sessions +new · Open /preset_agent to choose an available preset'
     )
     expect(ctx.session.newSession).not.toHaveBeenCalled()
   })
@@ -864,7 +955,7 @@ describe('createSlashHandler', () => {
 
     expect(createSlashHandler(ctx)('/preset_agent chat')).toBe(true)
     expect(ctx.transcript.sys).toHaveBeenCalledWith(
-      'error: /preset_agent cannot replay provider profile "openrouter" yet; start a new configured session from /sessions +new'
+      'Preset switch failed · /preset_agent cannot replay provider profile "openrouter" yet; start a new configured session from /sessions +new · Open /preset_agent to choose an available preset'
     )
     expect(ctx.session.newSession).not.toHaveBeenCalled()
   })
@@ -902,8 +993,26 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('formats new-session failures through typed operational copy', async () => {
+    const ctx = buildCtx({
+      session: {
+        ...buildSession(),
+        newLiveSession: vi.fn(() => Promise.reject(new Error('session capacity reached')))
+      }
+    })
+
+    expect(createSlashHandler(ctx)('/sessions new')).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(
+        'New session failed · session capacity reached · Retry /sessions new'
+      )
+    })
+  })
+
   it('applies /reasoning hide to the thinking section immediately', async () => {
     patchUiState({ sections: { thinking: 'expanded' }, showReasoning: true, sid: 'sid-abc' })
+
     const ctx = buildCtx({
       gateway: {
         ...buildGateway(),
@@ -926,6 +1035,7 @@ describe('createSlashHandler', () => {
 
   it('applies /reasoning show to the thinking section immediately', async () => {
     patchUiState({ sections: { thinking: 'hidden' }, showReasoning: false, sid: 'sid-abc' })
+
     const ctx = buildCtx({
       gateway: {
         ...buildGateway(),
@@ -969,6 +1079,7 @@ describe('createSlashHandler', () => {
   it('/compress applies returned transcript rows, session info, and usage', async () => {
     patchUiState({ sid: 'sid-parent', usage: { calls: 1, input: 10, output: 5, total: 15 } })
     const info = { model: 'demo-model', session_id: 'sid-parent' }
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         info,
@@ -985,6 +1096,7 @@ describe('createSlashHandler', () => {
         usage: { calls: 2, compressions: 1, input: 100, output: 40, total: 140 }
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/compress plan handoff')).toBe(true)
@@ -1171,6 +1283,7 @@ describe('createSlashHandler', () => {
       },
       sid: 'sid-abc'
     })
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         active_mcp_servers: [{ connected: false, name: 'github', status: 'configured', tools: 0, transport: 'stdio' }],
@@ -1180,6 +1293,7 @@ describe('createSlashHandler', () => {
         status: 'configuration_refreshed'
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/reload-mcp')).toBe(true)
@@ -1210,6 +1324,7 @@ describe('createSlashHandler', () => {
         status: 'unsupported'
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/tools disable Read')).toBe(true)
@@ -1256,6 +1371,7 @@ describe('createSlashHandler', () => {
 
   it('lists artifacts through the active session gateway RPC', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         enabled: true,
@@ -1279,6 +1395,7 @@ describe('createSlashHandler', () => {
         ]
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/artifacts')).toBe(true)
@@ -1298,6 +1415,7 @@ describe('createSlashHandler', () => {
 
   it('opens a task-output artifact with paging arguments', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         bytes_read: 4,
@@ -1314,6 +1432,7 @@ describe('createSlashHandler', () => {
         truncated_after: true
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/artifact task-output:sid:task-1 --offset 2 --bytes 4')).toBe(true)
@@ -1334,6 +1453,7 @@ describe('createSlashHandler', () => {
 
   it('opens checkpoint diff artifacts through the artifact command', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         changes: [{ path: 'README.md', status: 'modified' }],
@@ -1345,6 +1465,7 @@ describe('createSlashHandler', () => {
         stat: '1 file: 1 modified'
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/artifact checkpoint:checkpoint-1')).toBe(true)
@@ -1384,6 +1505,7 @@ describe('createSlashHandler', () => {
 
   it('renders /rollback diff from preview rows and patch text', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         changes: [{ path: 'README.md', status: 'modified' }],
@@ -1393,6 +1515,7 @@ describe('createSlashHandler', () => {
         stat: '1 file: 1 modified'
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/rollback diff checkpoint-1 README.md')).toBe(true)
@@ -1412,6 +1535,7 @@ describe('createSlashHandler', () => {
 
   it('routes /rollback restore with explicit delete-created flag', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         enabled: true,
@@ -1420,6 +1544,7 @@ describe('createSlashHandler', () => {
         success: true
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/rollback restore checkpoint-1 README.md --delete-created')).toBe(true)
@@ -1437,6 +1562,7 @@ describe('createSlashHandler', () => {
 
   it('routes /undo through checkpoint rollback without trimming transcript history', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         enabled: true,
@@ -1445,6 +1571,7 @@ describe('createSlashHandler', () => {
         success: true
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/undo')).toBe(true)
@@ -1462,6 +1589,7 @@ describe('createSlashHandler', () => {
   it('keeps /retry on transcript undo instead of checkpoint rollback', async () => {
     patchUiState({ sid: 'sid-abc' })
     const rpc = vi.fn(() => Promise.resolve({ removed: 2 }))
+
     const ctx = buildCtx({
       gateway: { ...buildGateway(), rpc },
       local: { ...buildLocal(), getLastUserMsg: vi.fn(() => 'try again') }
@@ -1478,6 +1606,7 @@ describe('createSlashHandler', () => {
 
   it('renders /permissions from kernel policy rows', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         enabled: true,
@@ -1495,6 +1624,7 @@ describe('createSlashHandler', () => {
         session_id: 'sid-abc'
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/permissions')).toBe(true)
@@ -1512,6 +1642,7 @@ describe('createSlashHandler', () => {
 
   it('routes /permissions revoke through the explicit unsupported RPC', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const rpc = vi.fn(() =>
       Promise.resolve({
         message: 'Raygent permission policy store does not expose revoke yet',
@@ -1519,6 +1650,7 @@ describe('createSlashHandler', () => {
         supported: false
       })
     )
+
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
     expect(createSlashHandler(ctx)('/permissions revoke permpol_1')).toBe(true)
@@ -1614,6 +1746,45 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('formats command transport failures as typed operational facts', async () => {
+    const request = vi.fn((method: string) =>
+      Promise.reject(new Error(method === 'slash.exec' ? 'slash unavailable' : 'gateway offline'))
+    )
+
+    const ctx = buildCtx({
+      gateway: {
+        ...buildGateway(),
+        gw: { ...buildGateway().gw, request }
+      }
+    })
+
+    expect(createSlashHandler(ctx)('/remote')).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith('/remote failed · gateway offline · Retry the command')
+    })
+  })
+
+  it('formats command warnings without a mechanical severity prefix', async () => {
+    const ctx = buildCtx({
+      gateway: {
+        ...buildGateway(),
+        gw: {
+          ...buildGateway().gw,
+          request: vi.fn(() => Promise.resolve({ output: 'partial result', warning: 'Provider metadata is stale' }))
+        }
+      }
+    })
+
+    expect(createSlashHandler(ctx)('/remote')).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(
+        '/remote needs attention · Provider metadata is stale\npartial result'
+      )
+    })
+  })
+
   it('resolves unique local aliases through the catalog', () => {
     const ctx = buildCtx({
       local: {
@@ -1695,7 +1866,7 @@ describe('createSlashHandler', () => {
     const h = createSlashHandler(ctx)
     expect(h('/raygent-agent-dev')).toBe(true)
     await vi.waitFor(() => {
-      expect(ctx.transcript.sys).toHaveBeenCalledWith('⚡ loading skill: raygent-agent-dev')
+      expect(ctx.transcript.sys).toHaveBeenCalledWith('Loading skill raygent-agent-dev')
     })
     expect(ctx.transcript.send).toHaveBeenCalledWith(skillMessage)
   })
@@ -1793,6 +1964,7 @@ describe('createSlashHandler', () => {
 
   it('/copy without an argument uses the persisted last assistant message', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const rpc = vi.fn((method: string) => {
       if (method === 'session.last_assistant') {
         return Promise.resolve({ available: false })
@@ -1800,6 +1972,7 @@ describe('createSlashHandler', () => {
 
       return Promise.resolve({})
     })
+
     const ctx = buildCtx({
       gateway: { ...buildGateway(), rpc }
     })
@@ -1896,6 +2069,7 @@ describe('createSlashHandler', () => {
   it('/copy does not fall back to the newly active session after a delayed RPC failure', async () => {
     patchUiState({ sid: 'sid-old' })
     let rejectLookup: ((reason?: unknown) => void) | undefined
+
     const rpc = vi.fn((method: string) => {
       if (method === 'session.last_assistant') {
         return new Promise((_resolve, reject) => {
@@ -1905,9 +2079,11 @@ describe('createSlashHandler', () => {
 
       return Promise.resolve({})
     })
+
     const getHistoryItems = vi.fn(() => [
       { role: 'assistant' as const, text: 'new session answer' }
     ])
+
     const ctx = buildCtx({
       gateway: { ...buildGateway(), rpc },
       local: { ...buildLocal(), getHistoryItems }
@@ -1925,6 +2101,7 @@ describe('createSlashHandler', () => {
 
   it('/last pages the persisted last assistant message', async () => {
     patchUiState({ sid: 'sid-abc' })
+
     const rpc = vi.fn((method: string) => {
       if (method === 'session.last_assistant') {
         return Promise.resolve({ available: true, text: 'persisted answer' })
@@ -1932,6 +2109,7 @@ describe('createSlashHandler', () => {
 
       return Promise.resolve({})
     })
+
     const ctx = buildCtx({
       gateway: { ...buildGateway(), rpc }
     })

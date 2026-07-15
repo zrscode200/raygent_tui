@@ -1,6 +1,7 @@
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { TYPING_IDLE_MS } from '../config/timing.js'
+import { VOICE_STATUS } from '../content/voice.js'
 import { attachedImageNotice } from '../domain/messages.js'
 import { completionToApplyOnSubmit, looksLikeSlashCommand } from '../domain/slash.js'
 import type { GatewayClient } from '../gatewayClient.js'
@@ -52,7 +53,7 @@ export async function startFirstPromptSession({
   send,
   sys
 }: FirstPromptSessionOptions) {
-  patchUiState({ status: 'forging session…' })
+  patchUiState({ status: VOICE_STATUS.startingSession })
 
   try {
     const sid = (await newLiveSession('new live session started', undefined, createParams)) ?? null
@@ -70,7 +71,7 @@ export async function startFirstPromptSession({
 
     turnController.pushActivity(message, 'error')
     sys(`error: ${message}`)
-    patchUiState({ busy: false, status: 'ready' })
+    patchUiState({ busy: false, status: VOICE_STATUS.ready })
 
     return null
   }
@@ -202,7 +203,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
           appendMessage({ role: 'user', text: displayText })
         }
 
-        patchUiState({ busy: true, status: 'running…' })
+        patchUiState({ busy: true, status: VOICE_STATUS.runningTurn })
         turnController.bufRef = ''
         turnController.interrupted = false
 
@@ -213,13 +214,13 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
           if (isSessionBusyError(e)) {
             composerActions.enqueue(submitText)
-            patchUiState({ busy: true, status: 'queued for next turn' })
+            patchUiState({ busy: true, status: VOICE_STATUS.queued })
 
             return sys(`queued: "${submitText.slice(0, 50)}${submitText.length > 50 ? '…' : ''}"`)
           }
 
           sys(`error: ${rpcErrorMessage(e)}`)
-          patchUiState({ busy: false, status: 'ready' })
+          patchUiState({ busy: false, status: VOICE_STATUS.ready })
         })
       }
 
@@ -254,7 +255,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
   const shellExec = useCallback(
     (cmd: string) => {
       appendMessage({ role: 'user', text: `!${cmd}` })
-      patchUiState({ busy: true, status: 'running…' })
+      patchUiState({ busy: true, status: VOICE_STATUS.runningTurn })
 
       gw.request<ShellExecResponse>('shell.exec', { command: cmd })
         .then(raw => {
@@ -275,14 +276,14 @@ export function useSubmission(opts: UseSubmissionOptions) {
           }
         })
         .catch((e: Error) => sys(`error: ${e.message}`))
-        .finally(() => patchUiState({ busy: false, status: 'ready' }))
+        .finally(() => patchUiState({ busy: false, status: VOICE_STATUS.ready }))
     },
     [appendMessage, gw, sys]
   )
 
   const interpolate = useCallback(
     (text: string, then: (result: string) => void) => {
-      patchUiState({ status: 'interpolating…' })
+      patchUiState({ status: VOICE_STATUS.interpolating })
       const matches = [...text.matchAll(new RegExp(INTERPOLATION_RE.source, 'g'))]
 
       Promise.all(

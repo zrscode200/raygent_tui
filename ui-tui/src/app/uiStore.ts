@@ -1,6 +1,7 @@
 import { atom, computed } from 'nanostores'
 
 import { MOUSE_TRACKING } from '../config/env.js'
+import { VOICE_STATUS } from '../content/voice.js'
 import { ZERO } from '../domain/usage.js'
 import { DEFAULT_THEME } from '../theme.js'
 
@@ -26,8 +27,7 @@ const buildUiState = (): UiState => ({
   showCost: false,
   showReasoning: false,
   sid: null,
-  status: 'summoning raygent…',
-  statusBar: 'top',
+  status: VOICE_STATUS.startingGateway,
   streaming: true,
   theme: DEFAULT_THEME,
   usage: ZERO

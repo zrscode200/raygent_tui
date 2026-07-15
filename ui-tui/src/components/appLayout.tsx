@@ -1,5 +1,5 @@
-import { AlternateScreen, Box, NoSelect, ScrollBox, Text } from '@raygent/ink'
 import { useStore } from '@nanostores/react'
+import { AlternateScreen, Box, NoSelect, ScrollBox, Text } from '@raygent/ink'
 import { Fragment, memo, useMemo, useRef } from 'react'
 
 import { useGateway } from '../app/gatewayContext.js'
@@ -21,11 +21,12 @@ import { composerPromptText } from '../lib/prompt.js'
 import { AgentsOverlay } from './agentsOverlay.js'
 import { GoodVibesHeart, StatusRule, StickyPromptTracker, TranscriptScrollbar } from './appChrome.js'
 import { FloatingOverlays, PromptZone } from './appOverlays.js'
-import { Banner, Panel, SessionPanel } from './branding.js'
+import { Panel } from './branding.js'
 import { FpsOverlay } from './fpsOverlay.js'
 import { HelpHint } from './helpHint.js'
 import { MessageLine } from './messageLine.js'
 import { QueuedMessages } from './queuedMessages.js'
+import { IdentityRail, IdleWorkspace, MinimumWidthNotice, shellTier } from './shellChrome.js'
 import { LiveTodoPanel, StreamingAssistant } from './streamingAssistant.js'
 import { TextInput, type TextInputMouseApi } from './textInput.js'
 
@@ -111,13 +112,7 @@ const TranscriptPane = memo(function TranscriptPane({
                 </Box>
               )}
 
-              {row.msg.kind === 'intro' ? (
-                <Box flexDirection="column" paddingTop={1}>
-                  <Banner maxWidth={Math.max(1, composer.cols - 2)} t={ui.theme} />
-
-                  {row.msg.info && <SessionPanel info={row.msg.info} maxWidth={Math.max(1, composer.cols - 2)} sid={ui.sid} t={ui.theme} />}
-                </Box>
-              ) : row.msg.kind === 'panel' && row.msg.panelData ? (
+              {row.msg.kind === 'intro' ? null : row.msg.kind === 'panel' && row.msg.panelData ? (
                 <Panel sections={row.msg.panelData.sections} t={ui.theme} title={row.msg.panelData.title} />
               ) : (
                 <MessageLine
@@ -252,9 +247,7 @@ const ComposerPane = memo(function ComposerPane({
         <Box height={1} onMouseDown={captureInputDrag} onMouseDrag={dragFromSpacer} onMouseUp={endInputDrag} />
       )}
 
-      <StatusRulePane at="top" composer={composer} status={status} />
-
-      <Box flexDirection="column" marginTop={ui.statusBar === 'top' ? 0 : 1} position="relative">
+      <Box flexDirection="column" marginTop={1} position="relative">
         <FloatingOverlays
           cols={composer.cols}
           compIdx={composer.compIdx}
@@ -268,7 +261,7 @@ const ComposerPane = memo(function ComposerPane({
           pagerPageSize={composer.pagerPageSize}
         />
 
-        {composer.input === '?' && !composer.inputBuf.length && <HelpHint t={ui.theme} />}
+        {composer.input === '?' && !composer.inputBuf.length && <HelpHint cols={composer.cols} t={ui.theme} />}
 
         {!isBlocked && (
           <>
@@ -327,7 +320,6 @@ const ComposerPane = memo(function ComposerPane({
 
       {!composer.empty && !ui.sid && <Text color={ui.theme.color.muted}>{ui.theme.brand.icon} {ui.status}</Text>}
 
-      <StatusRulePane at="bottom" composer={composer} status={status} />
     </NoSelect>
   )
 })
@@ -348,23 +340,18 @@ const AgentsOverlayPane = memo(function AgentsOverlayPane() {
   )
 })
 
-const StatusRulePane = memo(function StatusRulePane({
-  at,
+const StatusRailPane = memo(function StatusRailPane({
   composer,
   status
-}: Pick<AppLayoutProps, 'composer' | 'status'> & { at: 'bottom' | 'top' }) {
+}: Pick<AppLayoutProps, 'composer' | 'status'>) {
   const ui = useStore($uiState)
 
-  if (ui.statusBar !== at) {
-    return null
-  }
-
   return (
-    <Box marginTop={at === 'top' ? 1 : 0}>
+    <Box flexShrink={0} paddingX={1}>
       <StatusRule
         bgCount={ui.bgTasks.size}
         busy={ui.busy}
-        cols={composer.cols}
+        cols={Math.max(1, composer.cols - 2)}
         cwdLabel={status.cwdLabel}
         indicatorStyle={ui.indicatorStyle}
         lastTurnEndedAt={status.lastTurnEndedAt}
@@ -404,12 +391,36 @@ export const AppLayout = memo(function AppLayout({
   // stay anchored via normal flex-column flow.
   const Shell = INLINE_MODE ? Fragment : AlternateScreen
   const shellProps = INLINE_MODE ? {} : { mouseTracking }
+  const tier = shellTier(composer.cols)
+  const idle = composer.empty && !ui.busy && !ui.sid && !overlay.agents
+
+  if (tier === 'minimum') {
+    return (
+      <Shell {...shellProps}>
+        <MinimumWidthNotice cols={composer.cols} t={ui.theme} />
+      </Shell>
+    )
+  }
 
   return (
     <Shell {...shellProps}>
       <Box flexDirection="column" flexGrow={1}>
+        <IdentityRail
+          cols={composer.cols}
+          cwdLabel={status.cwdLabel}
+          info={ui.info}
+          onInspect={actions.showSessionInfo}
+          sessionTitle={ui.sessionTitle}
+          sid={ui.sid}
+          t={ui.theme}
+        />
+
         <Box flexDirection="row" flexGrow={1}>
-          {overlay.agents ? (
+          {idle ? (
+            <PerfPane id="idle">
+              <IdleWorkspace cols={composer.cols} t={ui.theme} />
+            </PerfPane>
+          ) : overlay.agents ? (
             <PerfPane id="agents">
               <AgentsOverlayPane />
             </PerfPane>
@@ -443,6 +454,10 @@ export const AppLayout = memo(function AppLayout({
             )}
           </>
         )}
+
+        <PerfPane id="status">
+          <StatusRailPane composer={composer} status={status} />
+        </PerfPane>
       </Box>
     </Shell>
   )

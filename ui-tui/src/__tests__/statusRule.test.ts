@@ -105,11 +105,12 @@ describe('statusBarSegments', () => {
 })
 
 describe('busyIndicatorWidth', () => {
-  it('reserves a bare spinner for the verb-less unicode style', () => {
-    // unicode is a 1-col braille spinner with no verb; far slimmer than the
-    // kaomoji face which carries a wide glyph + rotating verb.
-    expect(busyIndicatorWidth('unicode', false)).toBeLessThan(busyIndicatorWidth('kaomoji', false))
-    expect(busyIndicatorWidth('unicode', false)).toBe(1)
+  it('reserves one deterministic live label for every indicator style', () => {
+    const widths = ['kaomoji', 'emoji', 'ascii', 'unicode'].map(style =>
+      busyIndicatorWidth(style as 'kaomoji' | 'emoji' | 'ascii' | 'unicode', false)
+    )
+
+    expect(new Set(widths)).toEqual(new Set([widths[0]]))
   })
 
   it('reserves room for the elapsed-time tail only when a turn is timed', () => {

@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { FACES } from '../content/faces.js'
 import { HOTKEYS } from '../content/hotkeys.js'
 import { PLACEHOLDERS } from '../content/placeholders.js'
-import { TOOL_VERBS, VERBS } from '../content/verbs.js'
+import { toolVoice } from '../content/voice.js'
 import { ROLE } from '../domain/roles.js'
 import { ZERO } from '../domain/usage.js'
 import { INTERPOLATION_RE } from '../protocol/interpolation.js'
@@ -13,7 +12,7 @@ describe('constants', () => {
   it('ZERO', () => expect(ZERO).toEqual({ calls: 0, input: 0, output: 0, total: 0 }))
 
   it('string arrays are populated', () => {
-    for (const arr of [FACES, PLACEHOLDERS, VERBS]) {
+    for (const arr of [PLACEHOLDERS]) {
       expect(arr.length).toBeGreaterThan(0)
       arr.forEach(s => expect(typeof s).toBe('string'))
     }
@@ -31,9 +30,9 @@ describe('constants', () => {
     expect(HOTKEYS).toContainEqual(['/redraw', 'redraw / repaint'])
   })
 
-  it('TOOL_VERBS maps known tools (verb-only, no emoji)', () => {
-    expect(TOOL_VERBS.terminal).toBe('terminal')
-    expect(TOOL_VERBS.read_file).toBe('reading')
+  it('tool voice maps built-ins to one active/completed vocabulary', () => {
+    expect(toolVoice('terminal')).toMatchObject({ completed: 'Ran', live: 'Running' })
+    expect(toolVoice('read_file')).toMatchObject({ completed: 'Read', live: 'Reading' })
   })
 
   it('INTERPOLATION_RE matches {!cmd}', () => {

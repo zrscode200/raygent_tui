@@ -358,7 +358,7 @@ describe('StatusRule quota notice render priority', () => {
     expect(rendered).toContain('50k')
   })
 
-  it('busy wins: the FaceTicker shows, the notice is hidden mid-turn', () => {
+  it('busy wins: live activity shows and the notice is hidden mid-turn', () => {
     const element = StatusRule({
       ...baseProps,
       busy: true,
@@ -419,7 +419,9 @@ describe('StatusRule quota notice render priority', () => {
         if (Array.isArray(node)) {
           for (const c of node) {
             const f = findShrinkBoxContaining(c)
-            if (f) return f
+            if (f) {
+              return f
+            }
           }
         }
         return null

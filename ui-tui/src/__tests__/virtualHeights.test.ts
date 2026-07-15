@@ -4,6 +4,12 @@ import { estimatedMsgHeight, messageHeightKey, wrappedLines } from '../lib/virtu
 import type { Msg } from '../types.js'
 
 describe('virtual height estimates', () => {
+  it('assigns no transcript height to shell-owned intro metadata', () => {
+    const msg: Msg = { info: { model: 'demo', skills: {}, tools: {} }, kind: 'intro', role: 'system', text: '' }
+
+    expect(estimatedMsgHeight(msg, 80, { compact: false, details: false })).toBe(0)
+  })
+
   it('uses stable content keys across resumed message objects', () => {
     const msg: Msg = { role: 'assistant', text: 'same text', tools: ['Search Files [long message]'] }
 

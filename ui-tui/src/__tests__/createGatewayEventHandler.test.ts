@@ -10,6 +10,7 @@ import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/ov
 import { turnController } from '../app/turnController.js'
 import { getTurnState, resetTurnState } from '../app/turnStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
+import { VOICE_STATUS } from '../content/voice.js'
 import { estimateTokensRough } from '../lib/text.js'
 import type { Msg } from '../types.js'
 
@@ -88,11 +89,40 @@ describe('createGatewayEventHandler', () => {
     } as any)
 
     expect(getUiState().info).toMatchObject({ model: 'demo-model', skills: {}, tools: {} })
-    expect(getUiState().status).toBe('ready')
+    expect(getUiState().status).toBe(VOICE_STATUS.ready)
     expect(appended).toContainEqual({
       role: 'assistant',
       text: 'Raygent gateway session is connected. Echo: hello from vitest'
     })
+  })
+
+  it('applies gateway-global Profile skin changes before the session scope guard', () => {
+    const onEvent = createGatewayEventHandler(buildCtx([]))
+    const current = getUiState().theme
+
+    patchUiState({ sid: 'session-a' })
+    onEvent({
+      payload: {
+        color_mode: 'truecolor',
+        colors: { ...current.color, accent: '#E5B85C' },
+        glyphs: current.glyph,
+        id: 'profile',
+        label: 'Profile',
+        profile_preset: 'developer',
+        schema_version: 1,
+        selection: 'profile',
+        variant: 'dark'
+      },
+      session_id: 'session-b',
+      type: 'skin.changed'
+    } as any)
+
+    expect(getUiState().theme.skin).toMatchObject({
+      id: 'profile',
+      profile_preset: 'developer',
+      selection: 'profile'
+    })
+    expect(getUiState().theme.color.accent).toBe('#E5B85C')
   })
 
   it('ignores a delayed delegation response after the active session changes', async () => {
@@ -168,7 +198,7 @@ describe('createGatewayEventHandler', () => {
       } as any)
       vi.runAllTimers()
 
-      expect(getUiState().status).toBe('thinking in session B')
+      expect(getUiState().status).toBe(VOICE_STATUS.runningTurn)
     } finally {
       vi.useRealTimers()
     }
@@ -177,7 +207,7 @@ describe('createGatewayEventHandler', () => {
   it('ignores scoped status and error events from a hidden live session', () => {
     const ctx = buildCtx([])
     const onEvent = createGatewayEventHandler(ctx)
-    patchUiState({ sid: 'session-b', status: 'ready' })
+    patchUiState({ sid: 'session-b', status: VOICE_STATUS.ready })
 
     onEvent({
       payload: { kind: 'busy', text: 'running session A' },
@@ -190,14 +220,14 @@ describe('createGatewayEventHandler', () => {
       type: 'error'
     } as any)
 
-    expect(getUiState().status).toBe('ready')
+    expect(getUiState().status).toBe(VOICE_STATUS.ready)
     expect(ctx.system.sys).not.toHaveBeenCalled()
     expect(getTurnState().activity).toEqual([])
   })
 
   it('caches a hidden session approval until that live session is selected', () => {
     const onEvent = createGatewayEventHandler(buildCtx([]))
-    patchUiState({ sid: 'session-b', status: 'ready' })
+    patchUiState({ sid: 'session-b', status: VOICE_STATUS.ready })
 
     onEvent({
       payload: {
@@ -211,7 +241,7 @@ describe('createGatewayEventHandler', () => {
     } as any)
 
     expect(getOverlayState().approval).toBeNull()
-    expect(getUiState().status).toBe('ready')
+    expect(getUiState().status).toBe(VOICE_STATUS.ready)
 
     hydratePendingApprovalRequests([], 'session-a', 1)
 
@@ -274,9 +304,11 @@ describe('createGatewayEventHandler', () => {
       if (method === 'config.get') {
         return { config: { display: { tui_auto_resume_recent: false } } }
       }
+
       if (method === 'commands.catalog') {
         return { canon: {}, categories: [], pairs: [], skill_count: 0, sub: {} }
       }
+
       return null
     })
     const onEvent = createGatewayEventHandler(ctx)
@@ -302,7 +334,7 @@ describe('createGatewayEventHandler', () => {
     } as any)
 
     expect(ctx.session.newSession).not.toHaveBeenCalled()
-    expect(getUiState().status).toBe('ready')
+    expect(getUiState().status).toBe(VOICE_STATUS.ready)
     expect(getTurnState().activity.some(item => item.text.includes('command catalog unavailable'))).toBe(false)
     expect(appended.filter(msg => msg.role === 'user' || msg.role === 'assistant')).toEqual([
       { role: 'user', text: 'first prompt' },
@@ -387,13 +419,13 @@ describe('createGatewayEventHandler', () => {
 
       expect(ctx.system.sys).not.toHaveBeenCalled()
       expect(appended).toEqual([])
-      expect(getUiState().status).toBe('compressing 968 messages (~123,400 tok)...')
+      expect(getUiState().status).toBe(VOICE_STATUS.compressingContext)
       expect(getTurnState().activity).toEqual([
         expect.objectContaining({ text: 'compressing 968 messages (~123,400 tok)...', tone: 'info' })
       ])
 
       vi.advanceTimersByTime(4001)
-      expect(getUiState().status).toBe('ready')
+      expect(getUiState().status).toBe(VOICE_STATUS.ready)
     } finally {
       vi.useRealTimers()
     }
@@ -461,10 +493,10 @@ describe('createGatewayEventHandler', () => {
       } as any)
 
       expect(ctx.system.sys).toHaveBeenCalledWith(verdict)
-      expect(getUiState().status).toBe('✓ goal complete')
+      expect(getUiState().status).toBe(VOICE_STATUS.goalComplete)
 
       vi.advanceTimersByTime(6001)
-      expect(getUiState().status).toBe('ready')
+      expect(getUiState().status).toBe(VOICE_STATUS.ready)
     } finally {
       vi.useRealTimers()
     }
@@ -478,13 +510,13 @@ describe('createGatewayEventHandler', () => {
       payload: { kind: 'goal', text: '↻ Continuing toward goal (1/10): reason' },
       type: 'status.update'
     } as any)
-    expect(getUiState().status).toBe('↻ goal continuing')
+    expect(getUiState().status).toBe(VOICE_STATUS.goalContinuing)
 
     onEvent({
       payload: { kind: 'goal', text: '⏸ Goal paused — budget exhausted.' },
       type: 'status.update'
     } as any)
-    expect(getUiState().status).toBe('⏸ goal paused')
+    expect(getUiState().status).toBe(VOICE_STATUS.goalPaused)
   })
 
   it('surfaces self-improvement review summaries as a persistent system line', () => {
@@ -579,8 +611,8 @@ describe('createGatewayEventHandler', () => {
     const toolTrails = appended.filter(msg => msg.kind === 'trail' && msg.tools?.length)
     expect(toolTrails).toHaveLength(1)
     expect(toolTrails[0]?.tools).toHaveLength(2)
-    expect(toolTrails[0]?.tools?.[0]).toContain('Search Files')
-    expect(toolTrails[0]?.tools?.[1]).toContain('Read File')
+    expect(toolTrails[0]?.tools?.[0]).toContain('Searched alpha')
+    expect(toolTrails[0]?.tools?.[1]).toContain('Read beta')
   })
 
   it('keeps tool tokens across handler recreation mid-turn', () => {
@@ -669,12 +701,12 @@ describe('createGatewayEventHandler', () => {
       onEvent({ payload: {}, type: 'message.start' } as any)
       onEvent({ payload: { text: 'final answer' }, type: 'message.complete' } as any)
       expect(getUiState().busy).toBe(false)
-      expect(getUiState().status).toBe('ready')
+      expect(getUiState().status).toBe(VOICE_STATUS.ready)
 
       onEvent({ payload: { text: 'thinking...' }, type: 'thinking.delta' } as any)
       vi.runOnlyPendingTimers()
 
-      expect(getUiState().status).toBe('ready')
+      expect(getUiState().status).toBe(VOICE_STATUS.ready)
       expect(getTurnState().reasoning).toBe('')
     } finally {
       vi.useRealTimers()
@@ -861,6 +893,7 @@ describe('createGatewayEventHandler', () => {
       .filter((m): m is Msg => (m as Msg).role === 'assistant')
       .map(m => m.text)
       .join('')
+
     expect(assistantText).toContain('Hello')
   })
 
@@ -886,7 +919,7 @@ describe('createGatewayEventHandler', () => {
         kind: 'diff',
         role: 'assistant',
         text: block,
-        tools: [expect.stringMatching(/^Patch\("foo\.ts"\)(?: \([^)]+\))? ✓$/)]
+        tools: [expect.stringMatching(/^Patched foo\.ts(?: \([^)]+\))? ✓$/)]
       }
     ])
 
@@ -964,7 +997,7 @@ describe('createGatewayEventHandler', () => {
     expect(appended[0]?.kind).toBe('diff')
     expect(appended[0]?.text).not.toContain('┊ review diff')
     expect(appended[0]?.text).toContain('--- a/foo.ts')
-    expect(appended[0]?.tools?.[0]).toContain('Tool')
+    expect(appended[0]?.tools?.[0]).toContain('Completed Tool')
     expect(appended[1]?.text).toBe('done')
   })
 
@@ -1001,7 +1034,7 @@ describe('createGatewayEventHandler', () => {
     expect(appended).toHaveLength(2)
     expect(appended[0]?.kind).toBe('diff')
     expect(appended[0]?.text).toContain('```diff')
-    expect(appended[0]?.tools?.[0]).toContain('Review Diff')
+    expect(appended[0]?.tools?.[0]).toContain('Completed Review Diff')
     expect(appended[0]?.tools?.[0]).not.toContain('--- a/foo.ts')
     expect(appended[1]?.text).toBe('done')
     expect(appended[1]?.tools ?? []).toEqual([])
@@ -1076,13 +1109,13 @@ describe('createGatewayEventHandler', () => {
 
     createGatewayEventHandler(ctx)({ payload: {}, type: 'gateway.ready' } as any)
 
-    await vi.waitFor(() => expect(getUiState().status).toBe('ready'))
+    await vi.waitFor(() => expect(getUiState().status).toBe(VOICE_STATUS.ready))
     expect(getUiState().sid).toBeNull()
     expect(newSession).not.toHaveBeenCalled()
     expect(ctx.gateway.rpc).not.toHaveBeenCalledWith('session.create', expect.anything())
     expect(resumeById).not.toHaveBeenCalled()
     await vi.waitFor(() => expect(history[0]?.info?.workspace_profile?.name).toBe('Clean Space'))
-    expect(getUiState().info?.model).toBe('workspace idle')
+    expect(getUiState().info?.model).toBe('')
     expect(getUiState().info?.workspace_capabilities?.skills?.items?.[0]?.name).toBe('clean')
   })
 
@@ -1095,7 +1128,7 @@ describe('createGatewayEventHandler', () => {
     ctx.session.newSession = newSession
     // Mimic resumeById's synchronous status write so the test proves the
     // "recovering session…" label is applied *after* (and survives) it.
-    ctx.session.resumeById = resumeById.mockImplementation(() => patchUiState({ status: 'resuming…' }))
+    ctx.session.resumeById = resumeById.mockImplementation(() => patchUiState({ status: VOICE_STATUS.resumingSession }))
     ctx.session.STARTUP_RESUME_ID = ''
     ctx.session.recoverSidRef = ref<null | string>('sess-crashed')
 
@@ -1108,7 +1141,7 @@ describe('createGatewayEventHandler', () => {
     // One-shot: the ref is consumed so a later ordinary restart forges/resumes
     // per config instead of re-resuming the recovered session.
     expect(ctx.session.recoverSidRef.current).toBeNull()
-    expect(getUiState().status).toBe('recovering session…')
+    expect(getUiState().status).toBe(VOICE_STATUS.recoveringSession)
   })
 
   it('on gateway.ready with auto_resume on and a recent session, resumes it', async () => {
@@ -1161,7 +1194,7 @@ describe('createGatewayEventHandler', () => {
 
     createGatewayEventHandler(ctx)({ payload: {}, type: 'gateway.ready' } as any)
 
-    await vi.waitFor(() => expect(getUiState().status).toBe('ready'))
+    await vi.waitFor(() => expect(getUiState().status).toBe(VOICE_STATUS.ready))
     expect(getUiState().sid).toBeNull()
     expect(newSession).not.toHaveBeenCalled()
     expect(resumeById).not.toHaveBeenCalled()
@@ -1186,7 +1219,7 @@ describe('createGatewayEventHandler', () => {
 
     createGatewayEventHandler(ctx)({ payload: {}, type: 'gateway.ready' } as any)
 
-    await vi.waitFor(() => expect(getUiState().status).toBe('ready'))
+    await vi.waitFor(() => expect(getUiState().status).toBe(VOICE_STATUS.ready))
     expect(getUiState().sid).toBeNull()
     expect(newSession).not.toHaveBeenCalled()
     expect(resumeById).not.toHaveBeenCalled()
@@ -1215,7 +1248,7 @@ describe('createGatewayEventHandler', () => {
 
     createGatewayEventHandler(ctx)({ payload: {}, type: 'gateway.ready' } as any)
 
-    await vi.waitFor(() => expect(getUiState().status).toBe('ready'))
+    await vi.waitFor(() => expect(getUiState().status).toBe(VOICE_STATUS.ready))
     expect(getUiState().sid).toBeNull()
     expect(newSession).not.toHaveBeenCalled()
     expect(resumeById).not.toHaveBeenCalled()
@@ -1405,16 +1438,18 @@ describe('createGatewayEventHandler', () => {
 
     expect(getOverlayState().approval).toBeNull()
     expect(getOverlayState().approvalQueue).toEqual([])
-    expect(getUiState().status).toBe('ready')
+    expect(getUiState().status).toBe(VOICE_STATUS.ready)
   })
 
   it('still surfaces terminal turn failures as errors', () => {
     const appended: Msg[] = []
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
+    const ctx = buildCtx(appended)
+    const onEvent = createGatewayEventHandler(ctx)
 
     onEvent({ payload: { message: 'boom' }, type: 'error' } as any)
 
     expect(getTurnState().activity).toMatchObject([{ text: 'boom', tone: 'error' }])
+    expect(ctx.system.sys).toHaveBeenCalledWith('Turn failed · boom · Retry or open /logs')
   })
 
   it('accepts timeout/error subagent terminal statuses and ignores stale live events', () => {
@@ -1584,6 +1619,27 @@ describe('createGatewayEventHandler', () => {
     expect(getTurnState().activity.filter(a => a.text.includes('/agents'))).toHaveLength(0)
   })
 
+  it('routes live and completed tool events through the typed tool vocabulary', () => {
+    const onEvent = createGatewayEventHandler(buildCtx([]))
+
+    onEvent({ payload: {}, type: 'message.start' } as any)
+    onEvent({ payload: { name: 'read_file' }, type: 'tool.generating' } as any)
+
+    expect(getTurnState().turnTrail).toEqual(['Reading'])
+
+    onEvent({
+      payload: { context: 'src/query.py', name: 'read_file', tool_id: 'tool-1' },
+      type: 'tool.start'
+    } as any)
+    onEvent({
+      payload: { duration_s: 0.9, name: 'read_file', summary: '220 lines', tool_id: 'tool-1' },
+      type: 'tool.complete'
+    } as any)
+
+    expect(getTurnState().streamPendingTools).toEqual(['Read src/query.py (0.9s) :: 220 lines ✓'])
+    expect(getTurnState().turnTrail).toEqual([VOICE_STATUS.analyzingToolOutput])
+  })
+
   it('drops stale reasoning/tool/todos events after ctrl-c until the next message starts', () => {
     // Repro for the discord report: ctrl-c interrupts, but late reasoning/tool
     // events from the still-winding-down agent loop kept populating the UI for
@@ -1634,7 +1690,7 @@ describe('createGatewayEventHandler', () => {
         },
         type: 'tool.start'
       } as any)
-      // Late tool.generating must NOT push a 'drafting …' line into the trail.
+      // Late tool.generating must not push a typed live-tool line into the trail.
       const trailBefore = getTurnState().turnTrail.length
       onEvent({ payload: { name: 'browser' }, type: 'tool.generating' } as any)
       expect(getTurnState().turnTrail.length).toBe(trailBefore)

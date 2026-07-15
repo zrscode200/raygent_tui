@@ -1,3 +1,5 @@
+import type { GatewaySkin, GatewaySkinColors, GatewaySkinGlyphs } from './gatewayTypes.js'
+
 export interface ThemeColors {
   primary: string
   accent: string
@@ -47,8 +49,8 @@ export interface ThemeBrand {
 export interface Theme {
   color: ThemeColors
   brand: ThemeBrand
-  bannerLogo: string
-  bannerHero: string
+  glyph: GatewaySkinGlyphs
+  skin: Pick<GatewaySkin, 'color_mode' | 'id' | 'label' | 'profile_preset' | 'selection' | 'variant'>
 }
 
 // ── Color math ───────────────────────────────────────────────────────
@@ -246,12 +248,11 @@ const BRAND: ThemeBrand = {
   helpHeader: 'Raygent Commands'
 }
 
-const cleanPromptSymbol = (s: string | undefined, fallback: string) => {
-  const cleaned = String(s ?? '')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-  return cleaned || fallback
+const GLYPHS: GatewaySkinGlyphs = {
+  disclosureClosed: '▸',
+  disclosureOpen: '▾',
+  focus: '▌',
+  product: '◆'
 }
 
 export const DARK_THEME: Theme = {
@@ -273,8 +274,7 @@ export const DARK_THEME: Theme = {
 
     prompt: '#8CE7D1',
     // sessionLabel/sessionBorder intentionally track the `dim` value — they
-    // are "same role, same colour" by design.  fromSkin's banner_dim fallback
-    // relies on this pairing (#11300).
+    // are "same role, same colour" by design.
     sessionLabel: '#94A3B8',
     sessionBorder: '#94A3B8',
 
@@ -294,14 +294,19 @@ export const DARK_THEME: Theme = {
   },
 
   brand: BRAND,
-
-  bannerLogo: '',
-  bannerHero: ''
+  glyph: GLYPHS,
+  skin: {
+    color_mode: 'truecolor',
+    id: 'raygent_dark',
+    label: 'Raygent Dark',
+    selection: 'raygent_dark',
+    variant: 'dark'
+  }
 }
 
 // Light-terminal palette: lower-contrast operator colours that stay legible on
-// white backgrounds. Same shape as DARK_THEME so `fromSkin` layers cleanly
-// (#11300).
+// white backgrounds. Same shape as DARK_THEME so every gateway descriptor
+// stays structurally complete (#11300).
 export const LIGHT_THEME: Theme = {
   color: {
     primary: '#006B5E',
@@ -339,9 +344,14 @@ export const LIGHT_THEME: Theme = {
   },
 
   brand: BRAND,
-
-  bannerLogo: '',
-  bannerHero: ''
+  glyph: GLYPHS,
+  skin: {
+    color_mode: 'truecolor',
+    id: 'raygent_light',
+    label: 'Raygent Light',
+    selection: 'raygent_light',
+    variant: 'light'
+  }
 }
 
 const TRUE_RE = /^(?:1|true|yes|on)$/
@@ -506,79 +516,44 @@ export const DEFAULT_THEME: Theme = normalizeThemeForAnsiLightTerminal(
   DEFAULT_LIGHT_MODE
 )
 
-// ── Skin → Theme ─────────────────────────────────────────────────────
+// ── Gateway skin → Theme ──────────────────────────────────────────────
 
-export function fromSkin(
-  colors: Record<string, string>,
-  branding: Record<string, string>,
-  bannerLogo = '',
-  bannerHero = '',
-  toolPrefix = '',
-  helpHeader = ''
-): Theme {
-  const d = DEFAULT_THEME
-  const c = (k: string) => colors[k]
-  const hasSkinColors = Object.keys(colors).length > 0
+const COLOR_KEYS = Object.keys(DARK_THEME.color) as (keyof ThemeColors)[]
+const GLYPH_KEYS = Object.keys(GLYPHS) as (keyof GatewaySkinGlyphs)[]
 
-  const accent = c('ui_accent') ?? c('banner_accent') ?? d.color.accent
-  const bannerAccent = c('banner_accent') ?? c('banner_title') ?? d.color.accent
-  const muted = c('banner_dim') ?? d.color.muted
-  const completionBg = c('completion_menu_bg') ?? d.color.completionBg
+const completeStrings = <T extends object>(value: unknown, keys: readonly (keyof T)[]): value is T => {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
 
-  const completionCurrentBg =
-    c('completion_menu_current_bg') ??
-    (hasSkinColors ? mix(completionBg, bannerAccent, 0.25) : d.color.completionCurrentBg)
+  return keys.every(key => typeof (value as T)[key] === 'string' && Boolean((value as T)[key]))
+}
 
-  const completionMetaBg = c('completion_menu_meta_bg') ?? completionBg
-  const completionMetaCurrentBg = c('completion_menu_meta_current_bg') ?? completionCurrentBg
+export function themeFromSkin(skin: GatewaySkin | null | undefined): Theme {
+  if (
+    !skin ||
+    skin.schema_version !== 1 ||
+    !completeStrings<GatewaySkinColors>(skin.colors, COLOR_KEYS) ||
+    !completeStrings<GatewaySkinGlyphs>(skin.glyphs, GLYPH_KEYS)
+  ) {
+    return DEFAULT_THEME
+  }
 
-  return normalizeThemeForAnsiLightTerminal({
-    color: {
-      primary: c('ui_primary') ?? c('banner_title') ?? d.color.primary,
-      accent,
-      border: c('ui_border') ?? c('banner_border') ?? d.color.border,
-      text: c('ui_text') ?? c('banner_text') ?? d.color.text,
-      muted,
-      completionBg,
-      completionCurrentBg,
-      completionMetaBg,
-      completionMetaCurrentBg,
-
-      label: c('ui_label') ?? d.color.label,
-      ok: c('ui_ok') ?? d.color.ok,
-      error: c('ui_error') ?? d.color.error,
-      warn: c('ui_warn') ?? d.color.warn,
-
-      prompt: c('prompt') ?? c('banner_text') ?? d.color.prompt,
-      sessionLabel: c('session_label') ?? muted,
-      sessionBorder: c('session_border') ?? muted,
-
-      statusBg: d.color.statusBg,
-      statusFg: d.color.statusFg,
-      statusGood: c('ui_ok') ?? d.color.statusGood,
-      statusWarn: c('ui_warn') ?? d.color.statusWarn,
-      statusBad: d.color.statusBad,
-      statusCritical: d.color.statusCritical,
-      selectionBg: c('selection_bg') ?? c('completion_menu_current_bg') ?? (hasSkinColors ? completionCurrentBg : d.color.selectionBg),
-
-      diffAdded: d.color.diffAdded,
-      diffRemoved: d.color.diffRemoved,
-      diffAddedWord: d.color.diffAddedWord,
-      diffRemovedWord: d.color.diffRemovedWord,
-      shellDollar: c('shell_dollar') ?? d.color.shellDollar
+  return normalizeThemeForAnsiLightTerminal(
+    {
+      brand: BRAND,
+      color: { ...skin.colors },
+      glyph: { ...skin.glyphs },
+      skin: {
+        color_mode: skin.color_mode,
+        id: skin.id,
+        label: skin.label,
+        ...(skin.profile_preset ? { profile_preset: skin.profile_preset } : {}),
+        selection: skin.selection,
+        variant: skin.variant
+      }
     },
-
-    brand: {
-      name: branding.agent_name ?? d.brand.name,
-      icon: d.brand.icon,
-      prompt: cleanPromptSymbol(branding.prompt_symbol, d.brand.prompt),
-      welcome: branding.welcome ?? d.brand.welcome,
-      goodbye: branding.goodbye ?? d.brand.goodbye,
-      tool: toolPrefix || d.brand.tool,
-      helpHeader: branding.help_header ?? (helpHeader || d.brand.helpHeader)
-    },
-
-    bannerLogo,
-    bannerHero
-  }, process.env, DEFAULT_LIGHT_MODE)
+    process.env,
+    skin.variant === 'light'
+  )
 }

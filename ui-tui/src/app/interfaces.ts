@@ -26,8 +26,6 @@ export interface StateSetter<T> {
   (value: SetStateAction<T>): void
 }
 
-export type StatusBarMode = 'bottom' | 'off' | 'top'
-
 export type BusyInputMode = 'interrupt' | 'queue' | 'steer'
 
 export type NoticeLevel = 'error' | 'info' | 'success' | 'warn'
@@ -137,7 +135,6 @@ export interface UiState {
   indicatorStyle: IndicatorStyle
   sid: null | string
   status: string
-  statusBar: StatusBarMode
   streaming: boolean
   theme: Theme
   usage: Usage
@@ -355,6 +352,7 @@ export interface AppLayoutActions {
   newPromptSession: (prompt: string, modelArg?: string) => void
   onModelSelect: (value: string) => void
   resumeById: (id: string) => void
+  showSessionInfo: () => void
   setStickyPrompt: (value: string) => void
 }
 

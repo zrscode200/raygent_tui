@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $uiState, resetUiState } from '../app/uiStore.js'
 import {
@@ -7,10 +7,8 @@ import {
   normalizeBusyInputMode,
   normalizeIndicatorStyle,
   normalizeMouseTracking,
-  normalizeStatusBar,
   refreshMcpConfigForNextSession
 } from '../app/useConfigSync.js'
-import type { ParsedVoiceRecordKey } from '../lib/platform.js'
 
 describe('applyDisplay', () => {
   beforeEach(() => {
@@ -30,8 +28,7 @@ describe('applyDisplay', () => {
             show_cost: true,
             show_reasoning: true,
             streaming: false,
-            tui_compact: true,
-            tui_statusbar: false
+            tui_compact: true
           }
         }
       },
@@ -45,18 +42,7 @@ describe('applyDisplay', () => {
     expect(s.inlineDiffs).toBe(false)
     expect(s.showCost).toBe(true)
     expect(s.showReasoning).toBe(true)
-    expect(s.statusBar).toBe('off')
     expect(s.streaming).toBe(false)
-  })
-
-  it('coerces legacy true + "on" alias to top', () => {
-    const setBell = vi.fn()
-
-    applyDisplay({ config: { display: { tui_statusbar: true as unknown as 'on' } } }, setBell)
-    expect($uiState.get().statusBar).toBe('top')
-
-    applyDisplay({ config: { display: { tui_statusbar: 'on' } } }, setBell)
-    expect($uiState.get().statusBar).toBe('top')
   })
 
   it('applies v1 parity defaults when display fields are missing', () => {
@@ -69,7 +55,6 @@ describe('applyDisplay', () => {
     expect(s.inlineDiffs).toBe(true)
     expect(s.showCost).toBe(false)
     expect(s.showReasoning).toBe(false)
-    expect(s.statusBar).toBe('top')
     expect(s.streaming).toBe(true)
     expect(s.sections).toEqual({})
   })
@@ -157,43 +142,6 @@ describe('applyDisplay', () => {
     expect(s.streaming).toBe(true)
   })
 
-  it('accepts the new string statusBar modes', () => {
-    const setBell = vi.fn()
-
-    applyDisplay({ config: { display: { tui_statusbar: 'bottom' } } }, setBell)
-    expect($uiState.get().statusBar).toBe('bottom')
-
-    applyDisplay({ config: { display: { tui_statusbar: 'top' } } }, setBell)
-    expect($uiState.get().statusBar).toBe('top')
-  })
-})
-
-describe('normalizeStatusBar', () => {
-  it('maps legacy bool + on alias to top/off', () => {
-    expect(normalizeStatusBar(true)).toBe('top')
-    expect(normalizeStatusBar(false)).toBe('off')
-    expect(normalizeStatusBar('on')).toBe('top')
-  })
-
-  it('passes through the canonical enum', () => {
-    expect(normalizeStatusBar('off')).toBe('off')
-    expect(normalizeStatusBar('top')).toBe('top')
-    expect(normalizeStatusBar('bottom')).toBe('bottom')
-  })
-
-  it('defaults missing/unknown values to top', () => {
-    expect(normalizeStatusBar(undefined)).toBe('top')
-    expect(normalizeStatusBar(null)).toBe('top')
-    expect(normalizeStatusBar('sideways')).toBe('top')
-    expect(normalizeStatusBar(42)).toBe('top')
-  })
-
-  it('trims whitespace and folds case', () => {
-    expect(normalizeStatusBar(' Bottom ')).toBe('bottom')
-    expect(normalizeStatusBar('TOP')).toBe('top')
-    expect(normalizeStatusBar('  on  ')).toBe('top')
-    expect(normalizeStatusBar('OFF')).toBe('off')
-  })
 })
 
 describe('normalizeMouseTracking', () => {
@@ -467,6 +415,7 @@ describe('refreshMcpConfigForNextSession', () => {
       on: vi.fn(),
       off: vi.fn()
     } as any
+
     const onActivity = vi.fn()
 
     const response = await refreshMcpConfigForNextSession(gw, 'session-1', onActivity)
@@ -484,6 +433,7 @@ describe('refreshMcpConfigForNextSession', () => {
       on: vi.fn(),
       off: vi.fn()
     } as any
+
     const onActivity = vi.fn()
 
     expect(await refreshMcpConfigForNextSession(gw, 'session-1', onActivity)).toBeNull()
