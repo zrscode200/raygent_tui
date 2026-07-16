@@ -331,10 +331,12 @@ Notes:
   rebuilt by these picker choices. `full_developer` requires a second explicit
   acknowledgement in the picker before the preset flags are emitted.
 - The sessions overlay also displays current-workspace catalog rows from
-  `.raygent/tui/session-catalog.json`. These rows are cataloged product
-  records, not current-process live sessions. Enter/click on a catalog-only row
-  calls `session.resume`; eligible rows recover into a new replay-backed
-  Raygent runtime, while ineligible rows return bounded recovery errors.
+  Raygent's per-user external state root, keyed by workspace path. Repo-local
+  `.raygent/tui/session-catalog.json` files are ignored. These rows are
+  cataloged product records, not current-process live sessions. Enter/click on
+  a catalog-only row calls `session.resume`; eligible rows recover into a new
+  replay-backed Raygent runtime, while ineligible rows return bounded recovery
+  errors.
 - `/preset_agent` opens a preset-only picker using the same descriptor-backed
   rows and full-developer acknowledgement path. Typed forms such as
   `/preset_agent chat` are accepted; unsupported typed presets surface the

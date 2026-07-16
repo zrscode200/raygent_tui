@@ -391,6 +391,70 @@ describe('createGatewayEventHandler', () => {
     expect(getDisplayState().blocks[0]).toMatchObject({ canonicalized: true, kind: 'assistant' })
   })
 
+  it('canonicalizes multiple assistant messages in place around interleaved tools', () => {
+    const history: Msg[] = []
+    const ctx = buildCtx(history)
+
+    ctx.transcript.setHistoryItems = vi.fn((update: (items: Msg[]) => Msg[]) => {
+      history.splice(0, history.length, ...update(history))
+    })
+
+    const onEvent = createGatewayEventHandler(ctx)
+
+    const scope = {
+      depth: 0,
+      root_session_id: 'session-1',
+      runtime_session_id: 'runtime-1'
+    }
+
+    const assistant = (sequence: number, streamId: string, text: string) => ({
+      payload: {
+        event_id: `assistant-${sequence}`,
+        occurred_at: sequence,
+        payload: { is_final: true, stream_id: streamId, text },
+        schema_version: 1,
+        scope,
+        sequence,
+        type: 'assistant.delta'
+      },
+      session_id: 'session-1',
+      type: 'display.event'
+    })
+
+    patchUiState({ sid: 'session-1' })
+    resetDisplayState('session-1')
+    onEvent(assistant(1, 'stream-1', 'partial A') as any)
+    onEvent({
+      payload: {
+        event_id: 'tool-2',
+        occurred_at: 2,
+        payload: { tool_name: 'Read', tool_use_id: 'tool-1' },
+        schema_version: 1,
+        scope,
+        sequence: 2,
+        type: 'tool.queued'
+      },
+      session_id: 'session-1',
+      type: 'display.event'
+    } as any)
+    onEvent(assistant(3, 'stream-2', 'partial B') as any)
+    onEvent({ payload: { text: 'canonical A' }, session_id: 'session-1', type: 'message.complete' } as any)
+    onEvent({ payload: { text: 'canonical B' }, session_id: 'session-1', type: 'message.complete' } as any)
+
+    const toolKey = getDisplayState().blocks.find(block => block.kind === 'tool')?.key
+
+    expect(toolKey).toBeDefined()
+    expect(history).toEqual([
+      { role: 'assistant', text: 'canonical A' },
+      { displayBlockKeys: [toolKey!], kind: 'display', role: 'system', text: '' },
+      { role: 'assistant', text: 'canonical B' }
+    ])
+    expect(getDisplayState().blocks.filter(block => block.kind === 'assistant')).toEqual([
+      expect.objectContaining({ canonicalized: true, text: 'partial A' }),
+      expect.objectContaining({ canonicalized: true, text: 'partial B' })
+    ])
+  })
+
   it('caches typed display events for inactive sessions without leaking them into the active transcript', () => {
     const onEvent = createGatewayEventHandler(buildCtx([]))
 
@@ -422,6 +486,38 @@ describe('createGatewayEventHandler', () => {
     resetDisplayState('session-2')
     expect(restoreDisplayState('session-2')).toBe(true)
     expect(getDisplayState().blocks[0]).toMatchObject({ kind: 'tool', stage: 'queued', toolName: 'Read' })
+  })
+
+  it('canonicalizes completed assistant blocks while their live session is hidden', () => {
+    const onEvent = createGatewayEventHandler(buildCtx([]))
+
+    patchUiState({ sid: 'session-1' })
+    resetDisplayState('session-2')
+    resetDisplayState('session-1')
+    onEvent({
+      payload: {
+        event_id: 'assistant-1',
+        occurred_at: 1,
+        payload: { is_final: true, stream_id: 'stream-1', text: 'partial answer' },
+        schema_version: 1,
+        scope: { depth: 0, root_session_id: 'session-2', runtime_session_id: 'runtime-2' },
+        sequence: 1,
+        type: 'assistant.delta'
+      },
+      session_id: 'session-2',
+      type: 'display.event'
+    } as any)
+    onEvent({
+      payload: { text: 'canonical answer' },
+      session_id: 'session-2',
+      type: 'message.complete'
+    } as any)
+
+    resetDisplayState('session-2')
+    expect(restoreDisplayState('session-2')).toBe(true)
+    expect(getDisplayState().blocks).toEqual([
+      expect.objectContaining({ canonicalized: true, kind: 'assistant', text: 'partial answer' })
+    ])
   })
 
   it('applies gateway-global Profile skin changes before the session scope guard', () => {

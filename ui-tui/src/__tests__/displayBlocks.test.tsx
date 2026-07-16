@@ -177,7 +177,7 @@ describe('typed display rows', () => {
       text: ''
     })
 
-    expect(output).toContain('›')
+    expect(output).toContain(DEFAULT_THEME.glyph.focus)
     expect(output).toContain('Prepared · Read README.md')
   })
 
@@ -209,6 +209,55 @@ describe('typed display rows', () => {
     expect(renderMessage({ displayBlockKeys: [block.key], kind: 'display', role: 'system', text: '' })).toContain(
       'Reading README.md'
     )
+  })
+
+  it('uses status-aware voice for every non-success tool settlement', () => {
+    const statuses = [
+      'aborted',
+      'denied',
+      'failed',
+      'fallback_discarded',
+      'interrupted',
+      'sibling_cancelled',
+      'unknown_tool',
+      'validation_error'
+    ]
+
+    for (const [index, status] of statuses.entries()) {
+      const settled = event(
+        'tool.settled',
+        {
+          fields: [{ name: 'command', provenance: 'model_intent', value: 'npm test' }],
+          mutations: [],
+          status,
+          tool_name: status === 'unknown_tool' ? 'MysteryTool' : 'Bash',
+          tool_use_id: `tool-${index}`,
+          unavailable: []
+        },
+        index + 1
+      )
+
+      const replay = parseDisplayReplay(
+        {
+          available: true,
+          chronology: [{ event: settled, kind: 'event' }],
+          complete: true,
+          high_watermark: index + 1,
+          record_count: 1,
+          root_session_id: 'session-1',
+          warnings: []
+        },
+        'session-1'
+      )
+
+      hydrateDisplayState('session-1', replay)
+      const block = getDisplayState().blocks[0]!
+      const output = renderMessage({ displayBlockKeys: [block.key], kind: 'display', role: 'system', text: '' })
+
+      expect(output).not.toContain('Ran npm test')
+      expect(output).not.toContain('Completed Mystery Tool')
+      expect(output).toContain(status.replaceAll('_', ' '))
+    }
   })
 
   it('renders one chronological context disclosure for consecutive read tools', () => {
@@ -397,5 +446,38 @@ describe('typed display rows', () => {
     expect(blockOutput).toContain('1.2s')
     expect(blockOutput).toContain('Display gap · subscriber overflow · sequences 3-4')
     expect(capabilityOutput).toContain('Display details limited · 2 capabilities')
+  })
+
+  it('names failed child settlement without claiming completion', () => {
+    resetDisplayState('session-1')
+    applyDisplayEvent(
+      event(
+        'child.started',
+        {
+          child_id: 'child-1',
+          goal: { original_char_count: 6, retained_line_count: 1, text: 'review', truncated: false },
+          name: 'reviewer'
+        },
+        1
+      )
+    )
+    applyDisplayEvent(
+      event(
+        'child.settled',
+        {
+          child_id: 'child-1',
+          duration_ms: 1200,
+          error_kind: 'execution',
+          name: 'reviewer',
+          status: 'failed'
+        },
+        2
+      )
+    )
+    const block = getDisplayState().blocks[0]!
+    const output = renderMessage({ displayBlockKeys: [block.key], kind: 'display', role: 'system', text: '' })
+
+    expect(output).toContain('Child failed · reviewer')
+    expect(output).not.toContain('Child completed')
   })
 })

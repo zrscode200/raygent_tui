@@ -33,7 +33,8 @@ import { applyDelegationStatus, getDelegationState } from './delegationStore.js'
 import {
   applyDisplayEvent,
   applyInactiveDisplayEvent,
-  claimLatestDisplayAssistant,
+  claimNextDisplayAssistant,
+  claimNextInactiveDisplayAssistant,
   getDisplayState,
   pushDisplayDiagnostic,
   pushInactiveDisplayDiagnostic
@@ -483,6 +484,8 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         applyInactiveDisplayEvent(ev.payload)
       } else if (ev.type === 'display.diagnostic') {
         pushInactiveDisplayDiagnostic(ev.session_id, ev.payload.code)
+      } else if (ev.type === 'message.complete' && String(ev.payload?.text ?? ev.payload?.rendered ?? '').trim()) {
+        claimNextInactiveDisplayAssistant(ev.session_id)
       } else if (ev.type === 'approval.request') {
         cacheHiddenApprovalRequest(ev.payload, ev.session_id)
       } else if (ev.type === 'approval.retired') {
@@ -923,26 +926,32 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         const { finalMessages, finalText, wasInterrupted } = turnController.recordMessageComplete(ev.payload ?? {})
 
         if (!wasInterrupted) {
-          if (finalText) {
-            const displayAssistantKey = claimLatestDisplayAssistant()
-
-            if (displayAssistantKey) {
-              setHistoryItems(previous =>
-                previous.filter(
-                  message =>
-                    message.kind !== 'display' || !message.displayBlockKeys?.includes(displayAssistantKey)
-                )
-              )
-            }
-          }
-
           const msgs: Msg[] = finalMessages.length
             ? finalMessages
             : finalText
               ? [{ role: 'assistant', text: finalText }]
               : []
 
-          msgs.forEach(appendMessage)
+          const displayAssistantKey = finalText ? claimNextDisplayAssistant() : null
+
+          if (displayAssistantKey && msgs.length) {
+            setHistoryItems(previous => {
+              const placeholderIndex = previous.findIndex(
+                message =>
+                  message.kind === 'display' && message.displayBlockKeys?.includes(displayAssistantKey)
+              )
+
+              return placeholderIndex < 0
+                ? [...previous, ...msgs]
+                : [
+                    ...previous.slice(0, placeholderIndex),
+                    ...msgs,
+                    ...previous.slice(placeholderIndex + 1)
+                  ]
+            })
+          } else {
+            msgs.forEach(appendMessage)
+          }
 
           if (bellOnComplete && stdout?.isTTY) {
             stdout.write('\x07')

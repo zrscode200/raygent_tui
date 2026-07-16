@@ -32,6 +32,7 @@ import {
   forgetDisplayState,
   getDisplayState,
   hydrateDisplayState,
+  hydrateDisplayStateWithLiveCache,
   pushDisplayDiagnostic,
   reconcileDisplayState,
   resetDisplayState,
@@ -124,7 +125,11 @@ export const hydrateSessionDisplayReplay = (
   try {
     const replay = parseDisplayReplay(value, sessionId)
 
-    if (!replay.available && preferLiveCache && restoreDisplayState(sessionId)) {
+    if (preferLiveCache && hydrateDisplayStateWithLiveCache(sessionId, replay)) {
+      if (replay.available) {
+        reconcileDisplayState(messages)
+      }
+
       return true
     }
 

@@ -180,7 +180,7 @@ describe('session-scoped store reset', () => {
     expect(getDisplayState().issues.at(-1)?.diagnosticCode).toBe('invalid_event')
   })
 
-  it('prefers the live cache for activation but not for recovered replay', () => {
+  it('prefers the live cache over settled activation replay but not for recovered replay', () => {
     resetDisplayState()
     resetDisplayState('session-a')
     applyDisplayEvent(
@@ -200,8 +200,45 @@ describe('session-scoped store reset', () => {
 
     resetSessionScopedStores('session-b')
     resetSessionScopedStores('session-a')
-    expect(hydrateSessionDisplayReplay('session-a', { available: false, reason: 'disabled' }, [], true)).toBe(true)
-    expect(getDisplayState()).toMatchObject({ highWatermark: 1, sessionId: 'session-a' })
+    expect(
+      hydrateSessionDisplayReplay(
+        'session-a',
+        {
+          available: true,
+          chronology: [],
+          complete: true,
+          high_watermark: 4096,
+          record_count: 0,
+          root_session_id: 'session-a',
+          warnings: []
+        },
+        [],
+        true
+      )
+    ).toBe(true)
+    expect(getDisplayState()).toMatchObject({
+      highWatermark: 1,
+      replayStatus: 'available',
+      sessionId: 'session-a'
+    })
+    expect(getDisplayState().blocks[0]).toMatchObject({ kind: 'assistant', text: 'partial' })
+    expect(
+      applyDisplayEvent(
+        parseDisplayEvent(
+          {
+            event_id: 'tool-2',
+            occurred_at: 2,
+            payload: { tool_name: 'Read', tool_use_id: 'tool-1' },
+            schema_version: 1,
+            scope: { depth: 0, root_session_id: 'session-a', runtime_session_id: 'runtime-a' },
+            sequence: 2,
+            type: 'tool.queued'
+          },
+          'session-a'
+        )
+      )
+    ).toBe(true)
+    expect(getDisplayState().highWatermark).toBe(2)
 
     resetSessionScopedStores('session-b')
     resetSessionScopedStores('session-a')

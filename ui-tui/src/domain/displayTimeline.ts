@@ -1,4 +1,4 @@
-import { isContextGatheringTool, unavailableCapability } from '../content/displayVoice.js'
+import { isContextGatheringTool, unavailableCapability } from '../content/voice.js'
 import type { GatewayTranscriptMessage } from '../gatewayTypes.js'
 import type { Msg, SessionInfo } from '../types.js'
 
@@ -139,10 +139,12 @@ export const buildHydratedDisplayHistory = (
     timeline.push(...toTranscriptMessages([row]))
   })
 
+  timeline.push(...liveTail)
+
   while (blockIndex < blocks.length) {
     timeline.push(displayBlockMessage(blocks[blockIndex]!))
     blockIndex += 1
   }
 
-  return groupDisplayHistory([...prefix, ...timeline, ...liveTail, ...replayIssues(state)], state)
+  return groupDisplayHistory([...prefix, ...timeline, ...replayIssues(state)], state)
 }

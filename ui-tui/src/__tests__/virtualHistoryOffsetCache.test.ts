@@ -58,12 +58,14 @@ function Harness({
   expose,
   height = 10,
   items,
+  layoutRevision,
   maxMounted = 16
 }: {
   columns?: number
   expose: React.MutableRefObject<Exposed | null>
   height?: number
   items: readonly Item[]
+  layoutRevision?: unknown
   maxMounted?: number
 }) {
   const scrollRef = useRef<ScrollBoxHandle | null>(null)
@@ -71,6 +73,7 @@ function Harness({
   const virtualHistory = useVirtualHistory(scrollRef, items, columns, {
     coldStartCount: 16,
     estimateHeight: index => itemHeightForColumns(items[index], columns),
+    layoutRevision,
     maxMounted,
     overscan: 2
   })
@@ -239,6 +242,43 @@ describe('useVirtualHistory offset cache reuse', () => {
 
       expect(expose.current!.virtualHistory.offsets[short.length]).toBe(6)
       expect(expose.current!.virtualHistory.bottomSpacer).toBe(0)
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
+  })
+
+  it('remeasures mounted rows when disclosure layout changes outside the item model', async () => {
+    const item = { height: 2, key: 'disclosure-row' }
+    const items = [item]
+    const expose = { current: null as Exposed | null }
+    const streams = makeStreams()
+
+    const instance = renderSync(
+      React.createElement(Harness, { expose, items, layoutRevision: {} }),
+      {
+        patchConsole: false,
+        stderr: streams.stderr as NodeJS.WriteStream,
+        stdin: streams.stdin as NodeJS.ReadStream,
+        stdout: streams.stdout as NodeJS.WriteStream
+      }
+    )
+
+    try {
+      await delay(20)
+      expect(expose.current!.virtualHistory.offsets[items.length]).toBe(2)
+
+      item.height = 7
+      instance.rerender(
+        React.createElement(Harness, {
+          expose,
+          items,
+          layoutRevision: { 'block:disclosure-row': true }
+        })
+      )
+      await delay(40)
+
+      expect(expose.current!.virtualHistory.offsets[items.length]).toBe(7)
     } finally {
       instance.unmount()
       instance.cleanup()

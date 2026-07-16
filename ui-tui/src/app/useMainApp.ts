@@ -45,7 +45,7 @@ import { createSlashHandler } from './createSlashHandler.js'
 import { $displayState } from './displayStore.js'
 import { planGatewayRecovery } from './gatewayRecovery.js'
 import { getInputSelection } from './inputSelectionStore.js'
-import { syncInspectionRows } from './inspectionStore.js'
+import { syncInspectionRows, useInspectionOpen } from './inspectionStore.js'
 import { type GatewayRpc, type TranscriptRow } from './interfaces.js'
 import { $overlayState, getOverlayState, openPagerOverlay, patchOverlayState } from './overlayStore.js'
 import { scrollWithSelectionBy } from './scroll.js'
@@ -299,6 +299,7 @@ export function useMainApp(gw: GatewayClient) {
 
   const ui = useStore($uiState)
   const displayState = useStore($displayState)
+  const inspectionOpen = useInspectionOpen()
   const overlay = useStore($overlayState)
 
   const displayLiveTailActive = displayState.blocks.some(block => {
@@ -534,6 +535,7 @@ export function useMainApp(gw: GatewayClient) {
   const virtualHistory = useVirtualHistory(scrollRef, virtualRows, cols, {
     estimateHeight: estimateRowHeight,
     initialHeights: heightCache,
+    layoutRevision: inspectionOpen,
     liveTailActive: turnLiveTailActive,
     onHeightsChange: syncHeightCache
   })

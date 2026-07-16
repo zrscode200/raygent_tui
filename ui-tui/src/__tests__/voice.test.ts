@@ -49,8 +49,8 @@ describe('product voice', () => {
   })
 
   it('keeps active and completed built-in tool language in one vocabulary', () => {
-    expect(toolVoice('read_file')).toEqual({ completed: 'Read', label: 'Read File', live: 'Reading' })
-    expect(toolVoice('Bash')).toEqual({ completed: 'Ran', label: 'Bash', live: 'Running' })
+    expect(toolVoice('read_file')).toEqual({ action: 'Read', completed: 'Read', label: 'Read File', live: 'Reading' })
+    expect(toolVoice('Bash')).toEqual({ action: 'Run', completed: 'Ran', label: 'Bash', live: 'Running' })
     expect(liveToolText('read_file', 'src/query.py')).toBe('Reading src/query.py')
     expect(completedToolText('read_file', 'src/query.py', '220 lines')).toBe('Read src/query.py · 220 lines')
     expect(isLiveToolText('Reading src/query.py')).toBe(true)
@@ -59,6 +59,7 @@ describe('product voice', () => {
 
   it('uses a factual fallback for custom tools and empty states', () => {
     expect(toolVoice('custom_tool')).toEqual({
+      action: 'Custom Tool',
       completed: 'Completed Custom Tool',
       label: 'Custom Tool',
       live: 'Running Custom Tool'

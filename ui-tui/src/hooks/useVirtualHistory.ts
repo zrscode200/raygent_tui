@@ -115,6 +115,7 @@ export function useVirtualHistory(
     estimate = ESTIMATE,
     estimateHeight,
     initialHeights,
+    layoutRevision,
     liveTailActive = false,
     onHeightsChange,
     overscan = OVERSCAN,
@@ -526,7 +527,7 @@ export function useVirtualHistory(
     if (heightDirty) {
       bumpMeasuredHeightVersion(n => n + 1)
     }
-  }, [effEnd, effStart, items, liveTailActive, measuredHeightVersion, n, offsets, scrollRef, sticky, total, vp])
+  }, [effEnd, effStart, items, layoutRevision, liveTailActive, measuredHeightVersion, n, offsets, scrollRef, sticky, total, vp])
 
   return {
     bottomSpacer: Math.max(0, total - (offsets[effEnd] ?? total)),
@@ -547,6 +548,7 @@ interface VirtualHistoryOptions {
   estimate?: number
   estimateHeight?: (index: number, key: string) => number
   initialHeights?: ReadonlyMap<string, number>
+  layoutRevision?: unknown
   liveTailActive?: boolean
   maxMounted?: number
   onHeightsChange?: (heights: ReadonlyMap<string, number>) => void

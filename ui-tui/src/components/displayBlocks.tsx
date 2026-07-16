@@ -11,10 +11,18 @@ import { $uiState } from '../app/uiStore.js'
 import {
   capabilityLabel,
   capabilityReasonLabel,
+  displayCapabilitiesHeadline,
+  displayCapabilityState,
+  displayChildHeadline,
+  displayContextHeadline,
+  displayGapHeadline,
+  displayIssueText,
+  displayReasoningEmptyText,
+  displayReasoningHeadline,
   displayToolHeadline,
   displayToolStatus,
   formatDisplayDuration
-} from '../content/displayVoice.js'
+} from '../content/voice.js'
 import { sectionMode } from '../domain/details.js'
 import type {
   DisplayBlock,
@@ -103,7 +111,7 @@ function DisclosureRow({
       {inspectionId ? (
         <NoSelect flexShrink={0} fromLeftEdge width={2}>
           <Text bold={selected} color={selected ? t.color.accent : t.color.muted}>
-            {selected ? '› ' : '  '}
+            {selected ? `${t.glyph.focus} ` : '  '}
           </Text>
         </NoSelect>
       ) : null}
@@ -112,7 +120,9 @@ function DisclosureRow({
       </NoSelect>
       {onToggle ? (
         <NoSelect flexShrink={0} fromLeftEdge width={2}>
-          <Text color={t.color.accent}>{open ? '▾ ' : '▸ '}</Text>
+          <Text color={t.color.accent}>
+            {open ? `${t.glyph.disclosureOpen} ` : `${t.glyph.disclosureClosed} `}
+          </Text>
         </NoSelect>
       ) : null}
       <Box flexGrow={1}>
@@ -273,7 +283,7 @@ function ContextGroup({
         open={open}
         t={t}
       >
-        {active ? 'Gathering context' : 'Gathered context'} ({blocks.length})
+        {displayContextHeadline(active, blocks.length)}
       </DisclosureRow>
       {open
         ? blocks.map(block => (
@@ -313,6 +323,7 @@ function ReasoningRow({
   const desiredOpen = block.stage === 'active' || detailModeOpen('thinking', detailsMode, sections, commandOverride)
   const inspectionId = inspectionBlockId(block.key)
   const { open, toggle } = useDisclosureOpen(inspectionId, desiredOpen)
+  const headline = displayReasoningHeadline(block)
 
   return (
     <Box flexDirection="column">
@@ -324,8 +335,8 @@ function ReasoningRow({
         open={open}
         t={t}
       >
-        Thinking
-        {block.stage === 'settled' && block.status ? <Text color={t.color.muted}> · {block.status}</Text> : null}
+        {headline.summary}
+        {headline.outcome ? <Text color={t.color.muted}> · {headline.outcome}</Text> : null}
       </DisclosureRow>
       {open ? (
         block.text ? (
@@ -336,11 +347,7 @@ function ReasoningRow({
           </Box>
         ) : (
           <DetailLine t={t}>
-            {block.stage === 'active'
-              ? 'waiting for displayable reasoning'
-              : block.replayed
-                ? `text unavailable after restart${unavailableReason ? ` · ${unavailableReason.replaceAll('_', ' ')}` : ''}`
-                : 'no displayable reasoning text'}
+            {displayReasoningEmptyText(block, unavailableReason)}
           </DetailLine>
         )
       ) : null}
@@ -367,8 +374,7 @@ function ChildRow({ block, t }: { block: DisplayChildBlock; t: Theme }) {
         open={open}
         t={t}
       >
-        {block.stage === 'settled' ? 'Child completed' : 'Child running'} · {block.name}
-        {block.status && block.status !== 'completed' ? <Text color={t.color.muted}> · {block.status}</Text> : null}
+        {displayChildHeadline(block)}
       </DisclosureRow>
       {open && block.goal ? <DetailLine t={t}>goal: {block.goal.text}</DetailLine> : null}
       {open && block.summary ? <DetailLine t={t}>summary: {block.summary.text}</DetailLine> : null}
@@ -377,12 +383,10 @@ function ChildRow({ block, t }: { block: DisplayChildBlock; t: Theme }) {
   )
 }
 
-const gapReason = (block: DisplayGapBlock) => block.reason.replaceAll('_', ' ')
-
 function GapRow({ block, t }: { block: DisplayGapBlock; t: Theme }) {
   return (
     <DisclosureRow glyph="!" glyphColor={t.color.warn} t={t}>
-      Display gap · {gapReason(block)} · sequences {block.fromSequence}-{block.toSequence}
+      {displayGapHeadline(block)}
     </DisclosureRow>
   )
 }
@@ -506,42 +510,10 @@ export const DisplayBlocks = memo(function DisplayBlocks({
   )
 })
 
-const issueText = (issue: DisplayIssue) => {
-  if (issue.code === 'anchor_mismatch') {
-    return 'Display history gap · transcript anchors did not match'
-  }
-
-  if (issue.code === 'replay_incomplete') {
-    return 'Display history incomplete · settled replay ended early'
-  }
-
-  if (issue.code === 'replay_warning') {
-    return `Display history gap · ${issue.replayWarningCode?.replaceAll('_', ' ') ?? 'replay warning'}`
-  }
-
-  if (issue.code === 'diagnostic') {
-    return `Display stream unavailable · ${issue.diagnosticCode?.replaceAll('_', ' ') ?? 'transport failure'}`
-  }
-
-  if (issue.code === 'session_mismatch') {
-    return 'Display event ignored · wrong session'
-  }
-
-  if (issue.code === 'stale_sequence') {
-    return 'Display event ignored · stale sequence'
-  }
-
-  if (issue.code === 'lifecycle_violation') {
-    return 'Display event ignored · conflicting lifecycle'
-  }
-
-  return 'Display chronology gap · missing sequence'
-}
-
 export function DisplayIssueRow({ issue, t }: { issue: DisplayIssue; t: Theme }) {
   return (
     <DisclosureRow glyph="!" glyphColor={t.color.warn} t={t}>
-      {issueText(issue)}
+      {displayIssueText(issue)}
     </DisclosureRow>
   )
 }
@@ -573,12 +545,12 @@ export function DisplayCapabilitiesRow({
         open={open}
         t={t}
       >
-        Display details limited · {limited.length} {limited.length === 1 ? 'capability' : 'capabilities'}
+        {displayCapabilitiesHeadline(limited.length)}
       </DisclosureRow>
       {open
         ? limited.map(([name, capability]) => (
             <DetailLine key={name} t={t}>
-              {capabilityLabel(name)} · {capability.available ? 'disabled' : 'unavailable'} ·{' '}
+              {capabilityLabel(name)} · {displayCapabilityState(capability)} ·{' '}
               {capabilityReasonLabel(capability.reason)}
             </DetailLine>
           ))

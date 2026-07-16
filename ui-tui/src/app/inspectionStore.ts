@@ -1,4 +1,5 @@
 import { atom } from 'nanostores'
+import { useSyncExternalStore } from 'react'
 
 import type { InspectionRow } from '../domain/inspection.js'
 
@@ -19,6 +20,26 @@ const initialState = (): InspectionState => ({
 export const $inspectionState = atom<InspectionState>(initialState())
 
 export const getInspectionState = () => $inspectionState.get()
+
+const subscribeInspectionOpen = (callback: () => void) => {
+  let previous = $inspectionState.get().open
+
+  return $inspectionState.listen(state => {
+    if (state.open === previous) {
+      return
+    }
+
+    previous = state.open
+    callback()
+  })
+}
+
+export const useInspectionOpen = () =>
+  useSyncExternalStore(
+    subscribeInspectionOpen,
+    () => $inspectionState.get().open,
+    () => $inspectionState.get().open
+  )
 
 const sameRows = (left: readonly InspectionRow[], right: readonly InspectionRow[]) =>
   left.length === right.length &&

@@ -1,3 +1,12 @@
+import type { DisplayCapability, DisplayCapabilityReason } from '../displayTypes.js'
+import type {
+  DisplayChildBlock,
+  DisplayGapBlock,
+  DisplayIssue,
+  DisplayReasoningBlock,
+  DisplayToolBlock
+} from '../domain/display.js'
+
 export type OperationalStatusFact =
   | { kind: 'closing'; target: string }
   | { kind: 'failed'; next?: string; target: string }
@@ -12,6 +21,7 @@ export type OperationalStatusFact =
   | { kind: 'working'; target: string }
 
 export interface ToolVoice {
+  action: string
   completed: string
   label: string
   live: string
@@ -149,33 +159,39 @@ export const statusFromGateway = (kind: unknown, text: unknown, busy: boolean): 
 }
 
 const TOOL_VOCABULARY: Record<string, ToolVoice> = {
-  agent: { completed: 'Delegated', label: 'Agent', live: 'Delegating' },
-  bash: { completed: 'Ran', label: 'Bash', live: 'Running' },
-  browser: { completed: 'Browsed', label: 'Browser', live: 'Browsing' },
-  clarify: { completed: 'Asked', label: 'Clarify', live: 'Asking' },
-  createfile: { completed: 'Created', label: 'Create File', live: 'Creating' },
-  delegatetask: { completed: 'Delegated', label: 'Delegate Task', live: 'Delegating' },
-  deletefile: { completed: 'Deleted', label: 'Delete File', live: 'Deleting' },
-  edit: { completed: 'Edited', label: 'Edit', live: 'Editing' },
-  executecode: { completed: 'Ran', label: 'Execute Code', live: 'Running' },
-  glob: { completed: 'Listed', label: 'Glob', live: 'Listing' },
-  grep: { completed: 'Searched', label: 'Grep', live: 'Searching' },
-  imagegenerate: { completed: 'Generated', label: 'Image Generation', live: 'Generating' },
-  listfiles: { completed: 'Listed', label: 'List Files', live: 'Listing' },
-  mcp: { completed: 'Called', label: 'MCP', live: 'Calling' },
-  memory: { completed: 'Updated', label: 'Memory', live: 'Updating' },
-  multiedit: { completed: 'Edited', label: 'Multi Edit', live: 'Editing' },
-  patch: { completed: 'Patched', label: 'Patch', live: 'Patching' },
-  read: { completed: 'Read', label: 'Read', live: 'Reading' },
-  readfile: { completed: 'Read', label: 'Read File', live: 'Reading' },
-  runcommand: { completed: 'Ran', label: 'Run Command', live: 'Running' },
-  searchcode: { completed: 'Searched', label: 'Search Code', live: 'Searching' },
-  searchfiles: { completed: 'Searched', label: 'Search Files', live: 'Searching' },
-  terminal: { completed: 'Ran', label: 'Terminal', live: 'Running' },
-  webextract: { completed: 'Extracted', label: 'Web Extract', live: 'Extracting' },
-  websearch: { completed: 'Searched', label: 'Web Search', live: 'Searching' },
-  write: { completed: 'Wrote', label: 'Write', live: 'Writing' },
-  writefile: { completed: 'Wrote', label: 'Write File', live: 'Writing' }
+  agent: { action: 'Delegate', completed: 'Delegated', label: 'Agent', live: 'Delegating' },
+  bash: { action: 'Run', completed: 'Ran', label: 'Bash', live: 'Running' },
+  browser: { action: 'Browse', completed: 'Browsed', label: 'Browser', live: 'Browsing' },
+  clarify: { action: 'Ask', completed: 'Asked', label: 'Clarify', live: 'Asking' },
+  createfile: { action: 'Create', completed: 'Created', label: 'Create File', live: 'Creating' },
+  delegatetask: { action: 'Delegate', completed: 'Delegated', label: 'Delegate Task', live: 'Delegating' },
+  deletefile: { action: 'Delete', completed: 'Deleted', label: 'Delete File', live: 'Deleting' },
+  edit: { action: 'Edit', completed: 'Edited', label: 'Edit', live: 'Editing' },
+  executecode: { action: 'Run', completed: 'Ran', label: 'Execute Code', live: 'Running' },
+  find: { action: 'Find', completed: 'Found', label: 'Find', live: 'Finding' },
+  glob: { action: 'List', completed: 'Listed', label: 'Glob', live: 'Listing' },
+  grep: { action: 'Search', completed: 'Searched', label: 'Grep', live: 'Searching' },
+  imagegenerate: { action: 'Generate', completed: 'Generated', label: 'Image Generation', live: 'Generating' },
+  list: { action: 'List', completed: 'Listed', label: 'List', live: 'Listing' },
+  listfiles: { action: 'List', completed: 'Listed', label: 'List Files', live: 'Listing' },
+  ls: { action: 'List', completed: 'Listed', label: 'List', live: 'Listing' },
+  mcp: { action: 'Call', completed: 'Called', label: 'MCP', live: 'Calling' },
+  memory: { action: 'Update', completed: 'Updated', label: 'Memory', live: 'Updating' },
+  multiedit: { action: 'Edit', completed: 'Edited', label: 'Multi Edit', live: 'Editing' },
+  patch: { action: 'Patch', completed: 'Patched', label: 'Patch', live: 'Patching' },
+  read: { action: 'Read', completed: 'Read', label: 'Read', live: 'Reading' },
+  readfile: { action: 'Read', completed: 'Read', label: 'Read File', live: 'Reading' },
+  runcommand: { action: 'Run', completed: 'Ran', label: 'Run Command', live: 'Running' },
+  search: { action: 'Search', completed: 'Searched', label: 'Search', live: 'Searching' },
+  searchcode: { action: 'Search', completed: 'Searched', label: 'Search Code', live: 'Searching' },
+  searchfiles: { action: 'Search', completed: 'Searched', label: 'Search Files', live: 'Searching' },
+  shell: { action: 'Run', completed: 'Ran', label: 'Shell', live: 'Running' },
+  terminal: { action: 'Run', completed: 'Ran', label: 'Terminal', live: 'Running' },
+  webextract: { action: 'Extract', completed: 'Extracted', label: 'Web Extract', live: 'Extracting' },
+  webfetch: { action: 'Fetch', completed: 'Fetched', label: 'Web Fetch', live: 'Fetching' },
+  websearch: { action: 'Search', completed: 'Searched', label: 'Web Search', live: 'Searching' },
+  write: { action: 'Write', completed: 'Wrote', label: 'Write', live: 'Writing' },
+  writefile: { action: 'Write', completed: 'Wrote', label: 'Write File', live: 'Writing' }
 }
 
 const normalizeToolName = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '')
@@ -187,7 +203,7 @@ const fallbackToolVoice = (name: string): ToolVoice => {
     .map(part => part[0]!.toUpperCase() + part.slice(1))
     .join(' ') || name
 
-  return { completed: `Completed ${label}`, label, live: `Running ${label}` }
+  return { action: label, completed: `Completed ${label}`, label, live: `Running ${label}` }
 }
 
 export const toolVoice = (name: string): ToolVoice =>
@@ -212,6 +228,228 @@ export const completedToolText = (name: string, target = '', outcome = '') => {
 
   return `${voice.completed}${subject ? ` ${subject}` : ''}${result ? ` · ${result}` : ''}`
 }
+
+const DISPLAY_CONTEXT_TOOLS = new Set([
+  'find',
+  'glob',
+  'grep',
+  'list',
+  'listfiles',
+  'ls',
+  'read',
+  'readfile',
+  'search',
+  'searchfiles'
+])
+
+const displayTargetFromFields = (block: DisplayToolBlock): string | undefined => {
+  const preferred = ['path', 'file', 'command', 'query', 'pattern', 'url', 'resource']
+
+  for (const name of preferred) {
+    const field = block.fields.find(candidate => candidate.name.toLowerCase() === name)
+
+    if (field && typeof field.value === 'string' && field.value.trim()) {
+      return field.value.trim()
+    }
+  }
+
+  return undefined
+}
+
+export const primaryDisplayTarget = (block: DisplayToolBlock): string | undefined =>
+  block.targets[0]?.identity || displayTargetFromFields(block)
+
+const displayOutcomeField = (block: DisplayToolBlock): string | undefined => {
+  const names = ['line_count', 'lines', 'match_count', 'matches', 'exit_code', 'count']
+
+  for (const name of names) {
+    const field = block.fields.find(candidate => candidate.name.toLowerCase() === name)
+
+    if (!field || Array.isArray(field.value)) {
+      continue
+    }
+
+    const label = name === 'exit_code' ? 'exit' : name.replaceAll('_', ' ')
+
+    return `${label} ${String(field.value)}`
+  }
+
+  return undefined
+}
+
+const displayStatusOutcome = (block: DisplayToolBlock): string | undefined => {
+  if (!block.status || block.status === 'completed') {
+    return undefined
+  }
+
+  return block.status.replaceAll('_', ' ')
+}
+
+const displayMutationOutcome = (block: DisplayToolBlock): string | undefined => {
+  if (!block.mutations.length) {
+    return undefined
+  }
+
+  const totals = block.mutations.reduce(
+    (sum, mutation) => ({ added: sum.added + mutation.added_lines, removed: sum.removed + mutation.removed_lines }),
+    { added: 0, removed: 0 }
+  )
+
+  return `+${totals.added} -${totals.removed}`
+}
+
+export const formatDisplayDuration = (durationMs?: number): string | undefined => {
+  if (durationMs === undefined) {
+    return undefined
+  }
+
+  if (durationMs < 1000) {
+    return `${Math.max(0, Math.round(durationMs))}ms`
+  }
+
+  const seconds = durationMs / 1000
+
+  return seconds < 10 ? `${seconds.toFixed(1)}s` : `${Math.round(seconds)}s`
+}
+
+export const displayToolHeadline = (block: DisplayToolBlock) => {
+  const voice = toolVoice(block.toolName)
+  const target = primaryDisplayTarget(block)
+  const plannedAction = [voice.action, target].filter(Boolean).join(' ')
+  const activeSubject = target ?? ''
+  const activeAction = [voice.live, activeSubject].filter(Boolean).join(' ')
+  const completedSubject = target ?? ''
+  const completedAction = [voice.completed, completedSubject].filter(Boolean).join(' ')
+
+  const summary =
+    block.stage === 'queued'
+      ? `Queued · ${plannedAction}`
+      : block.stage === 'prepared'
+        ? `Prepared · ${plannedAction}`
+        : block.stage === 'running'
+          ? activeAction
+          : block.status === 'completed'
+            ? completedAction
+            : plannedAction
+
+  const outcome =
+    block.stage === 'settled' && block.status !== 'completed'
+      ? displayStatusOutcome(block)
+      : displayMutationOutcome(block) ?? displayOutcomeField(block)
+
+  return {
+    duration: formatDisplayDuration(block.durationMs),
+    outcome,
+    summary: summary || voice.label || 'Tool'
+  }
+}
+
+export const displayToolStatus = (block: DisplayToolBlock) => {
+  if (block.stage !== 'settled') {
+    return block.stage === 'running'
+      ? { glyph: '●', tone: 'active' as const }
+      : block.stage === 'prepared'
+        ? { glyph: '◇', tone: 'pending' as const }
+        : { glyph: '○', tone: 'pending' as const }
+  }
+
+  if (block.status === 'completed') {
+    return { glyph: '✓', tone: 'success' as const }
+  }
+
+  if (block.status === 'denied' || block.status === 'interrupted' || block.status === 'sibling_cancelled') {
+    return { glyph: '!', tone: 'warning' as const }
+  }
+
+  return { glyph: '×', tone: 'error' as const }
+}
+
+export const isContextGatheringTool = (block: DisplayToolBlock): boolean =>
+  DISPLAY_CONTEXT_TOOLS.has(normalizeToolName(block.toolName)) &&
+  block.mutations.length === 0 &&
+  (!block.status || block.status === 'completed')
+
+export const displayContextHeadline = (active: boolean, count: number) =>
+  `${active ? 'Gathering context' : 'Gathered context'} (${count})`
+
+export const displayReasoningHeadline = (block: DisplayReasoningBlock) => ({
+  outcome: block.stage === 'settled' ? block.status : undefined,
+  summary: 'Thinking'
+})
+
+export const displayReasoningEmptyText = (
+  block: DisplayReasoningBlock,
+  unavailableReason?: string
+) => {
+  if (block.stage === 'active') {
+    return 'waiting for displayable reasoning'
+  }
+
+  if (block.replayed) {
+    return `text unavailable after restart${unavailableReason ? ` · ${unavailableReason.replaceAll('_', ' ')}` : ''}`
+  }
+
+  return 'no displayable reasoning text'
+}
+
+export const displayChildHeadline = (block: DisplayChildBlock) => {
+  const state =
+    block.stage !== 'settled'
+      ? 'running'
+      : block.status === 'completed'
+        ? 'completed'
+        : (block.status ?? 'settled').replaceAll('_', ' ')
+
+  return `Child ${state} · ${block.name}`
+}
+
+export const displayGapHeadline = (block: DisplayGapBlock) =>
+  `Display gap · ${block.reason.replaceAll('_', ' ')} · sequences ${block.fromSequence}-${block.toSequence}`
+
+export const displayIssueText = (issue: DisplayIssue) => {
+  if (issue.code === 'anchor_mismatch') {
+    return 'Display history gap · transcript anchors did not match'
+  }
+
+  if (issue.code === 'replay_incomplete') {
+    return 'Display history incomplete · settled replay ended early'
+  }
+
+  if (issue.code === 'replay_warning') {
+    return `Display history gap · ${issue.replayWarningCode?.replaceAll('_', ' ') ?? 'replay warning'}`
+  }
+
+  if (issue.code === 'diagnostic') {
+    return `Display stream unavailable · ${issue.diagnosticCode?.replaceAll('_', ' ') ?? 'transport failure'}`
+  }
+
+  if (issue.code === 'session_mismatch') {
+    return 'Display event ignored · wrong session'
+  }
+
+  if (issue.code === 'stale_sequence') {
+    return 'Display event ignored · stale sequence'
+  }
+
+  if (issue.code === 'lifecycle_violation') {
+    return 'Display event ignored · conflicting lifecycle'
+  }
+
+  return 'Display chronology gap · missing sequence'
+}
+
+export const displayCapabilitiesHeadline = (count: number) =>
+  `Display details limited · ${count} ${count === 1 ? 'capability' : 'capabilities'}`
+
+export const capabilityLabel = (name: string) => name.replaceAll('_', ' ')
+
+export const capabilityReasonLabel = (reason: DisplayCapabilityReason | undefined) =>
+  (reason ?? 'not_available').replaceAll('_', ' ')
+
+export const displayCapabilityState = (capability: DisplayCapability) =>
+  capability.available ? 'disabled' : 'unavailable'
+
+export const unavailableCapability = (capability: DisplayCapability): boolean => !capability.enabled
 
 export const emptyStateText = (subject: string) => `No ${sentenceTarget(subject)}`
 

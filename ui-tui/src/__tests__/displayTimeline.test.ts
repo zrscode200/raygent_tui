@@ -141,6 +141,51 @@ describe('display transcript timeline', () => {
     ])
   })
 
+  it('places a replay-backed live tail after the in-flight user prompt', () => {
+    const replay = parseDisplayReplay(
+      {
+        available: true,
+        chronology: [
+          {
+            anchor: {
+              after_sequence: 0,
+              anchor_id: 'anchor-assistant',
+              entry_id: 'entry-assistant',
+              occurred_at: 1,
+              role: 'assistant',
+              schema_version: 1,
+              scope
+            },
+            kind: 'anchor'
+          }
+        ],
+        complete: true,
+        high_watermark: 0,
+        record_count: 1,
+        root_session_id: 'session-1',
+        warnings: []
+      },
+      'session-1'
+    )
+
+    const messages = [{ role: 'assistant' as const, text: 'previous answer' }]
+    const replayState = reconcileDisplayTranscript(hydrateDisplayReplay('session-1', replay), messages)
+    const state = applyLiveDisplayEvent(replayState, queued(1, 'tool-1'))
+
+    const timeline = buildHydratedDisplayHistory(
+      messages,
+      state,
+      null,
+      [{ role: 'user', text: 'current prompt' }]
+    )
+
+    expect(timeline.map(item => [item.kind ?? 'message', item.role, item.text])).toEqual([
+      ['message', 'assistant', 'previous answer'],
+      ['message', 'user', 'current prompt'],
+      ['display', 'system', '']
+    ])
+  })
+
   it('refuses rich placement when transcript anchors mismatch', () => {
     const replay = parseDisplayReplay(
       {
