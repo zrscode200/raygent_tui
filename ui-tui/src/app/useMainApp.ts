@@ -6,7 +6,9 @@ import { STARTUP_RESUME_ID } from '../config/env.js'
 import { MAX_HISTORY, WHEEL_SCROLL_STEP } from '../config/limits.js'
 import { VOICE_STATUS } from '../content/voice.js'
 import { hasLeadGap, prevRenderedMsg } from '../domain/blockLayout.js'
-import { SECTION_NAMES, sectionMode } from '../domain/details.js'
+import { sectionMode } from '../domain/details.js'
+import { groupDisplayHistory } from '../domain/displayTimeline.js'
+import { buildInspectionRows } from '../domain/inspection.js'
 import { attachedImageNotice, imageTokenMeta } from '../domain/messages.js'
 import { composeTabTitle, fmtCwdBranch, shortCwd } from '../domain/paths.js'
 import { promptSessionCreateParamsFromModelArg } from '../domain/sessionCreateParams.js'
@@ -29,7 +31,7 @@ import { appendTranscriptMessage } from '../lib/messages.js'
 import { DEFAULT_VOICE_RECORD_KEY, isMac, type ParsedVoiceRecordKey } from '../lib/platform.js'
 import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import { terminalParityHints } from '../lib/terminalParity.js'
-import { buildToolTrailLine, formatAbandonedClarify, sameToolTrailGroup, toolTrailLabel } from '../lib/text.js'
+import { formatAbandonedClarify } from '../lib/text.js'
 import { estimatedMsgHeight, messageHeightKey } from '../lib/virtualHeights.js'
 import type { Msg, PanelSection, SlashCatalog } from '../types.js'
 
@@ -40,13 +42,15 @@ import {
 } from './approvalRequests.js'
 import { createGatewayEventHandler } from './createGatewayEventHandler.js'
 import { createSlashHandler } from './createSlashHandler.js'
+import { $displayState } from './displayStore.js'
 import { planGatewayRecovery } from './gatewayRecovery.js'
 import { getInputSelection } from './inputSelectionStore.js'
+import { syncInspectionRows } from './inspectionStore.js'
 import { type GatewayRpc, type TranscriptRow } from './interfaces.js'
 import { $overlayState, getOverlayState, openPagerOverlay, patchOverlayState } from './overlayStore.js'
 import { scrollWithSelectionBy } from './scroll.js'
 import { turnController } from './turnController.js'
-import { patchTurnState, useTurnSelector } from './turnStore.js'
+import { patchTurnState } from './turnStore.js'
 import { $uiState, getUiState, patchUiState } from './uiStore.js'
 import { useComposerState } from './useComposerState.js'
 import { useConfigSync } from './useConfigSync.js'
@@ -112,6 +116,7 @@ export const boundedProviderSetupText = (value: string) => {
 export const providerSessionCreateErrorMessage = (err: unknown) => {
   const message = boundedProviderSetupText(rpcErrorMessage(err))
   const lower = message.toLowerCase()
+
   const providerSetup =
     lower.includes('api_key') ||
     lower.includes('credential') ||
@@ -161,6 +166,7 @@ export const presetActivityLine = (params: SessionCreateParams) => {
 
   if (params.preset === 'developer') {
     const hasAcknowledgements = Object.values(params.preset_options?.acknowledgements ?? {}).some(Boolean)
+
     return hasAcknowledgements
       ? 'developer · explicit authority acknowledgements'
       : 'developer · read-only floor'
@@ -168,6 +174,7 @@ export const presetActivityLine = (params: SessionCreateParams) => {
 
   if (params.preset === 'full_agent') {
     const hasAcknowledgements = Object.values(params.preset_options?.acknowledgements ?? {}).some(Boolean)
+
     return hasAcknowledgements
       ? 'full agent · explicit authority acknowledgements'
       : 'full agent · acknowledgement required'
@@ -291,20 +298,26 @@ export function useMainApp(gw: GatewayClient) {
   const [bellOnComplete, setBellOnComplete] = useState(false)
 
   const ui = useStore($uiState)
+  const displayState = useStore($displayState)
   const overlay = useStore($overlayState)
 
-  const turnLiveTailActive = useTurnSelector(state =>
-    Boolean(
-      state.streaming ||
-      state.streamPendingTools.length ||
-      state.streamSegments.length ||
-      state.reasoning.trim() ||
-      state.reasoningActive ||
-      state.tools.length ||
-      state.subagents.length ||
-      state.todos.length
-    )
-  )
+  const displayLiveTailActive = displayState.blocks.some(block => {
+    if (block.kind === 'assistant') {
+      return !block.canonicalized
+    }
+
+    if (block.kind === 'reasoning') {
+      return block.stage === 'active'
+    }
+
+    if (block.kind === 'tool') {
+      return block.stage !== 'settled'
+    }
+
+    return block.kind === 'child' && block.stage !== 'settled'
+  })
+
+  const turnLiveTailActive = displayLiveTailActive
 
   const slashFlightRef = useRef(0)
   const slashRef = useRef<(cmd: string) => boolean>(() => false)
@@ -384,7 +397,19 @@ export function useMainApp(gw: GatewayClient) {
   })
 
   const { actions: composerActions, refs: composerRefs, state: composerState } = composer
-  const empty = !historyItems.some(msg => msg.kind !== 'intro')
+  const empty = !historyItems.some(msg => msg.kind !== 'intro' && msg.kind !== 'display-capabilities')
+
+  const presentedHistoryItems = useMemo(
+    () => groupDisplayHistory(historyItems, displayState),
+    [displayState, historyItems]
+  )
+
+  const inspectionRows = useMemo(
+    () => buildInspectionRows(presentedHistoryItems, displayState),
+    [displayState, presentedHistoryItems]
+  )
+
+  useEffect(() => syncInspectionRows(inspectionRows), [inspectionRows])
 
   useEffect(() => {
     void terminalParityHints()
@@ -422,8 +447,8 @@ export function useMainApp(gw: GatewayClient) {
   // off live geometry. Cost: per-row local state (e.g. systemOpen toggles)
   // resets on resize; small UX hit for a hard correctness win.
   const virtualRows = useMemo<TranscriptRow[]>(
-    () => historyItems.map((msg, index) => ({ index, key: `${messageId(msg)}:c${cols}`, msg })),
-    [cols, historyItems, messageId]
+    () => presentedHistoryItems.map((msg, index) => ({ index, key: `${messageId(msg)}:c${cols}`, msg })),
+    [cols, messageId, presentedHistoryItems]
   )
 
   const detailsLayoutKey = useMemo(() => {
@@ -516,6 +541,28 @@ export function useMainApp(gw: GatewayClient) {
   const scrollWithSelection = useCallback(
     (delta: number) => scrollWithSelectionBy(delta, { scrollRef, selection }),
     [selection]
+  )
+
+  const focusTranscriptRow = useCallback(
+    (index: number) => {
+      const scroll = scrollRef.current
+
+      if (!scroll || index < 0 || index >= virtualRows.length) {
+        return
+      }
+
+      const top = Number(virtualHistory.offsets[index] ?? 0)
+      const bottom = Number(virtualHistory.offsets[index + 1] ?? top + estimateRowHeight(index))
+      const viewportTop = scroll.getScrollTop() + scroll.getPendingDelta()
+      const viewportBottom = viewportTop + scroll.getViewportHeight()
+
+      if (top < viewportTop) {
+        scrollWithSelection(top - viewportTop)
+      } else if (bottom > viewportBottom) {
+        scrollWithSelection(bottom - viewportBottom)
+      }
+    },
+    [estimateRowHeight, scrollWithSelection, virtualHistory.offsets, virtualRows.length]
   )
 
   const appendMessage = useCallback(
@@ -726,24 +773,12 @@ export function useMainApp(gw: GatewayClient) {
         return
       }
 
-      const label = toolTrailLabel('clarify')
-
-      turnController.turnTools = turnController.turnTools.filter(line => !sameToolTrailGroup(label, line))
-      patchTurnState({ turnTrail: turnController.turnTools })
-
       rpc<ClarifyRespondResponse>('clarify.respond', { answer, request_id: clarify.requestId }).then(r => {
         if (!r) {
           return
         }
 
         if (answer) {
-          turnController.persistedToolLabels.add(label)
-          appendMessage({
-            kind: 'trail',
-            role: 'system',
-            text: '',
-            tools: [buildToolTrailLine('clarify', clarify.question)]
-          })
           appendMessage({ role: 'user', text: answer })
           patchUiState({ status: VOICE_STATUS.runningTurn })
         } else {
@@ -833,7 +868,7 @@ export function useMainApp(gw: GatewayClient) {
     },
     composer: { actions: composerActions, refs: composerRefs, state: composerState },
     gateway,
-    terminal: { hasSelection, scrollRef, scrollWithSelection, selection, stdout },
+    terminal: { focusTranscriptRow, hasSelection, scrollRef, scrollWithSelection, selection, stdout },
     voice: {
       enabled: voiceEnabled,
       recordKey: voiceRecordKey,
@@ -1103,57 +1138,6 @@ export function useMainApp(gw: GatewayClient) {
     [dispatchSubmission, maybeWarn, rpc, session.newLiveSession, sys]
   )
 
-  const hasReasoning = useTurnSelector(state => Boolean(state.reasoning.trim()))
-
-  // Per-section overrides win over the global mode — when every section is
-  // resolved to hidden, the only thing ToolTrail will surface is the
-  // floating-alert backstop (errors/warnings).  Mirror that so we don't
-  // render an empty wrapper Box above the streaming area in quiet mode.
-  const anyPanelVisible = SECTION_NAMES.some(
-    s => sectionMode(s, ui.detailsMode, ui.sections, ui.detailsModeCommandOverride) !== 'hidden'
-  )
-
-  const thinkingPanelVisible =
-    sectionMode('thinking', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride) !== 'hidden'
-
-  const toolsPanelVisible =
-    sectionMode('tools', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride) !== 'hidden'
-
-  const activityPanelVisible =
-    sectionMode('activity', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride) !== 'hidden'
-
-  const showProgressArea = useTurnSelector(state =>
-    anyPanelVisible
-      ? Boolean(
-          ui.busy ||
-          state.outcome ||
-          state.streamPendingTools.length ||
-          state.streamSegments.some(segment => {
-            const hasThinking = Boolean(segment.thinking?.trim())
-            const hasTrailTools = Boolean(segment.tools?.length)
-
-            if (segment.kind === 'trail' && !segment.text) {
-              return (
-                (thinkingPanelVisible && hasThinking) || ((toolsPanelVisible || activityPanelVisible) && hasTrailTools)
-              )
-            }
-
-            return (
-              Boolean(segment.text?.trim()) ||
-              (thinkingPanelVisible && hasThinking) ||
-              ((toolsPanelVisible || activityPanelVisible) && hasTrailTools)
-            )
-          }) ||
-          state.subagents.length ||
-          state.tools.length ||
-          state.todos.length ||
-          state.turnTrail.length ||
-          (thinkingPanelVisible && hasReasoning) ||
-          state.activity.length
-        )
-      : state.activity.some(item => item.tone !== 'info')
-  )
-
   const appActions = useMemo(
     () => ({
       activateLiveSession: session.activateLiveSession,
@@ -1216,11 +1200,6 @@ export function useMainApp(gw: GatewayClient) {
     [cols, composerActions, composerState, empty, pagerPageSize, submit, voiceRecordKey]
   )
 
-  // Pass current progress through unfrozen — streaming update throttling
-  // handles interaction load; progress must stay truthful so panels don't
-  // randomly disappear when the live tail scrolls offscreen.
-  const appProgress = useMemo(() => ({ showProgressArea }), [showProgressArea])
-
   const cwd = ui.info?.cwd || resolveWorkspaceCwd()
   const gitBranch = useGitBranch(cwd)
 
@@ -1258,9 +1237,9 @@ export function useMainApp(gw: GatewayClient) {
   )
 
   const appTranscript = useMemo(
-    () => ({ historyItems, scrollRef, virtualHistory, virtualRows }),
-    [historyItems, virtualHistory, virtualRows]
+    () => ({ historyItems: presentedHistoryItems, scrollRef, virtualHistory, virtualRows }),
+    [presentedHistoryItems, virtualHistory, virtualRows]
   )
 
-  return { appActions, appComposer, appProgress, appStatus, appTranscript, gateway }
+  return { appActions, appComposer, appStatus, appTranscript, gateway }
 }

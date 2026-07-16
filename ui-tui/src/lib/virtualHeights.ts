@@ -26,7 +26,18 @@ export const messageHeightKey = (msg: Msg) => {
   return [
     msg.role,
     msg.kind ?? '',
-    hashText([msg.text, msg.thinking ?? '', msg.tools?.join('\n') ?? '', todoSig, panelSig, introSig].join('\0'))
+    hashText(
+      [
+        msg.text,
+        msg.thinking ?? '',
+        msg.tools?.join('\n') ?? '',
+        msg.displayBlockKeys?.join('\n') ?? '',
+        msg.displayIssue?.code ?? '',
+        todoSig,
+        panelSig,
+        introSig
+      ].join('\0')
+    )
   ].join(':')
 }
 
@@ -93,6 +104,14 @@ export const estimatedMsgHeight = (
 
   if (msg.kind === 'panel') {
     return Math.max(3, (msg.panelData?.sections.length ?? 1) * 2 + 1)
+  }
+
+  if (msg.kind === 'display-capabilities' || msg.kind === 'display-issue') {
+    return 1
+  }
+
+  if (msg.kind === 'display') {
+    return Math.max(1, msg.displayBlockKeys?.length ?? 1)
   }
 
   if (msg.kind === 'trail' && msg.todos?.length) {

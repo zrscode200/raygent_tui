@@ -2,25 +2,12 @@ import { atom } from 'nanostores'
 import { useSyncExternalStore } from 'react'
 
 import type { DelegationStatusResponse } from '../gatewayTypes.js'
-import { isTodoDone } from '../lib/liveProgress.js'
-import type { ActiveTool, ActivityItem, Msg, SubagentProgress, SubagentStatus, TodoItem } from '../types.js'
+import type { ActivityItem, SubagentProgress, SubagentStatus } from '../types.js'
 
 const buildTurnState = (): TurnState => ({
   activity: [],
   outcome: '',
-  reasoning: '',
-  reasoningActive: false,
-  reasoningStreaming: false,
-  reasoningTokens: 0,
-  streamPendingTools: [],
-  streamSegments: [],
-  streaming: '',
-  subagents: [],
-  todoCollapsed: false,
-  todos: [],
-  toolTokens: 0,
-  tools: [],
-  turnTrail: []
+  subagents: []
 })
 
 export const $turnState = atom<TurnState>(buildTurnState())
@@ -38,8 +25,6 @@ export const useTurnSelector = <T>(selector: (state: TurnState) => T): T =>
 
 export const patchTurnState = (next: Partial<TurnState> | ((state: TurnState) => TurnState)) =>
   $turnState.set(typeof next === 'function' ? next($turnState.get()) : { ...$turnState.get(), ...next })
-
-export const toggleTodoCollapsed = () => patchTurnState(state => ({ ...state, todoCollapsed: !state.todoCollapsed }))
 
 const ACTIVE_ROW_STATUSES = new Set<SubagentStatus>([
   'completed',
@@ -81,6 +66,7 @@ export const mergeDelegationActiveRows = (r: DelegationStatusResponse | null | u
       ...state,
       subagents: state.subagents.filter(item => TERMINAL_SUBAGENT_STATUSES.has(item.status))
     }))
+
     return
   }
 
@@ -112,6 +98,7 @@ export const mergeDelegationActiveRows = (r: DelegationStatusResponse | null | u
 
   patchTurnState(state => {
     const existingById = new Map(state.subagents.map(item => [item.id, item]))
+
     const byId = new Map(
       state.subagents
         .filter(item => TERMINAL_SUBAGENT_STATUSES.has(item.status))
@@ -120,8 +107,10 @@ export const mergeDelegationActiveRows = (r: DelegationStatusResponse | null | u
 
     liveRows.forEach(row => {
       const existing = existingById.get(row.id)
+
       if (!existing) {
         byId.set(row.id, row)
+
         return
       }
 
@@ -148,46 +137,10 @@ export const mergeDelegationActiveRows = (r: DelegationStatusResponse | null | u
   })
 }
 
-export const archiveDoneTodos = () => archiveTodosAtTurnEnd()
-
-export const archiveTodosAtTurnEnd = () => {
-  const state = $turnState.get()
-
-  if (!state.todos.length) {
-    return []
-  }
-
-  const done = isTodoDone(state.todos)
-
-  const msg: Msg = {
-    kind: 'trail',
-    role: 'system',
-    text: '',
-    todos: state.todos,
-    ...(done ? { todoCollapsedByDefault: true } : { todoIncomplete: true })
-  }
-
-  patchTurnState({ todoCollapsed: false, todos: [] })
-
-  return [msg]
-}
-
 export const resetTurnState = () => $turnState.set(buildTurnState())
 
 export interface TurnState {
   activity: ActivityItem[]
   outcome: string
-  reasoning: string
-  reasoningActive: boolean
-  reasoningStreaming: boolean
-  reasoningTokens: number
-  streamPendingTools: string[]
-  streamSegments: Msg[]
-  streaming: string
   subagents: SubagentProgress[]
-  todoCollapsed: boolean
-  todos: TodoItem[]
-  toolTokens: number
-  tools: ActiveTool[]
-  turnTrail: string[]
 }

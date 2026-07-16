@@ -26,6 +26,19 @@ from raygent_harness.services.runtime_tasks import (
 )
 from raygent_harness.services.state_paths import task_output_state_dir
 from raygent_harness.services.task_output import FileTaskOutputStore
+from raygent_harness.services.display import (
+    DisplayChildSettledPayload,
+    DisplayChildStartedPayload,
+    DisplayCapabilities,
+    DisplayCapability,
+    DisplayReplay,
+    DisplayScope,
+    DisplayToolQueuedPayload,
+    DisplayToolSettledPayload,
+    DisplayTranscriptAnchor,
+    create_display_event,
+    create_display_session,
+)
 from raygent_harness.services.mcp import McpToolCallRequest
 from raygent_harness.services.mcp.models import McpToolIdentity
 from raygent_harness.tools import AgentToolInput
@@ -128,7 +141,6 @@ class FakeRaygentSession:
         assistant_text: str | None = None,
         callback_messages: list[object] | None = None,
         kernel_events: list[object] | None = None,
-        stream_events: list[object] | None = None,
         budget: object | None = None,
         failure: BaseException | None = None,
         close_failure: BaseException | None = None,
@@ -160,7 +172,6 @@ class FakeRaygentSession:
         self.assistant_text = assistant_text
         self.callback_messages = callback_messages or []
         self.kernel_events = kernel_events or []
-        self.stream_events = stream_events or []
         self.failure = failure
         self.close_failure = close_failure
         self.result_num_turns = result_num_turns
@@ -170,8 +181,10 @@ class FakeRaygentSession:
         self.prompts: list[str] = []
         self.aborted = False
         self.closed = False
+        self.loop_ids: list[int] = []
 
     async def run_until_result(self, prompt: str, *, callbacks: object | None = None) -> object:
+        self.loop_ids.append(id(asyncio.get_running_loop()))
         self.prompts.append(prompt)
         if self.failure is not None:
             raise self.failure
@@ -180,10 +193,6 @@ class FakeRaygentSession:
             if callable(on_kernel_event):
                 for event in self.kernel_events:
                     on_kernel_event(event)
-            on_stream_event = getattr(callbacks, "on_stream_event", None)
-            if callable(on_stream_event):
-                for stream_event in self.stream_events:
-                    on_stream_event(stream_event)
             on_message = getattr(callbacks, "on_message", None)
             if callable(on_message):
                 for message in self.callback_messages:
@@ -220,6 +229,94 @@ class FakeRaygentSession:
         if self.close_failure is not None:
             raise self.close_failure
         self.closed = True
+
+
+class FakeDisplayRaygentSession(FakeRaygentSession):
+    def __init__(self, *, late_child: bool = False, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._display_session = create_display_session(
+            root_session_id=self.session_id,
+            workspace_root=self.config.cwd,
+        )
+        self.late_child = late_child
+        self.late_child_started = threading.Event()
+        self.late_child_release = threading.Event()
+        self.late_child_release.set()
+        self.subscribe_count = 0
+
+    @property
+    def display_session(self) -> object:
+        return self._display_session
+
+    @property
+    def display_capabilities(self) -> object:
+        return self._display_session.capabilities
+
+    def subscribe_display_events(self, *, max_queue_size: int | None = None) -> object:
+        self.subscribe_count += 1
+        return self._display_session.subscribe(max_queue_size=max_queue_size)
+
+    async def read_display_replay(self, options: object | None = None) -> object:
+        return await self._display_session.read_replay(options)
+
+    async def run_until_result(self, prompt: str, *, callbacks: object | None = None) -> object:
+        self._display_session.publish_from(
+            self._display_session.root_scope,
+            DisplayToolQueuedPayload(tool_use_id="tool-1", tool_name="Read"),
+        )
+        self._display_session.publish_from(
+            self._display_session.root_scope,
+            DisplayToolSettledPayload(
+                tool_use_id="tool-1",
+                tool_name="Read",
+                status="completed",
+                duration_ms=12,
+            ),
+        )
+        if self.late_child:
+            asyncio.create_task(self._publish_late_child())
+        return await super().run_until_result(prompt, callbacks=callbacks)
+
+    async def _publish_late_child(self) -> None:
+        await asyncio.sleep(0.02)
+        self.late_child_started.set()
+        while not self.late_child_release.is_set():
+            await asyncio.sleep(0.001)
+        self._display_session.publish_from(
+            self._display_session.root_scope,
+            DisplayChildStartedPayload(child_id="child-1", name="reviewer"),
+        )
+        self._display_session.publish_from(
+            self._display_session.root_scope,
+            DisplayChildSettledPayload(
+                child_id="child-1",
+                name="reviewer",
+                status="completed",
+                duration_ms=20,
+            ),
+        )
+        await self._display_session.drain()
+
+
+class FakeReplayDisplayRaygentSession(FakeDisplayRaygentSession):
+    def __init__(self, *, replay: DisplayReplay, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.replay = replay
+        self.replay_options: object | None = None
+
+    @property
+    def display_capabilities(self) -> DisplayCapabilities:
+        return DisplayCapabilities.wave_7_3(
+            settled_replay=DisplayCapability(
+                supported=True,
+                available=True,
+                enabled=True,
+            )
+        )
+
+    async def read_display_replay(self, options: object | None = None) -> DisplayReplay:
+        self.replay_options = options
+        return self.replay
 
 
 class FakeAbortEvent:
@@ -5014,24 +5111,13 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "output_dir"):
             _assert_recovery_store_cohesion(mismatched_output, handles)
 
-    def test_prompt_forwards_stream_events_as_live_ui_frames(self) -> None:
+    def test_prompt_forwards_strict_typed_display_events(self) -> None:
         frames: list[dict[str, Any]] = []
-        session = FakeRaygentSession(
+        session = FakeDisplayRaygentSession(
             session_id="session-stream",
             model="demo-model",
             cwd="/tmp/raygent-tui",
-            stream_events=[
-                {"type": "message.delta", "session_id": "session-stream", "text": "Hel"},
-                {"type": "message.delta", "session_id": "session-stream", "text": "lo"},
-                {"type": "tool.start", "tool_use_id": "t1", "tool_name": "patch"},
-                {"type": "tool.progress", "tool_use_id": "t1", "tool_name": "patch", "message": "writing"},
-                {"type": "tool.complete", "tool_use_id": "t1", "tool_name": "patch", "status": "completed"},
-                # raw internal payload must not leak through the gateway
-                {
-                    "type": "tool.complete", "tool_use_id": "t1", "tool_name": "patch",
-                    "status": "completed", "raw_tool_input": "rm -rf /",
-                },
-            ],
+            assistant_text="canonical answer",
         )
         server = GatewayServer(
             event_sink=frames.append,
@@ -5049,19 +5135,238 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                 "params": {"session_id": "session-stream", "text": "hi"},
             }
         )
+        deadline = time.monotonic() + 2
+        while (
+            sum(frame["params"]["type"] == "display.event" for frame in frames) < 2
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.01)
 
         types = [frame["params"]["type"] for frame in frames]
         self.assertEqual(types[0], "session.info")
-        self.assertEqual(frames[1]["params"]["payload"]["kind"], "busy")
-        self.assertEqual(frames[-1]["params"]["payload"]["kind"], "idle")
+        info = frames[0]["params"]["payload"]
+        self.assertEqual(info["display"]["transport"], "typed_v1")
+        self.assertTrue(info["display"]["capabilities"]["tool_previews"]["enabled"])
+        display_frames = [
+            frame for frame in frames if frame["params"]["type"] == "display.event"
+        ]
         self.assertEqual(
-            types[2:-1],
-            ["message.delta", "message.delta", "tool.start", "tool.progress", "tool.complete", "tool.complete"],
+            [frame["params"]["payload"]["type"] for frame in display_frames],
+            ["tool.queued", "tool.settled"],
         )
-        delta = next(f for f in frames if f["params"]["type"] == "message.delta")
-        self.assertEqual(delta["params"]["payload"], {"text": "Hel"})
-        for frame in frames:
-            self.assertNotIn("raw_tool_input", frame["params"].get("payload") or {})
+        self.assertEqual(display_frames[0]["params"]["payload"]["sequence"], 1)
+        self.assertEqual(display_frames[1]["params"]["payload"]["sequence"], 2)
+        self.assertNotIn("raw_tool_input", str(display_frames))
+        self.assertLess(types.index("display.event"), types.index("message.start"))
+        self.assertLess(
+            max(index for index, event_type in enumerate(types) if event_type == "display.event"),
+            types.index("message.complete"),
+        )
+        activation = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session.activate",
+                "params": {"session_id": session.session_id},
+            }
+        )
+        self.assertEqual(
+            activation["result"]["display_replay"],
+            {"available": False, "reason": "disabled"},
+        )
+        self.assertEqual(session.subscribe_count, 1)
+        server.close()
+        self.assertTrue(session._display_session.is_closed)
+
+    def test_display_consumer_survives_prompt_for_late_child_events(self) -> None:
+        frames: list[dict[str, Any]] = []
+        session = FakeDisplayRaygentSession(
+            session_id="session-late-child",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            late_child=True,
+        )
+        session.late_child_release.clear()
+        server = GatewayServer(
+            event_sink=frames.append,
+            session_manager=GatewaySessionManager(create_raygent=lambda **_kwargs: session),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": session.session_id, "model": "demo-model"},
+            }
+        )
+        prompt_finished = threading.Event()
+        prompt_result: dict[str, Any] = {}
+
+        def submit_prompt() -> None:
+            try:
+                prompt_result["response"] = server.dispatch(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "prompt.submit",
+                        "params": {"session_id": session.session_id, "text": "hi"},
+                    }
+                )
+            except BaseException as exc:
+                prompt_result["error"] = exc
+            finally:
+                prompt_finished.set()
+
+        prompt_thread = threading.Thread(target=submit_prompt)
+        prompt_thread.start()
+        try:
+            self.assertTrue(session.late_child_started.wait(timeout=1))
+            self.assertTrue(
+                prompt_finished.wait(timeout=1),
+                "prompt completion waited for late child settlement",
+            )
+            self.assertFalse(
+                any(
+                    frame["params"]["type"] == "display.event"
+                    and frame["params"]["payload"]["type"].startswith("child.")
+                    for frame in frames
+                )
+            )
+        finally:
+            session.late_child_release.set()
+            prompt_thread.join(timeout=2)
+
+        self.assertFalse(prompt_thread.is_alive())
+        if "error" in prompt_result:
+            raise prompt_result["error"]
+        response = prompt_result["response"]
+        self.assertTrue(response["result"]["ok"])
+        deadline = time.monotonic() + 2
+        while not any(
+            frame["params"]["type"] == "display.event"
+            and frame["params"]["payload"]["type"] == "child.settled"
+            for frame in frames
+        ) and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        child_types = [
+            frame["params"]["payload"]["type"]
+            for frame in frames
+            if frame["params"]["type"] == "display.event"
+            and frame["params"]["payload"]["type"].startswith("child.")
+        ]
+        self.assertEqual(child_types, ["child.started", "child.settled"])
+        server.close()
+
+    def test_activation_returns_bounded_typed_display_replay(self) -> None:
+        scope = DisplayScope(
+            root_session_id="session-replay",
+            runtime_session_id="runtime-replay",
+            turn_id="turn-1",
+        )
+        event = create_display_event(
+            DisplayToolSettledPayload(
+                tool_use_id="tool-replay",
+                tool_name="Read",
+                status="completed",
+            ),
+            event_id="event-replay",
+            sequence=1,
+            occurred_at=1.0,
+            scope=scope,
+        )
+        anchor = DisplayTranscriptAnchor(
+            anchor_id="anchor-replay",
+            scope=scope,
+            entry_id="entry-replay",
+            role="assistant",
+            after_sequence=1,
+            occurred_at=2.0,
+        )
+        session = FakeReplayDisplayRaygentSession(
+            session_id="session-replay",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+            replay=DisplayReplay(
+                root_session_id="session-replay",
+                chronology=(event, anchor),
+                complete=True,
+                warnings=(),
+                high_watermark=1,
+                record_count=2,
+            ),
+        )
+        server = GatewayServer(
+            event_sink=lambda _frame: None,
+            session_manager=GatewaySessionManager(create_raygent=lambda **_kwargs: session),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": session.session_id, "model": "demo-model"},
+            }
+        )
+        activation = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session.activate",
+                "params": {"session_id": session.session_id},
+            }
+        )
+
+        replay = activation["result"]["display_replay"]
+        self.assertTrue(replay["available"])
+        self.assertEqual(replay["chronology"][0]["event"]["type"], "tool.settled")
+        self.assertEqual(replay["chronology"][1]["anchor"]["entry_id"], "entry-replay")
+        self.assertEqual(getattr(session.replay_options, "max_records", None), 5_000)
+        self.assertEqual(getattr(session.replay_options, "max_bytes", None), 4 * 1024 * 1024)
+        self.assertEqual(getattr(session.replay_options, "max_warnings", None), 32)
+        server.close()
+
+    def test_display_sink_failure_does_not_fail_prompt(self) -> None:
+        frames: list[dict[str, Any]] = []
+
+        def sink(frame: dict[str, Any]) -> None:
+            frames.append(frame)
+            if frame["params"]["type"] == "display.event":
+                raise RuntimeError("sink failure with private detail")
+
+        session = FakeDisplayRaygentSession(
+            session_id="session-display-failure",
+            model="demo-model",
+            cwd="/tmp/raygent-tui",
+        )
+        server = GatewayServer(
+            event_sink=sink,
+            session_manager=GatewaySessionManager(create_raygent=lambda **_kwargs: session),
+        )
+        server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session.create",
+                "params": {"session_id": session.session_id, "model": "demo-model"},
+            }
+        )
+        response = server.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "prompt.submit",
+                "params": {"session_id": session.session_id, "text": "hi"},
+            }
+        )
+        self.assertTrue(response["result"]["ok"])
+        diagnostic = _wait_for_event(frames, "display.diagnostic")
+        self.assertEqual(
+            diagnostic["params"]["payload"],
+            {"code": "consumer_callback_failed"},
+        )
+        self.assertNotIn("private detail", str(diagnostic))
+        server.close()
 
     def test_two_prompts_share_one_session_and_update_active_list(self) -> None:
         session = FakeRaygentSession(
@@ -5111,10 +5416,12 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
         self.assertEqual(first["result"]["ok"], True)
         self.assertEqual(second["result"]["ok"], True)
         self.assertEqual(session.prompts, ["first", "second"])
+        self.assertEqual(len(set(session.loop_ids)), 1)
         [item] = active_list["result"]["sessions"]
         self.assertEqual(item["id"], "session-two-turns")
         self.assertEqual(item["message_count"], 4)
         self.assertTrue(item["current"])
+        server.close()
 
     def test_session_prompt_and_abort_aliases_are_supported(self) -> None:
         session = FakeRaygentSession(
@@ -7432,6 +7739,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
             export_content = export_path.read_text(encoding="utf-8")
             expected_export_dir = tui_export_dir(root)
             repo_local_state_present = (root / ".raygent").exists()
+            server.close()
 
         result = resume["result"]
         self.assertEqual(result["session_id"], "recoverable-session")
@@ -7610,6 +7918,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "params": {"cwd": str(root), "session_id": "safe-history-session"},
                 }
             )
+            server.close()
 
         messages = resume["result"]["messages"]
         self.assertEqual(
@@ -7702,6 +8011,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     },
                 }
             )
+            server.close()
 
         assistant_rows = [
             row for row in resumed["result"]["messages"] if row["role"] == "assistant"
@@ -8819,6 +9129,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "params": {"cwd": str(root), "session_id": "settlement-session"},
                 }
             )
+            server.close()
 
         runtime_events = resume["result"]["recovery"]["runtime_events"]
         self.assertGreaterEqual(runtime_events["event_count"], 3)
@@ -9146,6 +9457,7 @@ class GatewaySessionLifecycleTests(unittest.TestCase):
                     "params": {"session_id": "real-fake-session", "text": "hello"},
                 }
             )
+            server.close()
 
         self.assertEqual(create_response["result"]["session_id"], "real-fake-session")
         self.assertEqual(prompt_response["result"]["ok"], True)

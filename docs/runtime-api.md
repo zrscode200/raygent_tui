@@ -327,33 +327,40 @@ Current gateway emissions are intentionally narrow and capability-labeled:
 
 - `gateway.ready`;
 - `session.info`;
+- `display.event`, carrying one strict public schema-v1 Raygent display event;
+- `display.diagnostic`, carrying a bounded fixed diagnostic code;
 - `status.update`;
 - `message.start`;
-- `message.delta`, when Raygent emits SDK stream text deltas;
 - `message.complete`;
-- `reasoning.available`, when Raygent reports safe reasoning availability;
-- `tool.start`, `tool.progress`, and `tool.complete`, when Raygent emits SDK
-  stream tool lifecycle events;
+- `usage.update`;
+- `skin.changed`;
 - `approval.request`, when the installed permission bridge is called;
 - `approval.retired`, when that exact ask is resolved, canceled, or closed;
 - `error`.
 
-`gateway.ready` and `gateway.info` include a `rendering` capability map. Current
-live support is:
+`gateway.ready` and `gateway.info` advertise `display.typed_v1` in their
+capability list. The session-specific `session.info.display` object contains
+`schema_version: 1`, `transport: "typed_v1"`, and named descriptors for tool
+previews, result excerpts, mutation diffs, child streams, live reasoning,
+reasoning persistence, and settled replay. Each descriptor reports
+`supported`, `available`, `enabled`, and an optional bounded reason; the TUI
+does not infer these facts from the selected preset.
 
-- completed assistant messages;
-- live assistant text deltas;
-- reasoning availability markers, without hidden reasoning content;
-- Raygent tool lifecycle events keyed by `tool_use_id`;
-- compact-boundary status;
-- result/error status;
-- metadata-only/redacted kernel activity.
+One detachable display subscription is attached to each live or recovered
+session on the gateway's persistent async runtime. Its consumer survives
+prompt completion so public child events may settle later. The gateway wraps
+Raygent's strict serialized event in a session-scoped `display.event` envelope
+without reclassifying, enriching, or falling back to raw content. The closed
+nested event union is `assistant.delta`, `reasoning.started`,
+`reasoning.delta`, `reasoning.settled`, `tool.queued`, `tool.prepared`,
+`tool.running`, `tool.progress`, `tool.settled`, `child.started`,
+`child.settled`, and `stream.gap`.
 
-Current staged support is:
-
-- live reasoning content/deltas from Raygent;
-- raw tool-result body browsing beyond bounded task-output artifacts and
-  checkpoint diff previews.
+Display subscription or consumer failures detach that optional path and emit a
+bounded diagnostic without failing the Raygent session or active prompt.
+Canonical final assistant text remains `message.complete`; compact/result
+status and metadata-only/redacted kernel activity retain their existing narrow
+paths rather than becoming a second rich chronology source.
 
 `status.update` is used for status bar updates and bounded Activity rows.
 Compact-boundary events use `kind: "compressing"` and metadata-only kernel
@@ -369,17 +376,12 @@ local paths, or secret-like values. Known live sessions use the workspace bound
 to the session record when `cwd` is omitted. Limits below 1 are rejected so
 cursor paging always advances.
 
-The Ink client still contains handlers for richer Hermes-seeded events such as
-reasoning text, approvals, clarify prompts, and background tasks.
-`tool.progress` accepts an optional `tool_id` and routes Raygent progress by id
-before legacy name fallback. Those UI capabilities are not claims that the
-current Raygent gateway emits hidden reasoning, raw tool inputs/results, or
-unbounded task-output records.
-
-Assistant content rendering is conservative: string content and explicit
-`type: "text"` content blocks may display; typeless mapping blocks, thinking
-blocks, tool-use blocks, provider payloads, and internal stream payloads do not
-display by default.
+The Ink display reducer validates schema, session scope, monotonic sequence,
+and lifecycle identity before accepting an event. Prepared revisions replace
+proposed facts, running is never synthesized, terminal stages settle visibly,
+and exact mutation evidence remains distinct from an explicit unavailable
+reason. Hidden reasoning, arbitrary SDK blocks, and raw provider/tool/
+transcript payloads have no fallback renderer.
 
 ## Session Metadata
 
@@ -469,6 +471,15 @@ returned as bounded errors or warnings without raw transcript bodies, raw
 paths, provider payloads, or secrets. `session.delete` can remove non-live
 catalog rows while live rows still require `session.close`.
 
+Activation and recovery include `display_replay` when the session exposes the
+typed display contract. Available replay contains a bounded chronology of
+settled public events and transcript anchors plus completeness, high-watermark,
+record-count, root-session, gap, and warning facts. The client places rich
+blocks among canonical messages only through those typed anchors. Missing,
+mismatched, unavailable, or incomplete evidence produces an explicit gap; the
+gateway never reconstructs rich history from raw transcripts or legacy event
+shapes.
+
 Manual runtime-profile sessions and the `minimal` preset are not recovery
 candidates because those creation paths do not install Raygent's durable
 transcript contract. Use `chat`, `durable_session`, `developer`, or
@@ -486,12 +497,12 @@ Only one prompt may run per gateway session at a time. A second prompt submitted
 for the same session while one is running is rejected instead of racing two
 Raygent runs through one session object.
 
-## Rendering Safety
+## Display Safety
 
-The gateway rendering mapper consumes only public SDK messages and
-metadata-only/redacted kernel events. It does not read transcript stores,
-task-output stores, tool result bodies, provider payloads, or content-opt-in
-kernel event data.
+The gateway display bridge consumes only Raygent's public typed display
+session, serializer, capabilities, and replay API. It does not parse transcript
+stores, task-output stores, raw tool result bodies, provider payloads, private
+reasoning, or content-opt-in kernel event data to construct rich chronology.
 
 Default UI events must not expose:
 
@@ -501,8 +512,8 @@ Default UI events must not expose:
 - content-opt-in kernel event data;
 - raw local paths.
 
-Unknown SDK or kernel events should become safe no-ops or bounded metadata
-activity, not raw payload dumps.
+Unknown or malformed display events fail closed. Unknown SDK or kernel events
+remain safe no-ops or bounded metadata activity, never raw payload dumps.
 
 ## Safety Defaults
 

@@ -2,22 +2,22 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { getDelegationState, resetDelegationState } from '../app/delegationStore.js'
+import { applyDisplayEvent, getDisplayState, resetDisplayState } from '../app/displayStore.js'
 import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { getSpawnDiff, setDiffPair, type SpawnSnapshot } from '../app/spawnHistoryStore.js'
-import { turnController } from '../app/turnController.js'
-import { getTurnState, patchTurnState, resetTurnState } from '../app/turnStore.js'
-import { patchUiState, resetUiState } from '../app/uiStore.js'
+import { getTurnState, patchTurnState } from '../app/turnStore.js'
 import {
   createSessionThenClosePrevious,
-  hydrateLiveSessionInflight,
+  hydrateSessionDisplayReplay,
   liveSessionInflightMessages,
   recoveryNotice,
   resetSessionScopedStores,
   writeActiveSessionFile
 } from '../app/useSessionLifecycle.js'
+import { parseDisplayEvent } from '../displayTypes.js'
 
 describe('writeActiveSessionFile', () => {
   let dir = ''
@@ -42,6 +42,7 @@ describe('writeActiveSessionFile', () => {
 describe('createSessionThenClosePrevious', () => {
   it('closes the previous session only after replacement create succeeds', async () => {
     const events: string[] = []
+
     const closePreviousSession = vi.fn(async (sessionId: string) => {
       events.push(`close:${sessionId}`)
     })
@@ -94,31 +95,14 @@ describe('createSessionThenClosePrevious', () => {
 
 
 describe('live session activation in-flight state', () => {
-  beforeEach(() => {
-    resetUiState()
-    resetTurnState()
-    turnController.fullReset()
-    patchUiState({ streaming: true })
-  })
-
-  it('keeps the in-flight user prompt in history and hydrates partial assistant text', () => {
+  it('keeps only the canonical in-flight user prompt in transcript history', () => {
     const inflight = { assistant: 'partial answer', streaming: true, user: 'write a long answer' }
 
     expect(liveSessionInflightMessages(inflight)).toEqual([{ role: 'user', text: 'write a long answer' }])
-
-    hydrateLiveSessionInflight(inflight)
-
-    expect(turnController.bufRef).toBe('partial answer')
-    expect(getTurnState().streaming).toBe('partial answer')
   })
 
   it('ignores empty in-flight payloads', () => {
     expect(liveSessionInflightMessages({ assistant: '', streaming: false, user: '   ' })).toEqual([])
-
-    hydrateLiveSessionInflight({ assistant: '', streaming: false, user: '' })
-
-    expect(turnController.bufRef).toBe('')
-    expect(getTurnState().streaming).toBe('')
   })
 })
 
@@ -150,6 +134,7 @@ describe('session-scoped store reset', () => {
 
     resetOverlayState()
     resetDelegationState('session-a')
+    resetDisplayState('session-a')
     patchOverlayState({
       approval: { command: 'write', description: 'write file', sessionId: 'session-a' },
       agents: true
@@ -176,9 +161,99 @@ describe('session-scoped store reset', () => {
     resetSessionScopedStores('session-b')
 
     expect(getDelegationState().sessionId).toBe('session-b')
+    expect(getDisplayState()).toMatchObject({ blocks: [], issues: [], sessionId: 'session-b' })
     expect(getOverlayState().approval).toBeNull()
     expect(getOverlayState().agents).toBe(true)
     expect(getSpawnDiff()).toBeNull()
     expect(getTurnState().subagents).toEqual([])
+  })
+
+  it('fails closed when activation replay is malformed', () => {
+    resetDisplayState('session-a')
+
+    expect(hydrateSessionDisplayReplay('session-a', { available: true, chronology: 'not-an-array' })).toBe(false)
+    expect(getDisplayState()).toMatchObject({
+      blocks: [],
+      complete: false,
+      sessionId: 'session-a'
+    })
+    expect(getDisplayState().issues.at(-1)?.diagnosticCode).toBe('invalid_event')
+  })
+
+  it('prefers the live cache for activation but not for recovered replay', () => {
+    resetDisplayState()
+    resetDisplayState('session-a')
+    applyDisplayEvent(
+      parseDisplayEvent(
+        {
+          event_id: 'assistant-1',
+          occurred_at: 1,
+          payload: { is_final: false, stream_id: 'stream-1', text: 'partial' },
+          schema_version: 1,
+          scope: { depth: 0, root_session_id: 'session-a', runtime_session_id: 'runtime-a' },
+          sequence: 1,
+          type: 'assistant.delta'
+        },
+        'session-a'
+      )
+    )
+
+    resetSessionScopedStores('session-b')
+    resetSessionScopedStores('session-a')
+    expect(hydrateSessionDisplayReplay('session-a', { available: false, reason: 'disabled' }, [], true)).toBe(true)
+    expect(getDisplayState()).toMatchObject({ highWatermark: 1, sessionId: 'session-a' })
+
+    resetSessionScopedStores('session-b')
+    resetSessionScopedStores('session-a')
+    expect(hydrateSessionDisplayReplay('session-a', { available: false, reason: 'disabled' }, [], false)).toBe(true)
+    expect(getDisplayState()).toMatchObject({
+      blocks: [],
+      highWatermark: 0,
+      replayStatus: 'unavailable',
+      sessionId: 'session-a'
+    })
+  })
+
+  it('reconciles activation messages against the typed replay anchor tail', () => {
+    resetDisplayState('session-a')
+    const scope = { depth: 0, root_session_id: 'session-a', runtime_session_id: 'runtime-a' }
+
+    expect(
+      hydrateSessionDisplayReplay(
+        'session-a',
+        {
+          available: true,
+          chronology: [
+            {
+              anchor: {
+                after_sequence: 0,
+                anchor_id: 'anchor-a',
+                entry_id: 'entry-a',
+                occurred_at: 1,
+                role: 'user',
+                schema_version: 1,
+                scope
+              },
+              kind: 'anchor'
+            }
+          ],
+          complete: true,
+          high_watermark: 0,
+          record_count: 1,
+          root_session_id: 'session-a',
+          warnings: []
+        },
+        [{ role: 'user', text: 'hello' }]
+      )
+    ).toBe(true)
+    expect(getDisplayState().anchorPlacements).toEqual([
+      {
+        afterSequence: 0,
+        anchorId: 'anchor-a',
+        entryId: 'entry-a',
+        messageIndex: 0,
+        role: 'user'
+      }
+    ])
   })
 })

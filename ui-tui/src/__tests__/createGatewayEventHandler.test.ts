@@ -6,15 +6,114 @@ import {
 } from '../app/approvalRequests.js'
 import { createGatewayEventHandler } from '../app/createGatewayEventHandler.js'
 import { getDelegationState, resetDelegationState } from '../app/delegationStore.js'
+import { getDisplayState, resetDisplayState, restoreDisplayState } from '../app/displayStore.js'
 import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { turnController } from '../app/turnController.js'
 import { getTurnState, resetTurnState } from '../app/turnStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { VOICE_STATUS } from '../content/voice.js'
-import { estimateTokensRough } from '../lib/text.js'
 import type { Msg } from '../types.js'
 
 const ref = <T>(current: T) => ({ current })
+
+const settledToolDisplayEvent = (
+  sequence: number,
+  toolName = 'clarify',
+  toolUseId = 'clar-1'
+) =>
+  ({
+    payload: {
+      event_id: `event-${sequence}`,
+      occurred_at: sequence,
+      payload: {
+        fields: [],
+        mutations: [],
+        status: 'completed',
+        tool_name: toolName,
+        tool_use_id: toolUseId,
+        unavailable: []
+      },
+      schema_version: 1,
+      scope: {
+        depth: 0,
+        root_session_id: 'session-1',
+        runtime_session_id: 'runtime-1'
+      },
+      sequence,
+      settlement_id: `settlement-${sequence}`,
+      type: 'tool.settled'
+    },
+    session_id: 'session-1',
+    type: 'display.event'
+  }) as const
+
+const toolLifecycleDisplayEvents = (toolName = 'clarify', toolUseId = 'clar-1') => {
+  const scope = {
+    depth: 0,
+    root_session_id: 'session-1',
+    runtime_session_id: 'runtime-1'
+  }
+
+  return [
+    {
+      payload: {
+        event_id: `queued-${toolUseId}`,
+        occurred_at: 1,
+        payload: { tool_name: toolName, tool_use_id: toolUseId },
+        schema_version: 1,
+        scope,
+        sequence: 1,
+        type: 'tool.queued'
+      },
+      session_id: 'session-1',
+      type: 'display.event'
+    },
+    {
+      payload: {
+        event_id: `prepared-${toolUseId}`,
+        occurred_at: 2,
+        payload: {
+          fields: [],
+          revision: 1,
+          targets: [],
+          tool_name: toolName,
+          tool_use_id: toolUseId,
+          unavailable: []
+        },
+        schema_version: 1,
+        scope,
+        sequence: 2,
+        type: 'tool.prepared'
+      },
+      session_id: 'session-1',
+      type: 'display.event'
+    },
+    {
+      payload: {
+        event_id: `running-${toolUseId}`,
+        occurred_at: 3,
+        payload: {
+          fields: [],
+          revision: 1,
+          targets: [],
+          tool_name: toolName,
+          tool_use_id: toolUseId,
+          unavailable: []
+        },
+        schema_version: 1,
+        scope,
+        sequence: 3,
+        type: 'tool.running'
+      },
+      session_id: 'session-1',
+      type: 'display.event'
+    },
+    {
+      ...settledToolDisplayEvent(4, toolName, toolUseId),
+      payload: { ...settledToolDisplayEvent(4, toolName, toolUseId).payload, scope }
+    }
+  ] as const
+}
 
 const buildCtx = (appended: Msg[]) =>
   ({
@@ -62,6 +161,7 @@ describe('createGatewayEventHandler', () => {
     resetApprovalRequestCache()
     resetUiState()
     resetTurnState()
+    resetDisplayState()
     turnController.fullReset()
     patchUiState({ showReasoning: true })
   })
@@ -94,6 +194,234 @@ describe('createGatewayEventHandler', () => {
       role: 'assistant',
       text: 'Raygent gateway session is connected. Echo: hello from vitest'
     })
+  })
+
+  it('adds and removes the named capability row as session information changes', () => {
+    const history: Msg[] = [
+      { info: undefined, kind: 'intro', role: 'system', text: '' },
+      { role: 'assistant', text: 'Existing answer' }
+    ]
+
+    const ctx = buildCtx([])
+
+    ctx.transcript.setHistoryItems = vi.fn((update: (items: Msg[]) => Msg[]) => {
+      history.splice(0, history.length, ...update(history))
+    })
+
+    const onEvent = createGatewayEventHandler(ctx)
+    const enabled = { available: true, enabled: true, supported: true }
+
+    const limitedInfo = {
+      display: {
+        capabilities: {
+          child_streams: enabled,
+          live_reasoning: enabled,
+          mutation_diffs: enabled,
+          reasoning_persistence: { available: true, enabled: false, reason: 'disabled', supported: true },
+          result_excerpts: enabled,
+          settled_replay: enabled,
+          tool_previews: enabled
+        },
+        schema_version: 1,
+        transport: 'typed_v1'
+      },
+      model: 'demo-model',
+      skills: {},
+      tools: {}
+    }
+
+    patchUiState({ sid: 'session-1' })
+    onEvent({ payload: limitedInfo, session_id: 'session-1', type: 'session.info' } as any)
+
+    expect(history[0]).toMatchObject({ info: limitedInfo, kind: 'intro' })
+    expect(history[1]).toMatchObject({ info: limitedInfo, kind: 'display-capabilities' })
+    expect(history[2]).toMatchObject({ role: 'assistant', text: 'Existing answer' })
+
+    const enabledInfo = {
+      ...limitedInfo,
+      display: {
+        ...limitedInfo.display,
+        capabilities: { ...limitedInfo.display.capabilities, reasoning_persistence: enabled }
+      }
+    }
+
+    onEvent({ payload: enabledInfo, session_id: 'session-1', type: 'session.info' } as any)
+
+    expect(history.filter(message => message.kind === 'display-capabilities')).toHaveLength(0)
+    expect(history[0]).toMatchObject({ info: enabledInfo, kind: 'intro' })
+  })
+
+  it('routes typed display events into session chronology independent of message completion', () => {
+    const onEvent = createGatewayEventHandler(buildCtx([]))
+
+    patchUiState({ sid: 'session-1' })
+    resetDisplayState('session-1')
+    onEvent({
+      payload: {
+        event_id: 'event-1',
+        occurred_at: 1,
+        payload: { tool_name: 'Read', tool_use_id: 'tool-1' },
+        schema_version: 1,
+        scope: {
+          depth: 0,
+          root_session_id: 'session-1',
+          runtime_session_id: 'runtime-1'
+        },
+        sequence: 1,
+        type: 'tool.queued'
+      },
+      session_id: 'session-1',
+      type: 'display.event'
+    } as any)
+    onEvent({ payload: { text: 'done' }, session_id: 'session-1', type: 'message.complete' } as any)
+
+    expect(getDisplayState().blocks[0]).toMatchObject({ kind: 'tool', stage: 'queued', toolUseId: 'tool-1' })
+  })
+
+  it('keeps one transcript placeholder while typed tool revisions settle in place', () => {
+    const appended: Msg[] = []
+    const onEvent = createGatewayEventHandler(buildCtx(appended))
+
+    const scope = {
+      depth: 0,
+      root_session_id: 'session-1',
+      runtime_session_id: 'runtime-1'
+    }
+
+    patchUiState({ sid: 'session-1' })
+    resetDisplayState('session-1')
+    onEvent({
+      payload: {
+        event_id: 'queued-1',
+        occurred_at: 1,
+        payload: { tool_name: 'Read', tool_use_id: 'tool-1' },
+        schema_version: 1,
+        scope,
+        sequence: 1,
+        type: 'tool.queued'
+      },
+      session_id: 'session-1',
+      type: 'display.event'
+    } as any)
+    onEvent({
+      payload: {
+        event_id: 'prepared-1',
+        occurred_at: 2,
+        payload: {
+          fields: [],
+          revision: 1,
+          targets: [],
+          tool_name: 'Read',
+          tool_use_id: 'tool-1',
+          unavailable: []
+        },
+        schema_version: 1,
+        scope,
+        sequence: 2,
+        type: 'tool.prepared'
+      },
+      session_id: 'session-1',
+      type: 'display.event'
+    } as any)
+    onEvent({
+      payload: {
+        event_id: 'running-1',
+        occurred_at: 3,
+        payload: {
+          fields: [],
+          revision: 1,
+          targets: [],
+          tool_name: 'Read',
+          tool_use_id: 'tool-1',
+          unavailable: []
+        },
+        schema_version: 1,
+        scope,
+        sequence: 3,
+        type: 'tool.running'
+      },
+      session_id: 'session-1',
+      type: 'display.event'
+    } as any)
+    onEvent({
+      ...settledToolDisplayEvent(4, 'Read', 'tool-1'),
+      payload: {
+        ...settledToolDisplayEvent(4, 'Read', 'tool-1').payload,
+        scope
+      }
+    } as any)
+
+    expect(appended.filter(message => message.kind === 'display')).toHaveLength(1)
+    expect(getDisplayState().blocks).toEqual([
+      expect.objectContaining({ kind: 'tool', stage: 'settled', toolUseId: 'tool-1' })
+    ])
+  })
+
+  it('replaces a typed assistant placeholder with the canonical completed message', () => {
+    const appended: Msg[] = []
+    const ctx = buildCtx(appended)
+
+    ctx.transcript.setHistoryItems = vi.fn((update: (items: Msg[]) => Msg[]) => {
+      appended.splice(0, appended.length, ...update(appended))
+    })
+    const onEvent = createGatewayEventHandler(ctx)
+
+    patchUiState({ sid: 'session-1' })
+    resetDisplayState('session-1')
+    onEvent({
+      payload: {
+        event_id: 'assistant-1',
+        occurred_at: 1,
+        payload: { is_final: false, stream_id: 'stream-1', text: 'partial' },
+        schema_version: 1,
+        scope: {
+          depth: 0,
+          root_session_id: 'session-1',
+          runtime_session_id: 'runtime-1'
+        },
+        sequence: 1,
+        type: 'assistant.delta'
+      },
+      session_id: 'session-1',
+      type: 'display.event'
+    } as any)
+    onEvent({ payload: { text: 'complete answer' }, session_id: 'session-1', type: 'message.complete' } as any)
+
+    expect(appended).toEqual([{ role: 'assistant', text: 'complete answer' }])
+    expect(getDisplayState().blocks[0]).toMatchObject({ canonicalized: true, kind: 'assistant' })
+  })
+
+  it('caches typed display events for inactive sessions without leaking them into the active transcript', () => {
+    const onEvent = createGatewayEventHandler(buildCtx([]))
+
+    patchUiState({ sid: 'session-1' })
+    resetDisplayState('session-2')
+    resetDisplayState('session-1')
+    onEvent({
+      payload: {
+        event_id: 'event-1',
+        occurred_at: 1,
+        payload: { tool_name: 'Read', tool_use_id: 'tool-1' },
+        schema_version: 1,
+        scope: { depth: 0, root_session_id: 'session-2', runtime_session_id: 'runtime-2' },
+        sequence: 1,
+        type: 'tool.queued'
+      },
+      session_id: 'session-2',
+      type: 'display.event'
+    } as any)
+    onEvent({
+      payload: { code: 'subscription_failed' },
+      session_id: 'session-1',
+      type: 'display.diagnostic'
+    } as any)
+
+    expect(getDisplayState().blocks).toEqual([])
+    expect(getDisplayState().issues.at(-1)?.diagnosticCode).toBe('subscription_failed')
+
+    resetDisplayState('session-2')
+    expect(restoreDisplayState('session-2')).toBe(true)
+    expect(getDisplayState().blocks[0]).toMatchObject({ kind: 'tool', stage: 'queued', toolName: 'Read' })
   })
 
   it('applies gateway-global Profile skin changes before the session scope guard', () => {
@@ -174,34 +502,6 @@ describe('createGatewayEventHandler', () => {
 
     expect(getDelegationState().sessionId).toBe('session-b')
     expect(getTurnState().subagents).toEqual([])
-  })
-
-  it('does not let a delayed thinking status cross a live session switch', () => {
-    vi.useFakeTimers()
-
-    try {
-      const onEvent = createGatewayEventHandler(buildCtx([]))
-      patchUiState({ busy: true, sid: 'session-a', status: 'running…' })
-
-      onEvent({
-        payload: { text: 'thinking in session A' },
-        session_id: 'session-a',
-        type: 'thinking.delta'
-      } as any)
-
-      turnController.fullReset()
-      patchUiState({ busy: true, sid: 'session-b', status: 'running session B' })
-      onEvent({
-        payload: { text: 'thinking in session B' },
-        session_id: 'session-b',
-        type: 'thinking.delta'
-      } as any)
-      vi.runAllTimers()
-
-      expect(getUiState().status).toBe(VOICE_STATUS.runningTurn)
-    } finally {
-      vi.useRealTimers()
-    }
   })
 
   it('ignores scoped status and error events from a hidden live session', () => {
@@ -342,66 +642,6 @@ describe('createGatewayEventHandler', () => {
       { role: 'user', text: 'second prompt' },
       { role: 'assistant', text: 'second answer' }
     ])
-  })
-
-  it('archives incomplete todos into transcript flow at end of turn so they scroll up', () => {
-    const appended: Msg[] = []
-
-    const todos = [
-      { content: 'Gather ingredients', id: 'prep', status: 'completed' },
-      { content: 'Boil water', id: 'boil', status: 'in_progress' },
-      { content: 'Make sauce', id: 'sauce', status: 'pending' }
-    ]
-
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    onEvent({ payload: {}, type: 'message.start' } as any)
-    onEvent({ payload: { name: 'todo', todos, tool_id: 'todo-1' }, type: 'tool.start' } as any)
-    expect(getTurnState().todos).toEqual(todos)
-
-    onEvent({ payload: { text: 'Started a todo list.' }, type: 'message.complete' } as any)
-
-    const trail = appended.find(msg => msg.kind === 'trail' && msg.todos?.length)
-    const finalText = appended.find(msg => msg.role === 'assistant' && msg.text === 'Started a todo list.')
-
-    expect(finalText).toBeDefined()
-    expect(trail).toMatchObject({ kind: 'trail', role: 'system', todos, todoIncomplete: true })
-    // Todo archive must sit ABOVE the final assistant text so the panel
-    // doesn't visibly jump across the final answer at end-of-turn.
-    expect(appended.indexOf(trail!)).toBeLessThan(appended.indexOf(finalText!))
-    expect(getTurnState().todos).toEqual([])
-  })
-
-  it('archives completed todos into transcript flow at end of turn', () => {
-    const appended: Msg[] = []
-    const todos = [{ content: 'Serve tiny latte', id: 'serve', status: 'completed' }]
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    onEvent({ payload: { name: 'todo', todos, tool_id: 'todo-1' }, type: 'tool.start' } as any)
-    onEvent({ payload: { text: 'done' }, type: 'message.complete' } as any)
-
-    expect(getTurnState().todos).toEqual([])
-    expect(appended).toContainEqual({
-      kind: 'trail',
-      role: 'system',
-      text: '',
-      todoCollapsedByDefault: true,
-      todos
-    })
-  })
-
-  it('keeps the current todo list visible when the next message starts', () => {
-    const appended: Msg[] = []
-    const todos = [{ content: 'Boil water', id: 'boil', status: 'in_progress' }]
-
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    onEvent({ payload: { name: 'todo', todos, tool_id: 'todo-1' }, type: 'tool.start' } as any)
-    expect(getTurnState().todos).toEqual(todos)
-
-    onEvent({ payload: {}, type: 'message.start' } as any)
-
-    expect(getTurnState().todos).toEqual(todos)
   })
 
   it('routes compaction progress status into activity instead of transcript', () => {
@@ -546,252 +786,6 @@ describe('createGatewayEventHandler', () => {
     expect(ctx.system.sys).not.toHaveBeenCalled()
   })
 
-  it('clears the visible todo list when the todo tool returns an empty list', () => {
-    const appended: Msg[] = []
-    const todos = [{ content: 'Boil water', id: 'boil', status: 'in_progress' }]
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    onEvent({ payload: { name: 'todo', todos, tool_id: 'todo-1' }, type: 'tool.start' } as any)
-    expect(getTurnState().todos).toEqual(todos)
-
-    onEvent({ payload: { name: 'todo', todos: [], tool_id: 'todo-1' }, type: 'tool.complete' } as any)
-
-    expect(getTurnState().todos).toEqual([])
-  })
-
-  it('persists completed tool rows when message.complete lands immediately after tool.complete', () => {
-    const appended: Msg[] = []
-
-    turnController.reasoningText = 'mapped the page'
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    onEvent({
-      payload: { context: 'home page', name: 'search', tool_id: 'tool-1' },
-      type: 'tool.start'
-    } as any)
-    onEvent({
-      payload: { name: 'search', preview: 'hero cards' },
-      type: 'tool.progress'
-    } as any)
-    onEvent({
-      payload: { summary: 'done', tool_id: 'tool-1' },
-      type: 'tool.complete'
-    } as any)
-    onEvent({
-      payload: { text: 'final answer' },
-      type: 'message.complete'
-    } as any)
-
-    expect(appended).toHaveLength(2)
-    expect(appended[0]).toMatchObject({ kind: 'trail', role: 'system', text: '', thinking: 'mapped the page' })
-    expect(appended[0]?.tools).toHaveLength(1)
-    expect(appended[0]?.tools?.[0]).toContain('hero cards')
-    expect(appended[0]?.toolTokens).toBeGreaterThan(0)
-    expect(appended[1]).toMatchObject({ role: 'assistant', text: 'final answer' })
-  })
-
-  it('groups sequential completed tools into one trail when the turn completes', () => {
-    const appended: Msg[] = []
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    onEvent({ payload: { context: 'alpha', name: 'search_files', tool_id: 'tool-1' }, type: 'tool.start' } as any)
-    onEvent({
-      payload: { name: 'search_files', summary: 'first done', tool_id: 'tool-1' },
-      type: 'tool.complete'
-    } as any)
-    onEvent({ payload: { context: 'beta', name: 'read_file', tool_id: 'tool-2' }, type: 'tool.start' } as any)
-    onEvent({ payload: { name: 'read_file', summary: 'second done', tool_id: 'tool-2' }, type: 'tool.complete' } as any)
-
-    expect(getTurnState().streamSegments.filter(msg => msg.kind === 'trail' && msg.tools?.length)).toHaveLength(1)
-    expect(getTurnState().streamSegments[0]?.tools).toHaveLength(2)
-    expect(getTurnState().streamPendingTools).toEqual([])
-
-    onEvent({ payload: { text: '' }, type: 'message.complete' } as any)
-
-    const toolTrails = appended.filter(msg => msg.kind === 'trail' && msg.tools?.length)
-    expect(toolTrails).toHaveLength(1)
-    expect(toolTrails[0]?.tools).toHaveLength(2)
-    expect(toolTrails[0]?.tools?.[0]).toContain('Searched alpha')
-    expect(toolTrails[0]?.tools?.[1]).toContain('Read beta')
-  })
-
-  it('keeps tool tokens across handler recreation mid-turn', () => {
-    const appended: Msg[] = []
-
-    turnController.reasoningText = 'mapped the page'
-
-    createGatewayEventHandler(buildCtx(appended))({
-      payload: { context: 'home page', name: 'search', tool_id: 'tool-1' },
-      type: 'tool.start'
-    } as any)
-
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    onEvent({
-      payload: { name: 'search', preview: 'hero cards' },
-      type: 'tool.progress'
-    } as any)
-    onEvent({
-      payload: { summary: 'done', tool_id: 'tool-1' },
-      type: 'tool.complete'
-    } as any)
-    onEvent({
-      payload: { text: 'final answer' },
-      type: 'message.complete'
-    } as any)
-
-    expect(appended).toHaveLength(2)
-    expect(appended[0]?.tools).toHaveLength(1)
-    expect(appended[0]?.toolTokens).toBeGreaterThan(0)
-    expect(appended[1]).toMatchObject({ role: 'assistant', text: 'final answer' })
-  })
-
-  it('routes tool.progress by tool_id when same-name tools are active', () => {
-    vi.useFakeTimers()
-
-    try {
-      const appended: Msg[] = []
-      const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-      onEvent({ payload: { context: 'alpha context', name: 'search', tool_id: 'tool-alpha' }, type: 'tool.start' } as any)
-      onEvent({ payload: { context: 'beta context', name: 'search', tool_id: 'tool-beta' }, type: 'tool.start' } as any)
-      onEvent({
-        payload: { name: 'search', preview: 'beta progress only', tool_id: 'tool-beta' },
-        type: 'tool.progress'
-      } as any)
-
-      vi.runOnlyPendingTimers()
-
-      expect(getTurnState().tools).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ context: 'alpha context', id: 'tool-alpha', name: 'search' }),
-          expect.objectContaining({ context: 'beta progress only', id: 'tool-beta', name: 'search' })
-        ])
-      )
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('streams legacy thinking.delta into visible reasoning state', () => {
-    vi.useFakeTimers()
-    const appended: Msg[] = []
-    const streamed = 'short streamed reasoning'
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    try {
-      onEvent({ payload: {}, type: 'message.start' } as any)
-      onEvent({ payload: { text: streamed }, type: 'thinking.delta' } as any)
-      vi.runOnlyPendingTimers()
-
-      expect(getTurnState().reasoning).toBe(streamed)
-      expect(getTurnState().reasoningActive).toBe(true)
-      expect(getTurnState().reasoningTokens).toBe(estimateTokensRough(streamed))
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('ignores late thinking.delta after the turn has already completed', () => {
-    vi.useFakeTimers()
-    const appended: Msg[] = []
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    try {
-      onEvent({ payload: {}, type: 'message.start' } as any)
-      onEvent({ payload: { text: 'final answer' }, type: 'message.complete' } as any)
-      expect(getUiState().busy).toBe(false)
-      expect(getUiState().status).toBe(VOICE_STATUS.ready)
-
-      onEvent({ payload: { text: 'thinking...' }, type: 'thinking.delta' } as any)
-      vi.runOnlyPendingTimers()
-
-      expect(getUiState().status).toBe(VOICE_STATUS.ready)
-      expect(getTurnState().reasoning).toBe('')
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('preserves streamed reasoning as one completed thinking panel after segment flushes', () => {
-    const appended: Msg[] = []
-    const streamed = 'first reasoning chunk\nsecond reasoning chunk'
-
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    onEvent({ payload: { text: streamed }, type: 'reasoning.delta' } as any)
-    onEvent({ payload: { text: 'Before edit.' }, type: 'message.delta' } as any)
-    turnController.flushStreamingSegment()
-    onEvent({ payload: { text: 'final answer' }, type: 'message.complete' } as any)
-
-    expect(appended.map(msg => msg.thinking).filter(Boolean)).toEqual([streamed])
-    expect(appended[appended.length - 1]).toMatchObject({ role: 'assistant', text: 'final answer' })
-  })
-
-  it('filters spinner/status-only reasoning noise from completed thinking', () => {
-    const appended: Msg[] = []
-    const streamed = '(¬_¬) synthesizing...\nactual plan\n( ͡° ͜ʖ ͡°) pondering...\nnext step'
-
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    onEvent({ payload: { text: streamed }, type: 'reasoning.delta' } as any)
-    onEvent({ payload: { text: 'final answer' }, type: 'message.complete' } as any)
-
-    expect(appended[0]?.thinking).toBe(streamed)
-    expect(appended[0]?.text).toBe('')
-    expect(appended[appended.length - 1]).toMatchObject({ role: 'assistant', text: 'final answer' })
-  })
-
-  it('shows verbose reasoning even when normal reasoning display is off', () => {
-    vi.useFakeTimers()
-    patchUiState({ showReasoning: false })
-    const appended: Msg[] = []
-    const streamed = 'verbose-only reasoning'
-
-    try {
-      const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-      onEvent({ payload: { text: streamed, verbose: true }, type: 'reasoning.delta' } as any)
-      vi.runOnlyPendingTimers()
-
-      expect(turnController.reasoningText).toBe(streamed)
-      expect(getTurnState().reasoning).toBe(streamed)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('ignores fallback reasoning.available when streamed reasoning already exists', () => {
-    const appended: Msg[] = []
-    const streamed = 'short streamed reasoning'
-    const fallback = 'x'.repeat(400)
-
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    onEvent({ payload: { text: streamed }, type: 'reasoning.delta' } as any)
-    onEvent({ payload: { text: fallback }, type: 'reasoning.available' } as any)
-    onEvent({ payload: { text: 'final answer' }, type: 'message.complete' } as any)
-
-    expect(appended).toHaveLength(2)
-    expect(appended[0]?.thinking).toBe(streamed)
-    expect(appended[0]?.thinkingTokens).toBe(estimateTokensRough(streamed))
-    expect(appended[1]).toMatchObject({ role: 'assistant', text: 'final answer' })
-  })
-
-  it('uses message.complete reasoning when no streamed reasoning ref', () => {
-    const appended: Msg[] = []
-    const fromServer = 'recovered from last_reasoning'
-
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    onEvent({ payload: { reasoning: fromServer, text: 'final answer' }, type: 'message.complete' } as any)
-
-    expect(appended).toHaveLength(2)
-    expect(appended[0]?.thinking).toBe(fromServer)
-    expect(appended[0]?.thinkingTokens).toBe(estimateTokensRough(fromServer))
-    expect(appended[1]).toMatchObject({ role: 'assistant', text: 'final answer' })
-  })
-
   it('renders browser.progress events as system transcript lines as they stream in', () => {
     const appended: Msg[] = []
     const ctx = buildCtx(appended)
@@ -850,194 +844,6 @@ describe('createGatewayEventHandler', () => {
 
     const assistant = appended.find(msg => msg.role === 'assistant')
     expect(assistant?.text).toBe(rendered)
-  })
-
-  it('always accumulates raw text in message.delta and ignores `rendered` (#16391)', () => {
-    const appended: Msg[] = []
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    // Stream of partial text deltas; each delta carries an incremental
-    // Rich-ANSI fragment.  Pre-fix code would replace the whole bufRef
-    // with the latest fragment, dropping prior text.
-    onEvent({ payload: { rendered: '\u001b[33mFi\u001b[0m', text: 'Fi' }, type: 'message.delta' } as any)
-    onEvent({ payload: { rendered: '\u001b[33mrst.\u001b[0m', text: 'rst.' }, type: 'message.delta' } as any)
-    onEvent({ payload: { text: ' second.' }, type: 'message.delta' } as any)
-    onEvent({ payload: {}, type: 'message.complete' } as any)
-
-    const assistant = appended.find(msg => msg.role === 'assistant')
-    expect(assistant?.text).toBe('First. second.')
-  })
-
-  it('renders a full RTUIH-011 stream turn: reasoning + accumulated deltas + tool lifecycle, deduped on complete', () => {
-    const appended: Msg[] = []
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
-    // Exactly the frame sequence the RTUIH-011A gateway emits from Raygent's
-    // display-safe stream surface: reasoning availability, incremental token
-    // deltas, tool lifecycle keyed by tool_id, then the final assistant
-    // message. The deltas must accumulate and dedupe against the final
-    // complete rather than double-render.
-    onEvent({ payload: { text: 'reasoning available', verbose: true }, type: 'reasoning.available' } as any)
-    expect(getTurnState().reasoningActive).toBe(true)
-    expect(getTurnState().streamSegments).toEqual([
-      expect.objectContaining({ thinking: 'reasoning available' })
-    ])
-    onEvent({ payload: { text: 'Hel' }, type: 'message.delta' } as any)
-    onEvent({ payload: { text: 'lo' }, type: 'message.delta' } as any)
-    onEvent({ payload: { name: 'patch', tool_id: 't1' }, type: 'tool.start' } as any)
-    onEvent({ payload: { name: 'patch', preview: 'writing', tool_id: 't1' }, type: 'tool.progress' } as any)
-    onEvent({ payload: { name: 'patch', summary: 'done', tool_id: 't1' }, type: 'tool.complete' } as any)
-    onEvent({ payload: {}, type: 'message.complete' } as any)
-
-    const assistantText = [...appended, ...turnController.segmentMessages]
-      .filter((m): m is Msg => (m as Msg).role === 'assistant')
-      .map(m => m.text)
-      .join('')
-
-    expect(assistantText).toContain('Hello')
-  })
-
-  it('anchors inline_diff as its own segment where the edit happened', () => {
-    const appended: Msg[] = []
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-    const diff = '\u001b[31m--- a/foo.ts\u001b[0m\n\u001b[32m+++ b/foo.ts\u001b[0m\n@@\n-old\n+new'
-    const cleaned = '--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new'
-    const block = `\`\`\`diff\n${cleaned}\n\`\`\``
-
-    // Narration → tool → tool-complete → more narration → message-complete.
-    // The diff MUST land between the two narration segments, not tacked
-    // onto the final one.
-    onEvent({ payload: { text: 'Editing the file' }, type: 'message.delta' } as any)
-    onEvent({ payload: { context: 'foo.ts', name: 'patch', tool_id: 'tool-1' }, type: 'tool.start' } as any)
-    onEvent({ payload: { inline_diff: diff, summary: 'patched', tool_id: 'tool-1' }, type: 'tool.complete' } as any)
-
-    // Diff is already committed to segmentMessages as its own segment.
-    expect(appended).toHaveLength(0)
-    expect(turnController.segmentMessages).toEqual([
-      { role: 'assistant', text: 'Editing the file' },
-      {
-        kind: 'diff',
-        role: 'assistant',
-        text: block,
-        tools: [expect.stringMatching(/^Patched foo\.ts(?: \([^)]+\))? ✓$/)]
-      }
-    ])
-
-    onEvent({ payload: { text: 'patch applied' }, type: 'message.complete' } as any)
-
-    expect(appended).toHaveLength(4)
-    expect(appended[0]?.text).toBe('Editing the file')
-    expect(appended[1]).toMatchObject({ kind: 'diff', text: block })
-    expect(appended[1]?.tools?.[0]).toContain('Patch')
-    expect(appended[3]?.text).toBe('patch applied')
-    expect(appended[3]?.text).not.toContain('```diff')
-  })
-
-  it('keeps verbose result text on inline_diff tool completions', () => {
-    const appended: Msg[] = []
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-    const diff = '--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new'
-
-    onEvent({
-      payload: { args_text: '{ "path": "foo.ts" }', context: 'foo.ts', name: 'patch', tool_id: 'tool-1' },
-      type: 'tool.start'
-    } as any)
-    onEvent({
-      payload: { inline_diff: diff, result_text: 'patched result', tool_id: 'tool-1' },
-      type: 'tool.complete'
-    } as any)
-
-    expect(turnController.segmentMessages[0]).toMatchObject({ kind: 'diff' })
-    expect(turnController.segmentMessages[0]?.tools?.[0]).toContain('Args:\n{ "path": "foo.ts" }')
-    expect(turnController.segmentMessages[0]?.tools?.[0]).toContain('Result:\npatched result')
-  })
-
-  it('keeps full final responses from duplicating flushed pre-diff narration', () => {
-    const appended: Msg[] = []
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-    const diff = '--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new'
-    const block = `\`\`\`diff\n${diff}\n\`\`\``
-
-    onEvent({ payload: { text: 'Before edit. ' }, type: 'message.delta' } as any)
-    onEvent({ payload: { context: 'foo.ts', name: 'patch', tool_id: 'tool-1' }, type: 'tool.start' } as any)
-    onEvent({ payload: { inline_diff: diff, summary: 'patched', tool_id: 'tool-1' }, type: 'tool.complete' } as any)
-    onEvent({ payload: { text: 'After edit.' }, type: 'message.delta' } as any)
-    onEvent({ payload: { text: 'Before edit. After edit.' }, type: 'message.complete' } as any)
-
-    expect(appended.map(msg => msg.text.trim()).filter(Boolean)).toEqual(['Before edit.', block, 'After edit.'])
-    expect(appended[1]?.tools?.[0]).toContain('Patch')
-  })
-
-  it('drops the diff segment when the final assistant text narrates the same diff', () => {
-    const appended: Msg[] = []
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-    const cleaned = '--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new'
-    const assistantText = `Done. Here's the inline diff:\n\n\`\`\`diff\n${cleaned}\n\`\`\``
-
-    onEvent({ payload: { inline_diff: cleaned, summary: 'patched', tool_id: 'tool-1' }, type: 'tool.complete' } as any)
-    onEvent({ payload: { text: assistantText }, type: 'message.complete' } as any)
-
-    // Only the final message — diff-only segment dropped so we don't
-    // render two stacked copies of the same patch.
-    expect(appended).toHaveLength(1)
-    expect(appended[0]?.text).toBe(assistantText)
-    expect((appended[0]?.text.match(/```diff/g) ?? []).length).toBe(1)
-  })
-
-  it('strips the CLI "┊ review diff" header from inline diff segments', () => {
-    const appended: Msg[] = []
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-    const raw = '  \u001b[33m┊ review diff\u001b[0m\n--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new'
-
-    onEvent({ payload: { inline_diff: raw, summary: 'patched', tool_id: 'tool-1' }, type: 'tool.complete' } as any)
-    onEvent({ payload: { text: 'done' }, type: 'message.complete' } as any)
-
-    // Tool trail first, then diff segment (kind='diff'), then final narration.
-    expect(appended).toHaveLength(2)
-    expect(appended[0]?.kind).toBe('diff')
-    expect(appended[0]?.text).not.toContain('┊ review diff')
-    expect(appended[0]?.text).toContain('--- a/foo.ts')
-    expect(appended[0]?.tools?.[0]).toContain('Completed Tool')
-    expect(appended[1]?.text).toBe('done')
-  })
-
-  it('drops the diff segment when assistant writes its own ```diff fence', () => {
-    const appended: Msg[] = []
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-    const inlineDiff = '--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new'
-    const assistantText = 'Done. Clean swap:\n\n```diff\n-old\n+new\n```'
-
-    onEvent({
-      payload: { inline_diff: inlineDiff, summary: 'patched', tool_id: 'tool-1' },
-      type: 'tool.complete'
-    } as any)
-    onEvent({ payload: { text: assistantText }, type: 'message.complete' } as any)
-
-    expect(appended).toHaveLength(1)
-    expect(appended[0]?.text).toBe(assistantText)
-    expect((appended[0]?.text.match(/```diff/g) ?? []).length).toBe(1)
-  })
-
-  it('keeps tool trail terse when inline_diff is present', () => {
-    const appended: Msg[] = []
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-    const diff = '--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new'
-
-    onEvent({
-      payload: { inline_diff: diff, name: 'review_diff', summary: diff, tool_id: 'tool-1' },
-      type: 'tool.complete'
-    } as any)
-    onEvent({ payload: { text: 'done' }, type: 'message.complete' } as any)
-
-    // Tool row is now placed before the diff, so telemetry does not render
-    // below the patch that came from that tool.
-    expect(appended).toHaveLength(2)
-    expect(appended[0]?.kind).toBe('diff')
-    expect(appended[0]?.text).toContain('```diff')
-    expect(appended[0]?.tools?.[0]).toContain('Completed Review Diff')
-    expect(appended[0]?.tools?.[0]).not.toContain('--- a/foo.ts')
-    expect(appended[1]?.text).toBe('done')
-    expect(appended[1]?.tools ?? []).toEqual([])
   })
 
   it('shows setup panel for missing provider startup error', () => {
@@ -1619,108 +1425,6 @@ describe('createGatewayEventHandler', () => {
     expect(getTurnState().activity.filter(a => a.text.includes('/agents'))).toHaveLength(0)
   })
 
-  it('routes live and completed tool events through the typed tool vocabulary', () => {
-    const onEvent = createGatewayEventHandler(buildCtx([]))
-
-    onEvent({ payload: {}, type: 'message.start' } as any)
-    onEvent({ payload: { name: 'read_file' }, type: 'tool.generating' } as any)
-
-    expect(getTurnState().turnTrail).toEqual(['Reading'])
-
-    onEvent({
-      payload: { context: 'src/query.py', name: 'read_file', tool_id: 'tool-1' },
-      type: 'tool.start'
-    } as any)
-    onEvent({
-      payload: { duration_s: 0.9, name: 'read_file', summary: '220 lines', tool_id: 'tool-1' },
-      type: 'tool.complete'
-    } as any)
-
-    expect(getTurnState().streamPendingTools).toEqual(['Read src/query.py (0.9s) :: 220 lines ✓'])
-    expect(getTurnState().turnTrail).toEqual([VOICE_STATUS.analyzingToolOutput])
-  })
-
-  it('drops stale reasoning/tool/todos events after ctrl-c until the next message starts', () => {
-    // Repro for the discord report: ctrl-c interrupts, but late reasoning/tool
-    // events from the still-winding-down agent loop kept populating the UI for
-    // ~1s, making it look like the interrupt had been ignored.
-    //
-    // Fake timers because `interruptTurn` schedules a real setTimeout for
-    // its cooldown — without flushing it inside this test, the timeout
-    // can fire later and mutate uiStore/turnState during unrelated tests
-    // (cross-file flake).
-    vi.useFakeTimers()
-
-    try {
-      const appended: Msg[] = []
-      const ctx = buildCtx(appended)
-      ctx.gateway.gw.request = vi.fn(async () => ({ status: 'interrupted' }))
-      const onEvent = createGatewayEventHandler(ctx)
-
-      patchUiState({ sid: 'sess-1' })
-      onEvent({ payload: {}, type: 'message.start' } as any)
-      onEvent({
-        payload: {
-          context: 'pre',
-          name: 'search',
-          todos: [{ content: 'pre-interrupt', id: 'todo-1', status: 'pending' }],
-          tool_id: 't-1'
-        },
-        type: 'tool.start'
-      } as any)
-
-      // Pre-interrupt todos should land in turn state.
-      expect(getTurnState().todos).toEqual([{ content: 'pre-interrupt', id: 'todo-1', status: 'pending' }])
-
-      turnController.interruptTurn({
-        appendMessage: (msg: Msg) => appended.push(msg),
-        gw: ctx.gateway.gw,
-        sid: 'sess-1',
-        sys: ctx.system.sys
-      })
-
-      onEvent({ payload: { text: 'still thinking…' }, type: 'reasoning.delta' } as any)
-      // Post-interrupt tool.start with a todos payload — must NOT mutate todos.
-      onEvent({
-        payload: {
-          context: 'post',
-          name: 'browser',
-          todos: [{ content: 'late ghost', id: 'todo-ghost', status: 'pending' }],
-          tool_id: 't-2'
-        },
-        type: 'tool.start'
-      } as any)
-      // Late tool.generating must not push a typed live-tool line into the trail.
-      const trailBefore = getTurnState().turnTrail.length
-      onEvent({ payload: { name: 'browser' }, type: 'tool.generating' } as any)
-      expect(getTurnState().turnTrail.length).toBe(trailBefore)
-      onEvent({ payload: { name: 'browser', preview: 'loading' }, type: 'tool.progress' } as any)
-      onEvent({ payload: { summary: 'done', tool_id: 't-2' }, type: 'tool.complete' } as any)
-      onEvent({ payload: { text: 'late chunk' }, type: 'message.delta' } as any)
-
-      expect(getTurnState().tools).toEqual([])
-      expect(turnController.reasoningText).toBe('')
-      expect(turnController.bufRef).toBe('')
-      expect(getTurnState().streamPendingTools).toEqual([])
-      expect(getTurnState().streamSegments).toEqual([])
-      // Stale post-interrupt todos must not have leaked through.
-      // (This test does not assert that pre-interrupt todos are cleared —
-      // current interrupt path leaves them visible until the next message.)
-      expect(getTurnState().todos.find(t => t.content === 'late ghost')).toBeUndefined()
-
-      onEvent({ payload: {}, type: 'message.start' } as any)
-      onEvent({ payload: { text: 'fresh' }, type: 'reasoning.delta' } as any)
-
-      expect(turnController.reasoningText).toBe('fresh')
-    } finally {
-      // Drain pending fake timers BEFORE restoring real timers so a mid-
-      // test assertion failure can't leak the interrupt-cooldown setTimeout
-      // across test files (the original Copilot concern).
-      vi.runAllTimers()
-      vi.useRealTimers()
-    }
-  })
-
   it('keepBusy interrupt holds busy until the gateway settles and suppresses the cancelled turn’s final_response', () => {
     // Force-send: interrupt holds busy so the drain waits for the real settle
     // instead of racing it (the race duplicated the bubble, leaked a "queued: …"
@@ -1732,7 +1436,6 @@ describe('createGatewayEventHandler', () => {
 
     patchUiState({ sid: 'sess-1' })
     onEvent({ payload: {}, type: 'message.start' } as any)
-    onEvent({ payload: { text: 'thinking…' }, type: 'reasoning.delta' } as any)
     expect(getUiState().busy).toBe(true)
 
     turnController.interruptTurn(
@@ -1758,17 +1461,17 @@ describe('createGatewayEventHandler', () => {
     )
   })
 
-  it('persists an abandoned (timed-out) clarify into the transcript when the clarify tool completes', () => {
+  it('persists an abandoned clarify when its typed tool settlement arrives', () => {
     const appended: Msg[] = []
     const onEvent = createGatewayEventHandler(buildCtx(appended))
 
-    // Backend clarify timed out: the overlay is still live (Python returned an
-    // empty answer), and the clarify tool's own tool.complete then fires.
+    patchUiState({ sid: 'session-1' })
+    resetDisplayState('session-1')
     patchOverlayState({
       clarify: { choices: ['Scope A', 'Scope B'], question: 'How do you want to scope?', requestId: 'req-1' }
     })
 
-    onEvent({ payload: { duration_s: 300, name: 'clarify', tool_id: 'clar-1' }, type: 'tool.complete' } as any)
+    toolLifecycleDisplayEvents().forEach(onEvent as any)
 
     const record = appended.find(msg => msg.role === 'system' && msg.text.startsWith('ask How do you want to scope?'))
     expect(record).toBeDefined()
@@ -1779,47 +1482,64 @@ describe('createGatewayEventHandler', () => {
     expect(getOverlayState().clarify).toBeNull()
   })
 
-  it('only persists an abandoned clarify once even if tool.complete fires twice', () => {
+  it('only persists an abandoned clarify once when a settlement is replayed', () => {
     const appended: Msg[] = []
     const onEvent = createGatewayEventHandler(buildCtx(appended))
 
+    patchUiState({ sid: 'session-1' })
+    resetDisplayState('session-1')
     patchOverlayState({
       clarify: { choices: ['A'], question: 'Pick?', requestId: 'req-3' }
     })
 
-    onEvent({ payload: { name: 'clarify', tool_id: 'clar-1' }, type: 'tool.complete' } as any)
-    // A duplicate clarify tool.complete must not re-persist the same prompt.
-    onEvent({ payload: { name: 'clarify', tool_id: 'clar-1' }, type: 'tool.complete' } as any)
+    toolLifecycleDisplayEvents().forEach(onEvent as any)
+    onEvent(settledToolDisplayEvent(4) as any)
 
     const records = appended.filter(msg => msg.role === 'system' && msg.text.startsWith('ask Pick?'))
     expect(records).toHaveLength(1)
   })
 
-  it('does not flush the clarify overlay when a non-clarify tool completes', () => {
+  it('does not flush the clarify overlay when another typed tool settles', () => {
     const appended: Msg[] = []
     const onEvent = createGatewayEventHandler(buildCtx(appended))
 
-    // A clarify is live, but it's a *different* tool that just completed — the
-    // clarify itself is still pending, so we must not persist or clear it.
+    patchUiState({ sid: 'session-1' })
+    resetDisplayState('session-1')
     patchOverlayState({
       clarify: { choices: ['A', 'B'], question: 'Pick?', requestId: 'req-4' }
     })
 
-    onEvent({ payload: { name: 'search', tool_id: 'tool-1' }, type: 'tool.complete' } as any)
+    toolLifecycleDisplayEvents('search', 'tool-1').forEach(onEvent as any)
 
     expect(appended.some(msg => msg.role === 'system' && msg.text.startsWith('ask '))).toBe(false)
     expect(getOverlayState().clarify).not.toBeNull()
   })
 
-  it('does not persist when an answered clarify already cleared the overlay before tool.complete', () => {
+  it('does not persist when an answered clarify is gone before typed settlement', () => {
     const appended: Msg[] = []
     const onEvent = createGatewayEventHandler(buildCtx(appended))
 
-    // Answered path (answerClarify) clears the overlay before the agent's
-    // tool.complete arrives, so there's nothing live to persist.
-    onEvent({ payload: { duration_s: 4.2, name: 'clarify', tool_id: 'clar-1' }, type: 'tool.complete' } as any)
+    patchUiState({ sid: 'session-1' })
+    resetDisplayState('session-1')
+    toolLifecycleDisplayEvents().forEach(onEvent as any)
 
     expect(appended.some(msg => msg.role === 'system' && msg.text.startsWith('ask '))).toBe(false)
+  })
+
+  it('does not flush the clarify overlay for a rejected stale settlement', () => {
+    const appended: Msg[] = []
+    const onEvent = createGatewayEventHandler(buildCtx(appended))
+
+    patchUiState({ sid: 'session-1' })
+    resetDisplayState('session-1')
+    patchOverlayState({ clarify: { choices: ['A'], question: 'Pick?', requestId: 'req-5' } })
+
+    onEvent(toolLifecycleDisplayEvents('search', 'tool-1')[0] as any)
+    onEvent(settledToolDisplayEvent(1) as any)
+
+    expect(appended.some(msg => msg.role === 'system' && msg.text.startsWith('ask '))).toBe(false)
+    expect(getOverlayState().clarify).not.toBeNull()
+    expect(getDisplayState().issues.at(-1)?.code).toBe('stale_sequence')
   })
 
   // ── Quota notice (Strategy B) ──────────────────────────────────────

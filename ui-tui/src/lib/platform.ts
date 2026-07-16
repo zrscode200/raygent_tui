@@ -55,11 +55,11 @@ export const isCopyShortcut = (
  * ``config.yaml`` (default ``ctrl+b``).
  *
  * Documented in tips.py, the Python CLI prompt_toolkit handler, and the
- * config.yaml default. The TUI honours the same config knob (#18994);
- * when ``voice.record_key`` is e.g. ``ctrl+o`` the TUI binds Ctrl+O.
+ * config.yaml default. The TUI honours the same config knob (#18994), except
+ * Ctrl+O which is reserved for transcript inspection.
  *
  * Only the documented default (``ctrl+b``) additionally accepts the
- * macOS action modifier (Cmd+B) — custom bindings like ``ctrl+o``
+ * macOS action modifier (Cmd+B) — other custom bindings
  * require the literal Ctrl bit so Cmd+O can't steal the shortcut.
  */
 export type VoiceRecordKeyMod = 'alt' | 'ctrl' | 'super'
@@ -146,11 +146,12 @@ const _NAMED_KEY_ALIASES: Record<string, VoiceRecordKeyNamed> = {
  * so the user gets the documented Ctrl+B instead of a dead shortcut
  * (Copilot round-4 review on #19835).
  *
- * ``ctrl+x`` is intentionally NOT here — it's only claimed during
+ * Ctrl+O is reserved for typed transcript inspection. ``ctrl+x`` is
+ * intentionally NOT here — it's only claimed during
  * queue-edit (``queueEditIdx !== null``), so the voice binding works
  * for most of the session and matches CLI parity for ``ctrl+<letter>``
  * bindings (Copilot round-8 review on #19835). */
-const _RESERVED_CTRL_CHARS = new Set(['c', 'd', 'l'])
+const _RESERVED_CTRL_CHARS = new Set(['c', 'd', 'l', 'o'])
 
 /** On macOS the action-modifier intercepts these editor chords via
  * ``isCopyShortcut`` / ``isAction`` in ``useInputHandlers()``:
@@ -197,14 +198,19 @@ const _matchesNamedKey = (
   switch (named) {
     case 'backspace':
       return key.backspace === true
+
     case 'delete':
       return key.delete === true
+
     case 'enter':
       return key.return === true
+
     case 'escape':
       return key.escape === true
+
     case 'space':
       return ch === ' '
+
     case 'tab':
       return key.tab === true
   }
@@ -325,6 +331,7 @@ export const parseVoiceRecordKey = (raw: unknown): ParsedVoiceRecordKey => {
 export const formatVoiceRecordKey = (parsed: ParsedVoiceRecordKey): string => {
   const modLabel =
     parsed.mod === 'super' ? (isMac ? 'Cmd' : 'Super') : parsed.mod[0].toUpperCase() + parsed.mod.slice(1)
+
   // Named tokens render in title case (Ctrl+Space, Ctrl+Enter); single
   // chars render upper-case to match the existing Ctrl+B convention.
   const keyLabel = parsed.named
@@ -382,6 +389,7 @@ export const isVoiceToggleKey = (
       // require an explicit alt bit for escape chords (Copilot round-7
       // follow-up on #19835).
       return (key.alt === true || (key.meta && key.escape !== true)) && !key.ctrl && key.super !== true
+
     case 'ctrl':
       // Require the Ctrl bit AND a clear Alt/Super so a chord like
       // Ctrl+Alt+<key> / Ctrl+Cmd+<key> doesn't spuriously match
@@ -397,6 +405,7 @@ export const isVoiceToggleKey = (
       }
 
       return _isDefaultVoiceKey(configured) && isMac && key.super === true && !key.alt && !key.meta
+
     case 'super':
       // Require the explicit ``key.super`` bit (kitty-style protocol)
       // AND clear Ctrl/Alt/Meta so Ctrl+Cmd+X or Alt+Cmd+X don't

@@ -371,6 +371,7 @@ export function supportsFastEchoTerminal(env: NodeJS.ProcessEnv = process.env): 
   // no reported drift, so widening to screen would disable the optimization for
   // those users with no evidence of a bug.
   const term = (env.TERM ?? '').trim().toLowerCase()
+
   if ((env.TMUX ?? '').trim().length > 0 || term === 'tmux' || term.startsWith('tmux-')) {
     return false
   }
@@ -1341,6 +1342,7 @@ export const shouldPassThroughToGlobalHandler = (
   voiceRecordKey: ParsedVoiceRecordKey = DEFAULT_VOICE_RECORD_KEY
 ): boolean =>
   (key.ctrl && input === 'c') ||
+  (key.ctrl && input.toLowerCase() === 'o') ||
   (key.ctrl && input === 'x') ||
   key.tab ||
   (key.shift && key.tab) ||

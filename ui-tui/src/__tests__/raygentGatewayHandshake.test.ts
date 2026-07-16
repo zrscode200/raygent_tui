@@ -33,6 +33,7 @@ const withInteractiveGateway = async (
     cwd: REPO_ROOT,
     stdio: ['pipe', 'pipe', 'pipe'],
   })
+
   const frames: GatewayWireFrame[] = []
   const wakeups: Array<() => void> = []
   let stdoutBuffer = ''
@@ -42,14 +43,18 @@ const withInteractiveGateway = async (
   proc.stdout.on('data', (chunk: string) => {
     stdoutBuffer += chunk
     let newline = stdoutBuffer.indexOf('\n')
+
     while (newline >= 0) {
       const line = stdoutBuffer.slice(0, newline)
       stdoutBuffer = stdoutBuffer.slice(newline + 1)
+
       if (line.trim()) {
         frames.push(JSON.parse(line) as GatewayWireFrame)
       }
+
       newline = stdoutBuffer.indexOf('\n')
     }
+
     wakeups.splice(0).forEach(resolve => resolve())
   })
 
@@ -66,6 +71,7 @@ const withInteractiveGateway = async (
 
     while (Date.now() < deadline) {
       const hit = frames.find(predicate)
+
       if (hit) {
         return hit
       }
@@ -98,6 +104,7 @@ const withInteractiveGateway = async (
       proc.kill('SIGTERM')
       reject(new Error(`gateway did not exit; stderr=${stderr}`))
     }, 30_000)
+
     proc.on('exit', code => {
       clearTimeout(timeout)
       resolve(code)
@@ -131,24 +138,21 @@ describe('Raygent gateway handshake (Node <-> Python)', () => {
     expect(ready.method).toBe('event')
     expect(ready.params.type).toBe('gateway.ready')
     expect(ready.params.payload.gateway).toBe('raygent')
-    expect(ready.params.payload.rendering.assistant_complete).toBe(true)
-    // RTUIH-011: Raygent's opt-in display-safe stream surface is now live.
-    expect(ready.params.payload.rendering.message_delta).toBe(true)
-    expect(ready.params.payload.rendering.tool_progress).toBe(true)
-    expect(ready.params.payload.rendering.reasoning_available).toBe(true)
-    // reasoning CONTENT/deltas stay gated (availability only, no hidden CoT)
-    expect(ready.params.payload.rendering.reasoning_delta).toBe(false)
+    expect(ready.params.payload.capabilities).toContain('display.typed_v1')
+    expect(ready.params.payload).not.toHaveProperty('rendering')
+    expect(ready.params.payload.skin.schema_version).toBe(1)
 
     const pong = JSON.parse(lines[1])
     expect(pong.id).toBe(7)
     expect(pong.result.pong).toBe(true)
   })
 
-  it('streams a fake-provider Raygent session event sequence over stdio', () => {
+  it('streams a fake-provider Raygent session event sequence over stdio', async () => {
     const workdir = mkdtempSync(resolve(tmpdir(), 'raygent-tui-gateway-'))
     const sessionId = 'vitest-session'
-    const input = [
-      {
+
+    await withInteractiveGateway(async ({ frames, waitForFrame, writeFrame }) => {
+      writeFrame({
         id: 1,
         jsonrpc: '2.0',
         method: 'session.create',
@@ -157,8 +161,10 @@ describe('Raygent gateway handshake (Node <-> Python)', () => {
           model: 'demo-model',
           session_id: sessionId
         }
-      },
-      {
+      })
+      await waitForFrame(frame => frame.id === 1)
+
+      writeFrame({
         id: 2,
         jsonrpc: '2.0',
         method: 'prompt.submit',
@@ -166,43 +172,34 @@ describe('Raygent gateway handshake (Node <-> Python)', () => {
           session_id: sessionId,
           text: 'hello from vitest'
         }
-      }
-    ].map(frame => `${JSON.stringify(frame)}\n`).join('')
+      })
+      await waitForFrame(frame => frame.id === 2)
 
-    const res = spawnSync(PYTHON, ['-m', 'tui_gateway.entry'], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      input,
-      timeout: 30_000,
+      const events = frames.filter(frame => frame.method === 'event').map(frame => frame.params)
+      const responses = frames.filter(frame => frame.id)
+
+      const eventTypes = events.map(event => event?.type)
+      expect(eventTypes[0]).toBe('gateway.ready')
+      expect(eventTypes[1]).toBe('session.info')
+      expect(eventTypes[2]).toBe('status.update')
+      expect(eventTypes.at(-1)).toBe('status.update')
+      const messageStartIndex = eventTypes.indexOf('message.start')
+      const messageCompleteIndex = eventTypes.indexOf('message.complete')
+
+      expect(messageStartIndex).toBeGreaterThan(2)
+      expect(messageCompleteIndex).toBeGreaterThan(messageStartIndex)
+      expect(events.some(event => event?.payload?.kind === 'activity')).toBe(true)
+      expect(events[1]?.session_id).toBe(sessionId)
+      expect(events[1]?.payload).toMatchObject({
+        model: 'demo-model',
+        skills: {},
+        tools: {}
+      })
+      expect(events[messageCompleteIndex]?.payload?.text).toContain('Raygent gateway session is connected')
+      expect(responses.map(frame => frame.id)).toEqual([1, 2])
+      expect(responses[0]?.result?.session_id).toBe(sessionId)
+      expect(responses[1]?.result?.ok).toBe(true)
     })
-
-    expect(res.error).toBeUndefined()
-    expect(res.status).toBe(0)
-
-    const frames = res.stdout.split('\n').filter((l) => l.trim()).map((line) => JSON.parse(line))
-    const events = frames.filter((frame) => frame.method === 'event').map((frame) => frame.params)
-    const responses = frames.filter((frame) => frame.id)
-
-    const eventTypes = events.map((event) => event.type)
-    expect(eventTypes[0]).toBe('gateway.ready')
-    expect(eventTypes[1]).toBe('session.info')
-    expect(eventTypes[2]).toBe('status.update')
-    expect(eventTypes.at(-1)).toBe('status.update')
-    const messageStartIndex = eventTypes.indexOf('message.start')
-    const messageCompleteIndex = eventTypes.indexOf('message.complete')
-    expect(messageStartIndex).toBeGreaterThan(2)
-    expect(messageCompleteIndex).toBeGreaterThan(messageStartIndex)
-    expect(events.some((event) => event.payload?.kind === 'activity')).toBe(true)
-    expect(events[1].session_id).toBe(sessionId)
-    expect(events[1].payload).toMatchObject({
-      model: 'demo-model',
-      skills: {},
-      tools: {}
-    })
-    expect(events[messageCompleteIndex].payload.text).toContain('Raygent gateway session is connected')
-    expect(responses.map((frame) => frame.id)).toEqual([1, 2])
-    expect(responses[0].result.session_id).toBe(sessionId)
-    expect(responses[1].result.ok).toBe(true)
   })
 
   it('keeps two prompt submissions in one Raygent gateway session over stdio', async () => {

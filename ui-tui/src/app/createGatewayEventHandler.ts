@@ -1,7 +1,12 @@
 import { STARTUP_IMAGE, STARTUP_QUERY } from '../config/env.js'
-import { STREAM_BATCH_MS } from '../config/timing.js'
 import { buildSetupRequiredSections, SETUP_REQUIRED_TITLE } from '../content/setup.js'
-import { liveToolText, operationalText, statusFromGateway, VOICE_STATUS } from '../content/voice.js'
+import { operationalText, statusFromGateway, VOICE_STATUS } from '../content/voice.js'
+import {
+  displayBlockMessage,
+  displayCapabilitiesMessage,
+  displayIssueMessage,
+  isInlineDisplayBlock
+} from '../domain/displayTimeline.js'
 import type {
   CommandsCatalogResponse,
   ConfigFullResponse,
@@ -14,7 +19,7 @@ import type {
 } from '../gatewayTypes.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import { topLevelSubagents } from '../lib/subagentTree.js'
-import { formatAbandonedClarify, formatToolCall, stripAnsi } from '../lib/text.js'
+import { formatAbandonedClarify, formatToolCall } from '../lib/text.js'
 import { themeFromSkin } from '../theme.js'
 import type { Msg, SessionInfo, SubagentProgress, SubagentStatus } from '../types.js'
 
@@ -25,6 +30,14 @@ import {
   retireApprovalRequest
 } from './approvalRequests.js'
 import { applyDelegationStatus, getDelegationState } from './delegationStore.js'
+import {
+  applyDisplayEvent,
+  applyInactiveDisplayEvent,
+  claimLatestDisplayAssistant,
+  getDisplayState,
+  pushDisplayDiagnostic,
+  pushInactiveDisplayDiagnostic
+} from './displayStore.js'
 import type { GatewayEventHandlerContext } from './interfaces.js'
 import { getOverlayState, patchOverlayState } from './overlayStore.js'
 import { turnController } from './turnController.js'
@@ -86,25 +99,15 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
   const { submitRef } = ctx.submission
   const { setProcessing: setVoiceProcessing, setRecording: setVoiceRecording, setVoiceEnabled } = ctx.voice
 
-  let pendingThinkingStatus = ''
-  let thinkingStatusSessionId: null | string = null
-  let thinkingStatusTimer: null | ReturnType<typeof setTimeout> = null
   let startupPromptSubmitted = false
 
-  // Request IDs of clarify prompts we've already flushed to the transcript as
-  // an abandoned-prompt record, so the tool.complete and message.complete
-  // paths can't both persist the same prompt twice.
+  // Request IDs of clarify prompts already flushed to the transcript so a
+  // repeated typed settlement cannot persist the same prompt twice.
   const persistedAbandonedClarify = new Set<string>()
 
-  // When a clarify prompt is dismissed without an answer (the backend _block
-  // timed out and returned an empty string), the live ClarifyPrompt overlay is
-  // left set until the next turn's idle() silently nulls it — so the question
-  // and options vanish from the screen while the agent's follow-up still refers
-  // to them.  The reliable signal is the clarify tool's own tool.complete (and,
-  // as a backstop, message.complete): at those points the overlay is provably
-  // still set on a timeout, but already cleared by answerClarify() on a real
-  // answer (so this no-ops there).  Flush the question + options into the
-  // transcript as a persistent system line, then clear the overlay.
+  // A timed-out clarify leaves its overlay live. Its typed settlement is the
+  // authoritative edge: an answered prompt has already cleared the overlay,
+  // while an abandoned one is persisted here before the overlay is removed.
   const flushAbandonedClarify = () => {
     const { clarify } = getOverlayState()
 
@@ -254,41 +257,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
   }
 
   const setStatus = (status: string) => {
-    pendingThinkingStatus = ''
-
-    if (thinkingStatusTimer) {
-      clearTimeout(thinkingStatusTimer)
-      thinkingStatusTimer = null
-    }
-
-    thinkingStatusSessionId = null
-
     patchUiState({ status })
-  }
-
-  const scheduleThinkingStatus = (status: string, sessionId: null | string) => {
-    pendingThinkingStatus = status
-
-    if (thinkingStatusTimer && thinkingStatusSessionId === sessionId) {
-      return
-    }
-
-    if (thinkingStatusTimer) {
-      clearTimeout(thinkingStatusTimer)
-    }
-
-    thinkingStatusSessionId = sessionId
-
-    thinkingStatusTimer = setTimeout(() => {
-      thinkingStatusTimer = null
-      thinkingStatusSessionId = null
-
-      if (getUiState().sid !== sessionId) {
-        return
-      }
-
-      patchUiState({ status: pendingThinkingStatus || statusFromBusy() })
-    }, STREAM_BATCH_MS)
   }
 
   const restoreStatusAfter = (ms: number) => {
@@ -369,7 +338,13 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         }
 
         patchUiState({ info })
-        setHistoryItems(prev => prev.map(m => (m.kind === 'intro' ? { ...m, info } : m)))
+        setHistoryItems(prev =>
+          prev.map(message =>
+            message.kind === 'intro' || message.kind === 'display-capabilities'
+              ? { ...message, info }
+              : message
+          )
+        )
       })
       .catch(() => {})
   }
@@ -504,7 +479,11 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     const sid = getUiState().sid
 
     if (ev.session_id && sid && ev.session_id !== sid && !ev.type.startsWith('gateway.')) {
-      if (ev.type === 'approval.request') {
+      if (ev.type === 'display.event') {
+        applyInactiveDisplayEvent(ev.payload)
+      } else if (ev.type === 'display.diagnostic') {
+        pushInactiveDisplayDiagnostic(ev.session_id, ev.payload.code)
+      } else if (ev.type === 'approval.request') {
         cacheHiddenApprovalRequest(ev.payload, ev.session_id)
       } else if (ev.type === 'approval.retired') {
         retireApprovalRequest(ev.payload, ev.session_id, sid)
@@ -528,26 +507,68 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           usage: info.usage ? { ...state.usage, ...info.usage } : state.usage
         }))
 
-        setHistoryItems(prev => prev.map(m => (m.kind === 'intro' ? { ...m, info } : m)))
+        setHistoryItems(previous => {
+          const capabilityRow = displayCapabilitiesMessage(info)
+
+          const rows = previous
+            .filter(message => message.kind !== 'display-capabilities')
+            .map(message => (message.kind === 'intro' ? { ...message, info } : message))
+
+          if (!capabilityRow) {
+            return rows
+          }
+
+          const introIndex = rows.findIndex(message => message.kind === 'intro')
+
+          return introIndex < 0
+            ? [capabilityRow, ...rows]
+            : [...rows.slice(0, introIndex + 1), capabilityRow, ...rows.slice(introIndex + 1)]
+        })
 
         return
       }
 
-      case 'thinking.delta': {
-        if (!getUiState().busy) {
-          return
+      case 'display.event': {
+        const before = getDisplayState()
+        const blockKeys = new Set(before.blocks.map(block => block.key))
+
+        applyDisplayEvent(ev.payload)
+        const after = getDisplayState()
+
+        let acceptedClarifySettlement = false
+
+        if (ev.payload.type === 'tool.settled' && ev.payload.payload.tool_name === 'clarify') {
+          const toolUseId = ev.payload.payload.tool_use_id
+
+          acceptedClarifySettlement = after.blocks.some(
+            block =>
+              block.kind === 'tool' &&
+              block.toolUseId === toolUseId &&
+              block.stage === 'settled' &&
+              block.lastSequence === ev.payload.sequence
+          )
         }
 
-        const text = ev.payload?.text
-
-        if (text !== undefined) {
-          const value = String(text)
-          scheduleThinkingStatus(VOICE_STATUS.runningTurn, ev.session_id ?? getUiState().sid)
-
-          if (value) {
-            turnController.recordReasoningDelta(value)
-          }
+        if (acceptedClarifySettlement) {
+          flushAbandonedClarify()
         }
+
+        after.blocks
+          .filter(block => !blockKeys.has(block.key) && isInlineDisplayBlock(block))
+          .forEach(block => appendMessage(displayBlockMessage(block)))
+
+        if (ev.payload.type !== 'stream.gap') {
+          after.issues.slice(before.issues.length).forEach(item => appendMessage(displayIssueMessage(item)))
+        }
+
+        return
+      }
+
+      case 'display.diagnostic': {
+        const issueCount = getDisplayState().issues.length
+
+        pushDisplayDiagnostic(ev.payload.code)
+        getDisplayState().issues.slice(issueCount).forEach(item => appendMessage(displayIssueMessage(item)))
 
         return
       }
@@ -734,80 +755,6 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
         return
 
-      case 'reasoning.delta':
-        if (ev.payload?.text) {
-          turnController.recordReasoningDelta(ev.payload.text, Boolean(ev.payload.verbose))
-        }
-
-        return
-
-      case 'reasoning.available':
-        turnController.recordReasoningAvailable(String(ev.payload?.text ?? ''), Boolean(ev.payload?.verbose))
-
-        return
-
-      case 'tool.progress':
-        if (ev.payload?.preview && (ev.payload.tool_id || ev.payload.name)) {
-          turnController.recordToolProgress(ev.payload.name ?? '', ev.payload.preview, ev.payload.tool_id)
-        }
-
-        return
-
-      case 'tool.generating':
-        if (ev.payload?.name) {
-          turnController.pushTrail(liveToolText(ev.payload.name))
-        }
-
-        return
-
-      case 'tool.start':
-        turnController.recordTodos(ev.payload.todos)
-        turnController.recordToolStart(
-          ev.payload.tool_id,
-          ev.payload.name ?? 'tool',
-          ev.payload.context ?? '',
-          ev.payload.args_text ? stripAnsi(String(ev.payload.args_text)) : undefined
-        )
-
-        return
-      case 'tool.complete': {
-        // The clarify tool finishing with its overlay still live means it was
-        // abandoned (backend _block timed out, empty answer). A real answer
-        // clears the overlay in answerClarify() before this fires, so this
-        // no-ops there. Persist the question + options so they don't vanish.
-        if (ev.payload.name === 'clarify') {
-          flushAbandonedClarify()
-        }
-
-        const inlineDiffText =
-          ev.payload.inline_diff && getUiState().inlineDiffs ? stripAnsi(String(ev.payload.inline_diff)).trim() : ''
-
-        const resultText = ev.payload.result_text ? stripAnsi(String(ev.payload.result_text)) : undefined
-
-        if (inlineDiffText) {
-          turnController.recordInlineDiffToolComplete(
-            inlineDiffText,
-            ev.payload.tool_id,
-            ev.payload.name,
-            ev.payload.error,
-            ev.payload.duration_s,
-            resultText
-          )
-        } else {
-          turnController.recordToolComplete(
-            ev.payload.tool_id,
-            ev.payload.name,
-            ev.payload.error,
-            ev.payload.summary,
-            ev.payload.duration_s,
-            ev.payload.todos,
-            resultText
-          )
-        }
-
-        return
-      }
-
       case 'clarify.request':
         patchOverlayState({
           clarify: { choices: ev.payload.choices, question: ev.payload.question, requestId: ev.payload.request_id }
@@ -972,16 +919,29 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         patchUiState(state => ({ ...state, usage: { ...state.usage, ...ev.payload } }))
 
         return
-
-      case 'message.delta':
-        turnController.recordMessageDelta(ev.payload ?? {})
-
-        return
       case 'message.complete': {
         const { finalMessages, finalText, wasInterrupted } = turnController.recordMessageComplete(ev.payload ?? {})
 
         if (!wasInterrupted) {
-          const msgs: Msg[] = finalMessages.length ? finalMessages : [{ role: 'assistant', text: finalText }]
+          if (finalText) {
+            const displayAssistantKey = claimLatestDisplayAssistant()
+
+            if (displayAssistantKey) {
+              setHistoryItems(previous =>
+                previous.filter(
+                  message =>
+                    message.kind !== 'display' || !message.displayBlockKeys?.includes(displayAssistantKey)
+                )
+              )
+            }
+          }
+
+          const msgs: Msg[] = finalMessages.length
+            ? finalMessages
+            : finalText
+              ? [{ role: 'assistant', text: finalText }]
+              : []
+
           msgs.forEach(appendMessage)
 
           if (bellOnComplete && stdout?.isTTY) {

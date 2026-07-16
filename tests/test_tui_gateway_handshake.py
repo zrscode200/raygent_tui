@@ -28,12 +28,8 @@ class DispatchHandshakeTests(unittest.TestCase):
         resp = dispatch({"jsonrpc": "2.0", "method": "gateway.info", "id": 2})
         self.assertEqual(resp["result"]["gateway"], "raygent")
         self.assertFalse(resp["result"]["attached"])
-        self.assertTrue(resp["result"]["rendering"]["assistant_complete"])
-        self.assertTrue(resp["result"]["rendering"]["message_delta"])
-        self.assertTrue(resp["result"]["rendering"]["tool_progress"])
-        self.assertTrue(resp["result"]["rendering"]["reasoning_available"])
-        # reasoning CONTENT/deltas stay gated: Raygent exposes availability only
-        self.assertFalse(resp["result"]["rendering"]["reasoning_delta"])
+        self.assertIn("display.typed_v1", resp["result"]["capabilities"])
+        self.assertNotIn("rendering", resp["result"])
 
     def test_unknown_method_is_method_not_found(self) -> None:
         resp = dispatch({"jsonrpc": "2.0", "method": "nope", "id": 3})
@@ -58,8 +54,8 @@ class DispatchHandshakeTests(unittest.TestCase):
         ev = ready_event()
         self.assertEqual(ev["method"], "event")
         self.assertEqual(ev["params"]["type"], "gateway.ready")
-        self.assertTrue(ev["params"]["payload"]["rendering"]["assistant_complete"])
-        self.assertTrue(ev["params"]["payload"]["rendering"]["message_delta"])
+        self.assertIn("display.typed_v1", ev["params"]["payload"]["capabilities"])
+        self.assertNotIn("rendering", ev["params"]["payload"])
         self.assertEqual(ev["params"]["payload"]["skin"]["schema_version"], 1)
         self.assertIn(ev["params"]["payload"]["skin"]["selection"], {"auto", "high_contrast", "iris", "profile", "raygent_dark", "raygent_light"})
 

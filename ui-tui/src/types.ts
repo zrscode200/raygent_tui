@@ -1,3 +1,6 @@
+import type { DisplaySessionInfo } from './displayTypes.js'
+import type { DisplayIssue } from './domain/display.js'
+
 export interface ActiveTool {
   context?: string
   id: string
@@ -131,8 +134,11 @@ export interface ClarifyReq {
 
 export interface Msg {
   assistantOrdinal?: number
+  displayBlockKeys?: string[]
+  displayGroup?: 'context'
+  displayIssue?: DisplayIssue
   info?: SessionInfo
-  kind?: 'diff' | 'intro' | 'panel' | 'slash' | 'trail'
+  kind?: 'diff' | 'display' | 'display-capabilities' | 'display-issue' | 'intro' | 'panel' | 'slash' | 'trail'
   panelData?: PanelData
   role: Role
   text: string
@@ -169,6 +175,7 @@ export interface McpServerStatus {
 
 export interface SessionInfo {
   cwd?: string
+  display?: DisplaySessionInfo
   fast?: boolean
   lazy?: boolean
   mcp_servers?: McpServerStatus[]

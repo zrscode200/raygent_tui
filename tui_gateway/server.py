@@ -1,10 +1,8 @@
 """Request dispatch for the Raygent TUI gateway.
 
 Answers gateway handshake requests, owns the Raygent SDK session lifecycle
-needed by the core chat shell, and bridges public Raygent SDK callback facts
-into bounded UI events. Raygent's opt-in display-safe SDK stream surface is
-forwarded as assistant text deltas, reasoning availability, and tool lifecycle
-events; hidden reasoning content remains gated upstream.
+needed by the core chat shell, and transports Raygent's public typed display
+chronology without reclassifying or enriching it.
 """
 
 from __future__ import annotations
@@ -22,11 +20,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from tui_gateway import __version__ as GATEWAY_VERSION
-from tui_gateway.rendering_events import (
+from tui_gateway.display_protocol import (
+    display_event_payload,
     kernel_event_to_ui_events,
-    rendering_capabilities_payload,
     sdk_message_to_ui_events,
-    stream_event_to_ui_events,
 )
 from tui_gateway.permissions import GatewayPermissionBridge
 from tui_gateway.session import GatewaySessionBusyError, GatewaySessionManager
@@ -58,6 +55,7 @@ CORE_CHAT_CAPABILITIES = [
     "session.lifecycle",
     "assistant.message_events",
     "core_chat.compatibility",
+    "display.typed_v1",
     "kernel.metadata_activity",
     "permission.approval_bridge",
     "permission.saved_rules",
@@ -152,7 +150,6 @@ def ready_event(*, skin_service: SkinService | None = None) -> dict[str, Any]:
             "protocol": PROTOCOL_VERSION,
             "version": GATEWAY_VERSION,
             "capabilities": CORE_CHAT_CAPABILITIES,
-            "rendering": rendering_capabilities_payload(),
             "skin": service.descriptor(),
         },
     )
@@ -557,6 +554,12 @@ class GatewayServer:
         self._session_manager = session_manager or GatewaySessionManager(
             permission_handler=self._permission_bridge,
         )
+        set_display_callbacks = getattr(self._session_manager, "set_display_callbacks", None)
+        if self._event_sink is not None and callable(set_display_callbacks):
+            set_display_callbacks(
+                on_diagnostic=self._handle_display_diagnostic,
+                on_event=self._handle_display_event,
+            )
         self._skin_service = skin_service or SkinService(_default_workspace_cwd())
         self._async_long_handlers = async_long_handlers
         self._executor = (
@@ -600,6 +603,9 @@ class GatewayServer:
     def close(self) -> None:
         """Release owned background dispatch resources without waiting on runs."""
 
+        close_all = getattr(self._session_manager, "close_all", None)
+        if callable(close_all):
+            close_all()
         self._permission_bridge.close()
         if self._owns_executor and self._executor is not None:
             self._executor.shutdown(wait=False, cancel_futures=True)
@@ -666,7 +672,6 @@ class GatewayServer:
                 "version": GATEWAY_VERSION,
                 "attached": self._session_manager.has_active_session,
                 "capabilities": CORE_CHAT_CAPABILITIES,
-                "rendering": rendering_capabilities_payload(),
             }
 
         if method == "setup.status":
@@ -841,7 +846,6 @@ class GatewayServer:
                     prompt_params,
                     on_message=self._handle_sdk_message,
                     on_kernel_event=self._handle_kernel_event,
-                    on_stream_event=self._handle_stream_event,
                 )
                 usage = response.get("usage")
                 if isinstance(usage, Mapping):
@@ -982,9 +986,22 @@ class GatewayServer:
         for mapped in kernel_event_to_ui_events(event):
             self._emit(mapped.type, mapped.payload, session_id=mapped.session_id)
 
-    def _handle_stream_event(self, event: object) -> None:
-        for mapped in stream_event_to_ui_events(event):
-            self._emit(mapped.type, mapped.payload, session_id=mapped.session_id)
+    def _handle_display_event(self, session_id: str, event: object) -> None:
+        self._emit(
+            "display.event",
+            display_event_payload(event),
+            session_id=session_id,
+        )
+
+    def _handle_display_diagnostic(self, session_id: str, code: str) -> None:
+        try:
+            self._emit(
+                "display.diagnostic",
+                {"code": code},
+                session_id=session_id,
+            )
+        except Exception:
+            pass
 
 
 _DEFAULT_SERVER = GatewayServer()

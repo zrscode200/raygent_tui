@@ -1,9 +1,8 @@
-import { forceRedraw, useInput } from '@raygent/ink'
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef } from 'react'
+import { forceRedraw, useInput } from '@raygent/ink'
+import { useRef } from 'react'
 
 import { DASHBOARD_TUI_MODE } from '../config/env.js'
-import { TYPING_IDLE_MS } from '../config/timing.js'
 import type {
   ApprovalRespondResponse,
   ConfigSetResponse,
@@ -18,6 +17,13 @@ import type { ApprovalReq } from '../types.js'
 
 import { completeApprovalResponse } from './approvalRequests.js'
 import { getInputSelection } from './inputSelectionStore.js'
+import {
+  $inspectionState,
+  activateInspection,
+  exitInspection,
+  moveInspectionSelection,
+  toggleSelectedInspectionRow
+} from './inspectionStore.js'
 import type { ComposerState, InputHandlerActions, InputHandlerContext, InputHandlerResult } from './interfaces.js'
 import { $isBlocked, $overlayState, openSessionsOverlay, patchOverlayState } from './overlayStore.js'
 import { turnController } from './turnController.js'
@@ -28,6 +34,11 @@ const isCtrl = (key: { ctrl: boolean }, ch: string, target: string) => key.ctrl 
 const DASHBOARD_NEW_SESSION_MESSAGE = 'starting a fresh dashboard chat...'
 
 export const shouldAllowIdleHotkeyExit = (dashboardTuiMode = DASHBOARD_TUI_MODE) => !dashboardTuiMode
+
+export const isIdleExitInput = (
+  key: { ctrl: boolean; meta: boolean; super?: boolean },
+  ch: string
+): boolean => isCtrl(key, ch, 'd') || isAction(key, ch, 'd')
 
 type ComposerShortcutState = Pick<ComposerState, 'input' | 'inputBuf' | 'queueEditIdx'>
 
@@ -41,6 +52,48 @@ export function isComposerInteractionActive(state: ComposerShortcutState): boole
 
 export function shouldAllowGlobalActionShortcut(state: ComposerShortcutState): boolean {
   return !isComposerInteractionActive(state)
+}
+
+export type InspectionInputAction = 'capture' | 'enter' | 'exit' | 'move-down' | 'move-up' | 'toggle'
+
+export function inspectionInputAction(
+  active: boolean,
+  ch: string,
+  key: {
+    ctrl: boolean
+    downArrow?: boolean
+    escape?: boolean
+    meta: boolean
+    return?: boolean
+    super?: boolean
+    upArrow?: boolean
+  }
+): InspectionInputAction | null {
+  if (isCtrl(key, ch, 'o')) {
+    return active ? 'exit' : 'enter'
+  }
+
+  if (!active) {
+    return null
+  }
+
+  if (key.escape) {
+    return 'exit'
+  }
+
+  if (key.upArrow) {
+    return 'move-up'
+  }
+
+  if (key.downArrow) {
+    return 'move-down'
+  }
+
+  if (key.return || (ch === ' ' && !key.ctrl && !key.meta && key.super !== true)) {
+    return 'toggle'
+  }
+
+  return 'capture'
 }
 
 export function shouldAllowQueueEditDelete(state: Pick<ComposerState, 'queueEditIdx'>): boolean {
@@ -129,8 +182,8 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
   const overlay = useStore($overlayState)
   const isBlocked = useStore($isBlocked)
+  const inspection = useStore($inspectionState)
   const pagerPageSize = Math.max(5, (terminal.stdout?.rows ?? 24) - 6)
-  const scrollIdleTimer = useRef<null | ReturnType<typeof setTimeout>>(null)
 
   // Wheel accel ported from claude-code: inter-event timing drives step size,
   // direction flips reset. wheelStep (WHEEL_SCROLL_STEP) is the base; final
@@ -139,18 +192,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
   const precisionWheelRef = useRef(initPrecisionWheel())
 
-  useEffect(() => () => clearTimeout(scrollIdleTimer.current ?? undefined), [])
-
   const scrollTranscript = (delta: number) => {
-    if (getUiState().busy) {
-      turnController.boostStreamingForScroll()
-      clearTimeout(scrollIdleTimer.current ?? undefined)
-      scrollIdleTimer.current = setTimeout(() => {
-        scrollIdleTimer.current = null
-        turnController.relaxStreaming()
-      }, TYPING_IDLE_MS)
-    }
-
     terminal.scrollWithSelection(delta)
   }
 
@@ -403,6 +445,31 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       }
     }
 
+    const inspectionAction = inspectionInputAction(inspection.active, ch, key)
+
+    if (inspectionAction) {
+      if (inspectionAction === 'exit') {
+        exitInspection()
+      } else if (inspectionAction === 'enter') {
+        const row = activateInspection()
+
+        if (row) {
+          clearSelection()
+          terminal.focusTranscriptRow(row.messageIndex)
+        }
+      } else if (inspectionAction === 'move-up' || inspectionAction === 'move-down') {
+        const row = moveInspectionSelection(inspectionAction === 'move-up' ? -1 : 1)
+
+        if (row) {
+          terminal.focusTranscriptRow(row.messageIndex)
+        }
+      } else if (inspectionAction === 'toggle') {
+        toggleSelectedInspectionRow()
+      }
+
+      return
+    }
+
     if (cState.completions.length && cState.input && cState.historyIdx === null && (key.upArrow || key.downArrow)) {
       const len = cState.completions.length
 
@@ -553,7 +620,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       })
     }
 
-    if (isAction(key, ch, 'd') && allowGlobalActionShortcut) {
+    if (isIdleExitInput(key, ch) && allowGlobalActionShortcut) {
       return handleIdleHotkeyExit(actions, DASHBOARD_TUI_MODE, () => {
         gateway.gw.publishLocalEvent({
           payload: { reason: 'idle_exit_hotkey' },

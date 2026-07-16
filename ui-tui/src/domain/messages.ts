@@ -1,5 +1,5 @@
 import { LONG_MSG } from '../config/limits.js'
-import { buildToolTrailLine, fmtK } from '../lib/text.js'
+import { fmtK } from '../lib/text.js'
 import type { Msg, SessionInfo } from '../types.js'
 
 export const introMsg = (info: SessionInfo): Msg => ({ info, kind: 'intro', role: 'system', text: '' })
@@ -37,18 +37,15 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
   }
 
   const out: Msg[] = []
-  let pending: string[] = []
 
   for (const row of rows) {
     if (!row || typeof row !== 'object') {
       continue
     }
 
-    const { assistant_ordinal: assistantOrdinal, context, name, role, text } = row as TranscriptRow
+    const { assistant_ordinal: assistantOrdinal, role, text } = row as TranscriptRow
 
     if (role === 'tool') {
-      pending.push(buildToolTrailLine(name ?? 'tool', context ?? ''))
-
       continue
     }
 
@@ -63,13 +60,10 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
       out.push({
         role,
         text,
-        ...(hasAssistantOrdinal && { assistantOrdinal }),
-        ...(pending.length && { tools: pending })
+        ...(hasAssistantOrdinal && { assistantOrdinal })
       })
-      pending = []
     } else if (role === 'user' || role === 'system') {
       out.push({ role, text })
-      pending = []
     }
   }
 
@@ -93,8 +87,6 @@ interface ImageMeta {
 
 interface TranscriptRow {
   assistant_ordinal?: number
-  context?: string
-  name?: string
   role?: string
   text?: string
 }

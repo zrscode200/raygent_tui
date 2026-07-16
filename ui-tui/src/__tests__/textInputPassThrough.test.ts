@@ -25,7 +25,7 @@ describe('shouldPreserveCtrlJNewline', () => {
 describe('shouldPassThroughToGlobalHandler', () => {
   it('passes through the configured voice shortcut while composer is focused', () => {
     expect(
-      shouldPassThroughToGlobalHandler('o', key({ ctrl: true }), parseVoiceRecordKey('ctrl+o'))
+      shouldPassThroughToGlobalHandler('r', key({ ctrl: true }), parseVoiceRecordKey('ctrl+r'))
     ).toBe(true)
     expect(
       shouldPassThroughToGlobalHandler('r', key({ meta: true }), parseVoiceRecordKey('alt+r'))
@@ -44,12 +44,13 @@ describe('shouldPassThroughToGlobalHandler', () => {
   })
 
   it('does not swallow ordinary typing keys', () => {
-    expect(shouldPassThroughToGlobalHandler('h', key(), parseVoiceRecordKey('ctrl+o'))).toBe(false)
-    expect(shouldPassThroughToGlobalHandler('o', key(), parseVoiceRecordKey('ctrl+o'))).toBe(false)
+    expect(shouldPassThroughToGlobalHandler('h', key(), parseVoiceRecordKey('ctrl+r'))).toBe(false)
+    expect(shouldPassThroughToGlobalHandler('r', key(), parseVoiceRecordKey('ctrl+r'))).toBe(false)
   })
 
   it('always passes through non-voice global control keys', () => {
     expect(shouldPassThroughToGlobalHandler('c', key({ ctrl: true }))).toBe(true)
+    expect(shouldPassThroughToGlobalHandler('o', key({ ctrl: true }))).toBe(true)
     expect(shouldPassThroughToGlobalHandler('x', key({ ctrl: true }))).toBe(true)
     expect(shouldPassThroughToGlobalHandler('', key({ escape: true }))).toBe(true)
     expect(shouldPassThroughToGlobalHandler('', key({ tab: true }))).toBe(true)

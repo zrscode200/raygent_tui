@@ -55,26 +55,29 @@ Current Raygent SDK attach status:
   a fake/default backend session. The first prompt or explicit new-session
   flow creates the Raygent session from workspace/profile/draft settings;
 - `session.create` emits `session.info` with the minimal Ink `SessionInfo`
-  payload (`model`, `skills`, `tools`) plus optional safe scalar facts and
-  bounded `workspace_profile` metadata when a workspace profile or instruction
-  files are detected;
+  payload (`model`, `skills`, `tools`) plus optional safe scalar facts, bounded
+  workspace metadata, and a strict display descriptor containing schema
+  version, transport, and named capability reasons;
 - provider injection is optional and supports either an import string or
   `{ ref, config }` mapping; omitting it uses the no-network fake provider;
 - `prompt.submit` and `session.prompt` run prompts through that session and
   emit `status.update`, `message.start`, and `message.complete`;
 - prompt RPCs run as long gateway handlers so the stdin reader can still accept
   `session.interrupt` / `session.abort` while a turn is running;
-- the gateway also maps current public Raygent SDK rendering facts into bounded
-  UI events: compact boundaries and SDK errors become status/error events,
-  metadata-only/redacted kernel events become Activity-compatible
-  `status.update` events, and Raygent's opt-in SDK stream surface becomes live
-  `message.delta`, `reasoning.available`, and `tool.*` events;
-- `gateway.ready` and `gateway.info` include a `rendering` capability map. It
-  marks completed assistant messages, compact boundaries, result status, and
-  kernel metadata activity as live. It also marks assistant text deltas,
-  reasoning availability, and tool start/progress/complete as live. Reasoning
-  content/deltas remain staged because Raygent exposes availability only, not
-  hidden chain-of-thought;
+- every attached Raygent session owns one persistent public display
+  subscription on the gateway async runtime. The gateway forwards strict
+  schema-v1 events through session-scoped `display.event` envelopes and emits
+  only bounded `display.diagnostic` codes when that optional consumer fails;
+- `gateway.ready` and `gateway.info` advertise `display.typed_v1` in their
+  capability list. Session-specific `session.info.display.capabilities`
+  describes tool previews, result excerpts, mutation diffs, child streams,
+  live reasoning, reasoning persistence, and settled replay without inferring
+  support from a preset;
+- compact boundaries and SDK errors retain their narrow status/error paths,
+  and metadata-only/redacted kernel events remain Activity-compatible
+  `status.update` events. Canonical final assistant text remains
+  `message.complete`; the typed display subscription is the sole source for
+  rich live chronology;
 - same-session multi-turn prompt flow is covered by Python and Node-to-Python
   stdio tests;
 - `session.interrupt` and `session.abort` signal Raygent's cooperative abort
@@ -86,13 +89,13 @@ Current Raygent SDK attach status:
   `session.most_recent`, `session.resume`, `session.delete`, and
   `session.title`;
 - `session.active_list`, `session.activate`, and `session.title` use live
-  gateway metadata. `session.list` reads the TUI-owned workspace catalog under
-  `.raygent/tui/session-catalog.json`. `session.resume` activates live rows or
-  explicitly recovers eligible catalog-only rows into new replay-backed
-  Raygent runtimes. Catalog-only rows are shown as cataloged/recovery-candidate,
-  can be recovered through Enter/click, hydrate bounded visible transcript rows
-  when Raygent replay facts are available, and can be deleted without touching
-  live sessions;
+  gateway metadata. `session.list` reads the TUI-owned workspace catalog from
+  Raygent's external per-user state root. `session.resume` activates live rows
+  or explicitly recovers eligible catalog-only rows into new replay-backed
+  Raygent runtimes. Activation and recovery include bounded typed settled
+  display replay when supported; transcript anchors place those records among
+  canonical prose, and incomplete or mismatched evidence remains a visible
+  gap. Catalog rows can be deleted without touching live sessions;
 - `setup.status` reports fake-provider dev mode plus bounded real-provider
   readiness rows derived from env/`.env` key presence, optional SDK package
   availability, and provider import availability without exposing secret
@@ -139,16 +142,13 @@ Current Raygent SDK attach status:
   runtime profiles explicitly attach the permission bridge and remain guarded
   by Raygent permission prompts.
 
-Not implemented yet: live reasoning content/deltas beyond Raygent's
-availability marker, credential save/delete from the TUI, provider/runtime
+Not implemented yet: credential save/delete from the TUI, provider/runtime
 rebuilds for already-live sessions, exact in-flight process resurrection,
-mid-token resume, mid-tool-call resume, durable task-output/tool-result
-browsing beyond bounded stream summaries, runtime execution for workspace
-agent definitions, personal preset authoring, and published install/release
-packaging beyond the local source-checkout launch path. Default rendering
-events must not expose
-hidden reasoning, raw tool input/result bodies, provider payloads,
-content-opt-in kernel data, or raw local paths.
+mid-token resume, mid-tool-call resume, unrestricted task-output/tool-result
+browsing, personal preset authoring, and published install/release packaging
+beyond the local source-checkout launch path. Public display events must not
+expose hidden reasoning, raw provider or transcript payloads, arbitrary tool
+input/result bodies, content-opt-in kernel data, secrets, or raw local paths.
 
 ## Running it
 
@@ -410,20 +410,18 @@ Primary event types the client handles today:
 
 | Event                    | Payload                                         |
 | ------------------------ | ----------------------------------------------- |
-| `gateway.ready`          | `{ skin?, capabilities?, rendering? }`          |
-| `session.info`           | session metadata for banner + tool/skill panels |
-| `message.start`          | start assistant streaming                       |
-| `message.delta`          | `{ text, rendered? }`                           |
-| `message.complete`       | `{ text, rendered?, usage, status }`            |
-| `thinking.delta`         | `{ text }`                                      |
-| `reasoning.delta`        | `{ text }`                                      |
-| `reasoning.available`    | `{ text, verbose? }`                            |
+| `gateway.ready`          | `{ skin, capabilities }`                        |
+| `session.info`           | session metadata + named display capabilities   |
+| `display.event`          | strict schema-v1 public chronology event        |
+| `display.diagnostic`     | `{ code }`                                      |
+| `message.start`          | canonical assistant response started            |
+| `message.complete`       | `{ text, usage?, status? }`                     |
 | `status.update`          | `{ kind, text }`                                |
-| `tool.start`             | `{ tool_id, name, context? }`                   |
-| `tool.progress`          | `{ name, preview, tool_id? }`                   |
-| `tool.complete`          | `{ tool_id, name }`                             |
+| `usage.update`           | bounded session usage facts                     |
+| `skin.changed`           | gateway-owned resolved skin descriptor          |
 | `clarify.request`        | `{ question, choices?, request_id }`            |
 | `approval.request`       | `{ request_id, command, description, allow_session? }` |
+| `approval.retired`       | `{ request_id, revision }`                      |
 | `sudo.request`           | `{ request_id }`                                |
 | `secret.request`         | `{ prompt, env_var, request_id }`               |
 | `background.complete`    | `{ task_id, text }`                             |
@@ -431,16 +429,21 @@ Primary event types the client handles today:
 | `gateway.stderr`         | synthesized from child stderr                   |
 | `gateway.protocol_error` | synthesized from malformed stdout               |
 
-Current Raygent gateway emissions are narrower than the full client event
-surface: the gateway emits `gateway.ready`, `session.info`, `status.update`,
-`message.start`, `message.delta`, `message.complete`, `reasoning.available`,
-`tool.start`, `tool.progress`, `tool.complete`, `approval.request` when the
-permission bridge is called, and `error`. `status.update` carries `busy`/`idle`
-status, compact-boundary `compressing` rows, and metadata-only kernel
-`activity` rows. `reasoning.delta`, `thinking.delta`, clarify/sudo/secret,
-background, and richer Hermes-seeded command events remain client capabilities
-or staged surfaces unless Raygent or a later TUI group supplies safe facts for
-them.
+The `display.event` payload is the closed kernel-owned union:
+`assistant.delta`, `reasoning.started`, `reasoning.delta`,
+`reasoning.settled`, `tool.queued`, `tool.prepared`, `tool.running`,
+`tool.progress`, `tool.settled`, `child.started`, `child.settled`, and
+`stream.gap`. Every event retains kernel sequence, scope, provenance, bounds,
+and typed effective facts. Lifecycle revisions update one stable transcript
+block, and malformed or conflicting events fail display handling closed
+without failing prompt/result handling.
+
+The gateway also emits `gateway.ready`, `session.info`, `status.update`,
+`usage.update`, `message.start`, canonical `message.complete`,
+`approval.request`/`approval.retired` when the permission bridge is used,
+`skin.changed`, and `error`. Clarify, sudo, secret, and background events are
+separate product-control surfaces; they are not alternate sources of rich
+tool or reasoning history.
 
 ## Theme model
 

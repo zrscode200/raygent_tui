@@ -1,6 +1,5 @@
-import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
+import { type MutableRefObject, useCallback, useRef } from 'react'
 
-import { TYPING_IDLE_MS } from '../config/timing.js'
 import { VOICE_STATUS } from '../content/voice.js'
 import { attachedImageNotice } from '../domain/messages.js'
 import { completionToApplyOnSubmit, looksLikeSlashCommand } from '../domain/slash.js'
@@ -150,36 +149,6 @@ export function useSubmission(opts: UseSubmissionOptions) {
   } = opts
 
   const lastEmptyAt = useRef(0)
-  const typingIdleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  useEffect(() => {
-    if (typingIdleTimer.current) {
-      clearTimeout(typingIdleTimer.current)
-      typingIdleTimer.current = null
-    }
-
-    if (!composerState.input && !composerState.inputBuf.length) {
-      turnController.relaxStreaming()
-
-      return
-    }
-
-    if (getUiState().busy) {
-      turnController.boostStreamingForTyping()
-    }
-
-    typingIdleTimer.current = setTimeout(() => {
-      typingIdleTimer.current = null
-      turnController.relaxStreaming()
-    }, TYPING_IDLE_MS)
-
-    return () => {
-      if (typingIdleTimer.current) {
-        clearTimeout(typingIdleTimer.current)
-        typingIdleTimer.current = null
-      }
-    }
-  }, [composerState.input, composerState.inputBuf])
 
   const send = useCallback(
     (text: string, showUserMessage = true) => {
@@ -204,7 +173,6 @@ export function useSubmission(opts: UseSubmissionOptions) {
         }
 
         patchUiState({ busy: true, status: VOICE_STATUS.runningTurn })
-        turnController.bufRef = ''
         turnController.interrupted = false
 
         gw.request<PromptSubmitResponse>('prompt.submit', { session_id: sid, text: submitText }).catch((e: unknown) => {

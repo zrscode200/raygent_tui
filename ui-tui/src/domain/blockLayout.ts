@@ -22,12 +22,24 @@ export type BlockGroup = 'diff' | 'intro' | 'model' | 'note' | 'slash' | 'trail'
 export const messageGroup = (msg: Pick<Msg, 'kind' | 'role'>): BlockGroup => {
   switch (msg.kind) {
     case 'intro':
+
     case 'panel':
       return 'intro'
+
     case 'slash':
       return 'slash'
+
     case 'diff':
       return 'diff'
+
+    case 'display':
+      return 'trail'
+
+    case 'display-capabilities':
+
+    case 'display-issue':
+      return 'note'
+
     case 'trail':
       return 'trail'
   }

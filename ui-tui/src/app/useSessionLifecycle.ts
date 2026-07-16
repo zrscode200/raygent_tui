@@ -6,7 +6,9 @@ import { type RefObject, useCallback } from 'react'
 
 import { buildSetupRequiredSections, SETUP_REQUIRED_TITLE } from '../content/setup.js'
 import { VOICE_STATUS } from '../content/voice.js'
-import { introMsg, toTranscriptMessages } from '../domain/messages.js'
+import { parseDisplayReplay } from '../displayTypes.js'
+import { buildHydratedDisplayHistory, displayCapabilitiesMessage } from '../domain/displayTimeline.js'
+import { introMsg } from '../domain/messages.js'
 import { ZERO } from '../domain/usage.js'
 import { withDefaultSessionCwd } from '../domain/workspace.js'
 import { type GatewayClient } from '../gatewayClient.js'
@@ -26,6 +28,16 @@ import type { Msg, PanelSection, SessionInfo, Usage } from '../types.js'
 
 import { hydratePendingApprovalRequests } from './approvalRequests.js'
 import { resetDelegationState } from './delegationStore.js'
+import {
+  forgetDisplayState,
+  getDisplayState,
+  hydrateDisplayState,
+  pushDisplayDiagnostic,
+  reconcileDisplayState,
+  resetDisplayState,
+  restoreDisplayState
+} from './displayStore.js'
+import { resetInspectionState } from './inspectionStore.js'
 import type { ComposerActions, GatewayRpc, StateSetter } from './interfaces.js'
 import { patchOverlayState, resetFlowOverlays } from './overlayStore.js'
 import { clearDiffPair } from './spawnHistoryStore.js'
@@ -65,16 +77,6 @@ export const liveSessionInflightMessages = (inflight?: null | SessionInflightTur
   return user ? [{ role: 'user', text: user }] : []
 }
 
-export const hydrateLiveSessionInflight = (inflight?: null | SessionInflightTurn) => {
-  const assistant = String(inflight?.assistant ?? '')
-
-  if (!assistant && !inflight?.streaming) {
-    return
-  }
-
-  turnController.hydrateStreamingText(assistant)
-}
-
 export const recoveryNotice = (recovery?: SessionRecoveryInfo) => {
   if (!recovery) {
     return ''
@@ -103,8 +105,39 @@ export const recoveryNotice = (recovery?: SessionRecoveryInfo) => {
 export const resetSessionScopedStores = (nextSessionId: null | string = null) => {
   turnController.fullReset()
   resetDelegationState(nextSessionId)
+  resetDisplayState(nextSessionId)
+  resetInspectionState()
   resetFlowOverlays()
   clearDiffPair()
+}
+
+export const hydrateSessionDisplayReplay = (
+  sessionId: string,
+  value: unknown,
+  messages: readonly { role: 'assistant' | 'system' | 'tool' | 'user' }[] = [],
+  preferLiveCache = false
+) => {
+  if (value === undefined) {
+    return preferLiveCache && restoreDisplayState(sessionId)
+  }
+
+  try {
+    const replay = parseDisplayReplay(value, sessionId)
+
+    if (!replay.available && preferLiveCache && restoreDisplayState(sessionId)) {
+      return true
+    }
+
+    hydrateDisplayState(sessionId, replay)
+    reconcileDisplayState(messages)
+
+    return true
+  } catch {
+    resetDisplayState(sessionId)
+    pushDisplayDiagnostic('invalid_event')
+
+    return false
+  }
 }
 
 const trimTail = (items: Msg[]) => {
@@ -183,11 +216,19 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
     sys
   } = opts
 
-  const closeSession = useCallback(
-    (targetSid?: null | string) =>
-      targetSid ? rpc<SessionCloseResponse>('session.close', { session_id: targetSid }) : Promise.resolve(null),
-    [rpc]
-  )
+  const closeSession = useCallback(async (targetSid?: null | string) => {
+    if (!targetSid) {
+      return null
+    }
+
+    const result = await rpc<SessionCloseResponse>('session.close', { session_id: targetSid })
+
+    if (result?.closed) {
+      forgetDisplayState(targetSid)
+    }
+
+    return result
+  }, [rpc])
 
   const resetSession = useCallback((nextSessionId: null | string = null) => {
     resetSessionScopedStores(nextSessionId)
@@ -206,11 +247,10 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
   const resetVisibleHistory = useCallback(
     (info: null | SessionInfo = null) => {
       turnController.idle()
-      turnController.clearReasoning()
-      turnController.turnTools = []
-      turnController.persistedToolLabels.clear()
 
-      setHistoryItems(info ? [introMsg(info)] : [])
+      const capabilities = displayCapabilitiesMessage(info)
+
+      setHistoryItems(info ? [introMsg(info), ...(capabilities ? [capabilities] : [])] : [])
       setStickyPrompt('')
       setLastUserMsg('')
       composerActions.setPasteSnips([])
@@ -267,7 +307,9 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
       })
 
       if (info) {
-        setHistoryItems([introMsg(info)])
+        const capabilities = displayCapabilitiesMessage(info)
+
+        setHistoryItems([introMsg(info), ...(capabilities ? [capabilities] : [])])
       }
 
       if (info?.credential_warning) {
@@ -345,13 +387,23 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
           const running = Boolean(r.running || r.status === 'working' || r.status === 'waiting')
 
           resetSession(r.session_id)
+          hydrateSessionDisplayReplay(r.session_id, r.display_replay, r.messages, true)
+
           const pendingApprovalCount = hydratePendingApprovalRequests(
             r.pending_approvals,
             r.session_id,
             r.approval_revision
           )
+
           setSessionStartedAt(r.started_at ? r.started_at * 1000 : Date.now())
-          const transcript = [...toTranscriptMessages(r.messages), ...liveSessionInflightMessages(r.inflight)]
+
+          const transcript = buildHydratedDisplayHistory(
+            r.messages,
+            getDisplayState(),
+            info,
+            liveSessionInflightMessages(r.inflight)
+          )
+
           setHistoryItems(info ? [introMsg(info), ...transcript] : transcript)
           writeActiveSessionFile(r.session_key ?? r.session_id)
           patchUiState({
@@ -361,7 +413,6 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
             status: pendingApprovalCount ? VOICE_STATUS.waitingApproval : statusFromLiveSession(r.status, running),
             usage: usageFrom(info)
           })
-          hydrateLiveSessionInflight(r.inflight)
           setTimeout(() => scrollRef.current?.scrollToBottom(), 0)
         })
         .catch((e: Error) => {
@@ -401,14 +452,22 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
             const running = Boolean(r.running || r.status === 'working' || r.status === 'waiting')
 
             resetSession(r.session_id)
+            hydrateSessionDisplayReplay(r.session_id, r.display_replay, r.messages, !r.recovery)
+
             const pendingApprovalCount = hydratePendingApprovalRequests(
               r.pending_approvals,
               r.session_id,
               r.approval_revision
             )
+
             setSessionStartedAt(r.started_at ? r.started_at * 1000 : Date.now())
 
-            const resumed = [...toTranscriptMessages(r.messages), ...liveSessionInflightMessages(r.inflight)]
+            const resumed = buildHydratedDisplayHistory(
+              r.messages,
+              getDisplayState(),
+              info,
+              liveSessionInflightMessages(r.inflight)
+            )
 
             setHistoryItems(info ? [introMsg(info), ...resumed] : resumed)
             writeActiveSessionFile(r.resumed ?? r.session_id)
@@ -419,7 +478,6 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               status: pendingApprovalCount ? VOICE_STATUS.waitingApproval : statusFromLiveSession(r.status, running),
               usage: usageFrom(info)
             })
-            hydrateLiveSessionInflight(r.inflight)
             const notice = recoveryNotice(r.recovery)
 
             if (notice) {

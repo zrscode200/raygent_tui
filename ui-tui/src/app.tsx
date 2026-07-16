@@ -7,7 +7,7 @@ import { AppLayout } from './components/appLayout.js'
 import type { GatewayClient } from './gatewayClient.js'
 
 export function App({ gw }: { gw: GatewayClient }) {
-  const { appActions, appComposer, appProgress, appStatus, appTranscript, gateway } = useMainApp(gw)
+  const { appActions, appComposer, appStatus, appTranscript, gateway } = useMainApp(gw)
   const { mouseTracking } = useStore($uiState)
 
   return (
@@ -16,7 +16,6 @@ export function App({ gw }: { gw: GatewayClient }) {
         actions={appActions}
         composer={appComposer}
         mouseTracking={mouseTracking}
-        progress={appProgress}
         status={appStatus}
         transcript={appTranscript}
       />

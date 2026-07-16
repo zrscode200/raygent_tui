@@ -1,3 +1,5 @@
+import './config/envCompat.js'
+
 import { type ChildProcess, spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
@@ -6,7 +8,11 @@ import { createInterface } from 'node:readline'
 
 import { WebSocket as UndiciWebSocket } from 'undici'
 
-import './config/envCompat.js'
+import {
+  parseDisplayGatewayDiagnostic,
+  parseDisplayGatewayEvent,
+  safeDisplaySessionId
+} from './displayTypes.js'
 import { resolveWorkspaceCwd } from './domain/workspace.js'
 import type { GatewayEvent } from './gatewayTypes.js'
 import { CircularBuffer } from './lib/circularBuffer.js'
@@ -87,10 +93,43 @@ const resolvePython = (root: string) => {
   return hit || (process.platform === 'win32' ? 'python' : 'python3')
 }
 
-const asGatewayEvent = (value: unknown): GatewayEvent | null =>
-  value && typeof value === 'object' && !Array.isArray(value) && typeof (value as { type?: unknown }).type === 'string'
-    ? (value as GatewayEvent)
-    : null
+const asGatewayEvent = (value: unknown): GatewayEvent | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null
+  }
+
+  const type = (value as { type?: unknown }).type
+
+  if (type === 'display.event') {
+    try {
+      return parseDisplayGatewayEvent(value)
+    } catch {
+      const sessionId = safeDisplaySessionId(value)
+
+      return {
+        payload: { code: 'invalid_event' },
+        type: 'display.diagnostic',
+        ...(sessionId && { session_id: sessionId })
+      }
+    }
+  }
+
+  if (type === 'display.diagnostic') {
+    try {
+      return parseDisplayGatewayDiagnostic(value)
+    } catch {
+      const sessionId = safeDisplaySessionId(value)
+
+      return {
+        payload: { code: 'invalid_event' },
+        type: 'display.diagnostic',
+        ...(sessionId && { session_id: sessionId })
+      }
+    }
+  }
+
+  return typeof type === 'string' ? (value as GatewayEvent) : null
+}
 
 // Hoisted decoder: attach mode can drive high-frequency binary frames
 // (tool deltas, reasoning streams) and constructing a fresh TextDecoder
@@ -343,11 +382,7 @@ export class GatewayClient extends EventEmitter {
     try {
       const frame = JSON.parse(text) as Record<string, unknown>
 
-      if (frame.method === 'event') {
-        this.mirrorEventToSidecar(text)
-      }
-
-      this.dispatch(frame)
+      this.dispatch(frame, text)
     } catch {
       const preview = text.trim().slice(0, MAX_LOG_PREVIEW) || '(empty frame)'
 
@@ -359,11 +394,13 @@ export class GatewayClient extends EventEmitter {
   private startSpawnedGateway(root: string) {
     const python = resolvePython(root)
     const cwd = resolveWorkspaceCwd(process.env, root)
+
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       RAYGENT_CWD: cwd,
       RAYGENT_TUI_WORKSPACE_CWD: cwd
     }
+
     const pyPath = env.PYTHONPATH?.trim()
 
     env.PYTHONPATH = pyPath ? `${root}${delimiter}${pyPath}` : root
@@ -560,7 +597,7 @@ export class GatewayClient extends EventEmitter {
     this.startSpawnedGateway(root)
   }
 
-  private dispatch(msg: Record<string, unknown>) {
+  private dispatch(msg: Record<string, unknown>, sourceEventFrame?: string) {
     const id = msg.id as string | undefined
     const p = id ? this.pending.get(id) : undefined
 
@@ -574,6 +611,15 @@ export class GatewayClient extends EventEmitter {
       const ev = asGatewayEvent(msg.params)
 
       if (ev) {
+        if (sourceEventFrame) {
+          const mirroredFrame =
+            ev.type === 'display.event' || ev.type === 'display.diagnostic'
+              ? JSON.stringify({ jsonrpc: '2.0', method: 'event', params: ev })
+              : sourceEventFrame
+
+          this.mirrorEventToSidecar(mirroredFrame)
+        }
+
         this.publish(ev)
       }
     }

@@ -3,14 +3,47 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   applyVoiceRecordResponse,
   approvalDenyParams,
-  hasComposerText,
   handleIdleHotkeyExit,
+  hasComposerText,
+  inspectionInputAction,
   isComposerInteractionActive,
-  shouldAllowIdleHotkeyExit,
+  isIdleExitInput,
   shouldAllowGlobalActionShortcut,
+  shouldAllowIdleHotkeyExit,
   shouldAllowQueueEditDelete,
   shouldFallThroughForScroll
 } from '../app/useInputHandlers.js'
+
+const inspectionKey = (overrides: Record<string, boolean> = {}) => ({
+  ctrl: false,
+  downArrow: false,
+  escape: false,
+  meta: false,
+  return: false,
+  super: false,
+  upArrow: false,
+  ...overrides
+})
+
+describe('typed transcript inspection keys', () => {
+  it('reserves Ctrl+O regardless of composer state', () => {
+    expect(inspectionInputAction(false, 'o', inspectionKey({ ctrl: true }))).toBe('enter')
+    expect(inspectionInputAction(true, 'o', inspectionKey({ ctrl: true }))).toBe('exit')
+  })
+
+  it('routes arrows, toggles, and escape only while inspection is active', () => {
+    expect(inspectionInputAction(true, '', inspectionKey({ upArrow: true }))).toBe('move-up')
+    expect(inspectionInputAction(true, '', inspectionKey({ downArrow: true }))).toBe('move-down')
+    expect(inspectionInputAction(true, '', inspectionKey({ return: true }))).toBe('toggle')
+    expect(inspectionInputAction(true, ' ', inspectionKey())).toBe('toggle')
+    expect(inspectionInputAction(true, '', inspectionKey({ escape: true }))).toBe('exit')
+    expect(inspectionInputAction(false, '', inspectionKey({ downArrow: true }))).toBeNull()
+  })
+
+  it('captures unrelated input while inspection is active', () => {
+    expect(inspectionInputAction(true, 'x', inspectionKey())).toBe('capture')
+  })
+})
 
 describe('approval Ctrl+C routing', () => {
   it('denies through the approval originating session after a session switch', () => {
@@ -71,6 +104,11 @@ describe('shouldAllowIdleHotkeyExit', () => {
 
   it('disables idle exit hotkeys in dashboard chat', () => {
     expect(shouldAllowIdleHotkeyExit(true)).toBe(false)
+  })
+
+  it('recognizes raw Ctrl+D independently of the platform action modifier', () => {
+    expect(isIdleExitInput({ ctrl: true, meta: false, super: false }, 'd')).toBe(true)
+    expect(isIdleExitInput({ ctrl: false, meta: false, super: false }, 'd')).toBe(false)
   })
 })
 

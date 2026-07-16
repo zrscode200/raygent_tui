@@ -17,13 +17,27 @@ import shlex
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
+
+from raygent_harness.services.display import (
+    DISPLAY_SCHEMA_VERSION,
+    DisplayCapabilities,
+    DisplayReplay,
+    DisplayReplayOptions,
+)
+
+from tui_gateway.async_runtime import GatewayAsyncRuntime, gateway_async_runtime
+from tui_gateway.display_protocol import (
+    display_capabilities_payload,
+    display_replay_payload,
+)
 
 from tui_gateway.session_catalog import (
     MAX_CATALOG_ITEMS,
@@ -76,7 +90,8 @@ ProviderResolver = Callable[[object | None], object]
 RaygentCreateFactory = Callable[..., object]
 SDKMessageCallback = Callable[[object], None]
 KernelEventCallback = Callable[[object], None]
-SDKStreamEventCallback = Callable[[object], None]
+DisplayEventCallback = Callable[[str, object], None]
+DisplayDiagnosticCallback = Callable[[str, str], None]
 CatalogStoreFactory = Callable[[str | Path], SessionCatalogStore]
 
 
@@ -289,6 +304,7 @@ class GatewaySessionInfo:
     session_id: str
     model: str
     cwd: str | None = None
+    display: dict[str, Any] | None = None
     version: str | None = None
     profile_name: str | None = None
     mcp_servers: list[dict[str, object]] | None = None
@@ -307,6 +323,8 @@ class GatewaySessionInfo:
         }
         if self.cwd:
             payload["cwd"] = self.cwd
+        if self.display:
+            payload["display"] = dict(self.display)
         if self.version:
             payload["version"] = self.version
         if self.profile_name:
@@ -349,6 +367,8 @@ class GatewaySessionRecord:
     last_result_subtype: str | None = None
     compressions: int = 0
     mcp_trust_digest: str | None = None
+    display_subscription: object | None = None
+    display_consumer: Future[None] | None = None
 
 
 @dataclass(frozen=True)
@@ -580,16 +600,38 @@ class GatewaySessionManager:
         *,
         create_raygent: RaygentCreateFactory | None = None,
         catalog_store_factory: CatalogStoreFactory | None = None,
+        async_runtime: GatewayAsyncRuntime | None = None,
+        display_diagnostic_callback: DisplayDiagnosticCallback | None = None,
+        display_event_callback: DisplayEventCallback | None = None,
         permission_handler: object | None = None,
         provider_resolver: ProviderResolver | None = None,
     ) -> None:
         self._create_raygent = create_raygent
+        self._async_runtime = async_runtime or gateway_async_runtime
         self._catalog_store_factory = catalog_store_factory or SessionCatalogStore
+        self._display_diagnostic_callback = display_diagnostic_callback
+        self._display_event_callback = display_event_callback
         self._permission_handler = permission_handler
         self._provider_resolver = provider_resolver or resolve_provider
         self._sessions: dict[str, GatewaySessionRecord] = {}
         self._active_session_id: str | None = None
         self._lock = threading.RLock()
+
+    def set_display_callbacks(
+        self,
+        *,
+        on_diagnostic: DisplayDiagnosticCallback | None,
+        on_event: DisplayEventCallback | None,
+    ) -> None:
+        """Set the product display sinks and attach any existing sessions."""
+
+        with self._lock:
+            self._display_diagnostic_callback = on_diagnostic
+            self._display_event_callback = on_event
+            records = tuple(self._sessions.values())
+        if on_event is not None:
+            for record in records:
+                self._attach_display_subscription(record)
 
     @property
     def has_active_session(self) -> bool:
@@ -710,6 +752,7 @@ class GatewaySessionManager:
             session_id=resolved_session_id,
             model=_session_model(session) or model,
             cwd=_session_cwd(session) or cwd,
+            display=_session_display_info(session),
             version=_raygent_version(),
             profile_name=profile_name,
             mcp_servers=resolve_mcp_gateway_status(cwd, profile=workspace_profile),
@@ -736,6 +779,137 @@ class GatewaySessionManager:
         with self._lock:
             self._sessions[record.session_id] = record
             self._active_session_id = record.session_id
+        self._attach_display_subscription(record)
+
+    def _attach_display_subscription(self, record: GatewaySessionRecord) -> None:
+        with self._lock:
+            if self._display_event_callback is None:
+                return
+            if record.display_subscription is not None:
+                return
+        subscribe = getattr(record.session, "subscribe_display_events", None)
+        if not callable(subscribe):
+            return
+        try:
+            subscription = subscribe(max_queue_size=256)
+        except Exception:
+            self._report_display_diagnostic(record.session_id, "subscribe_failed")
+            return
+        with self._lock:
+            if self._sessions.get(record.session_id) is not record:
+                _close_display_subscription(subscription)
+                return
+            if record.display_subscription is not None:
+                _close_display_subscription(subscription)
+                return
+            record.display_subscription = subscription
+            record.display_consumer = self._async_runtime.submit(
+                self._consume_display_events(record, subscription)
+            )
+
+    async def _consume_display_events(
+        self,
+        record: GatewaySessionRecord,
+        subscription: object,
+    ) -> None:
+        failure_code: str | None = None
+        try:
+            async for event in subscription:  # type: ignore[attr-defined]
+                with self._lock:
+                    if self._sessions.get(record.session_id) is not record:
+                        break
+                    callback = self._display_event_callback
+                if callback is None:
+                    break
+                try:
+                    callback(record.session_id, event)
+                except Exception:
+                    failure_code = "consumer_callback_failed"
+                    break
+        except Exception:
+            failure_code = "subscription_failed"
+        finally:
+            _close_display_subscription(subscription)
+            with self._lock:
+                if record.display_subscription is subscription:
+                    record.display_subscription = None
+                    record.display_consumer = None
+            if failure_code is not None:
+                self._report_display_diagnostic(record.session_id, failure_code)
+
+    def _report_display_diagnostic(self, session_id: str, code: str) -> None:
+        callback = self._display_diagnostic_callback
+        if callback is None:
+            return
+        try:
+            callback(session_id, code)
+        except Exception:
+            pass
+
+    def _drain_display_delivery(self, record: GatewaySessionRecord) -> None:
+        with self._lock:
+            subscription = record.display_subscription
+        if subscription is None:
+            return
+        try:
+            self._async_runtime.run(
+                _drain_attached_display_delivery(record.session, subscription)
+            )
+        except Exception:
+            self._detach_display_subscription(record)
+            self._report_display_diagnostic(record.session_id, "subscription_failed")
+
+    def _activation_with_display_replay(
+        self,
+        record: GatewaySessionRecord,
+    ) -> dict[str, Any]:
+        self._refresh_record_display_info(record)
+        payload = _activation_payload(record)
+        if record.info.display is not None:
+            payload["display_replay"] = self._read_display_replay(record)
+        return payload
+
+    def _refresh_record_display_info(self, record: GatewaySessionRecord) -> None:
+        display = _session_display_info(record.session)
+        with self._lock:
+            current = self._sessions.get(record.session_id)
+            if current is None or current is record:
+                record.info = replace(record.info, display=display)
+
+    def _read_display_replay(self, record: GatewaySessionRecord) -> dict[str, Any]:
+        capabilities = getattr(record.session, "display_capabilities", None)
+        settled_replay = getattr(capabilities, "settled_replay", None)
+        if not bool(getattr(settled_replay, "enabled", False)):
+            return {
+                "available": False,
+                "reason": getattr(settled_replay, "reason", None) or "not_yet_wired",
+            }
+        read_replay = getattr(record.session, "read_display_replay", None)
+        if not callable(read_replay):
+            return {"available": False, "reason": "not_yet_wired"}
+        try:
+            pending = read_replay(
+                DisplayReplayOptions(
+                    max_records=5_000,
+                    max_bytes=4 * 1024 * 1024,
+                    max_warnings=32,
+                )
+            )
+            if not inspect.isawaitable(pending):
+                raise TypeError("display replay reader must return an awaitable")
+            replay = cast(
+                DisplayReplay,
+                self._async_runtime.run(cast(Awaitable[object], pending)),
+            )
+            return {"available": True, **display_replay_payload(replay)}
+        except Exception:
+            self._refresh_record_display_info(record)
+            capabilities = getattr(record.session, "display_capabilities", None)
+            settled_replay = getattr(capabilities, "settled_replay", None)
+            return {
+                "available": False,
+                "reason": getattr(settled_replay, "reason", None) or "writer_failed",
+            }
 
     def prompt(
         self,
@@ -743,7 +917,6 @@ class GatewaySessionManager:
         *,
         on_message: SDKMessageCallback | None = None,
         on_kernel_event: KernelEventCallback | None = None,
-        on_stream_event: SDKStreamEventCallback | None = None,
     ) -> dict[str, Any]:
         params = params or {}
         text = _non_empty_str(params.get("text")) or _non_empty_str(params.get("prompt"))
@@ -765,9 +938,26 @@ class GatewaySessionManager:
                 raise RuntimeError("session has a checkpoint restore in progress")
             _append_transcript_message(record, "user", text)
             record.running = True
-        callbacks = _run_callbacks(on_message, on_kernel_event, on_stream_event)
+        deferred_assistant_messages: list[object] = []
+
+        def route_message(message: object) -> None:
+            if _field_value(message, "type") == "assistant":
+                deferred_assistant_messages.append(message)
+            elif on_message is not None:
+                on_message(message)
+
+        callbacks = _run_callbacks(
+            route_message if on_message is not None else None,
+            on_kernel_event,
+        )
         try:
-            result = _run_blocking(_run_until_result(record.session, text, callbacks=callbacks))
+            result = self._async_runtime.run(
+                _run_until_result(record.session, text, callbacks=callbacks)
+            )
+            self._drain_display_delivery(record)
+            if on_message is not None:
+                for message in deferred_assistant_messages:
+                    on_message(message)
             with self._lock:
                 if not record.messages or record.messages[-1].get("role") == "user":
                     _append_transcript_message(record, "assistant", getattr(result, "result", None))
@@ -888,7 +1078,8 @@ class GatewaySessionManager:
             return {"ok": True, "closed": False}
         if record is None:
             return {"ok": True, "closed": False}
-        _close_attached_session(record.session)
+        self._async_runtime.run(_close_attached_session(record.session))
+        self._detach_display_subscription(record)
         closed_at = time.time()
         with self._lock:
             record.last_active_at = closed_at
@@ -905,6 +1096,33 @@ class GatewaySessionManager:
         if catalog_warnings:
             response["catalog_warnings"] = list(catalog_warnings)
         return response
+
+    def close_all(self) -> None:
+        """Best-effort close for every live session owned by the gateway."""
+
+        with self._lock:
+            session_ids = tuple(self._sessions)
+        for session_id in session_ids:
+            try:
+                self.close({"session_id": session_id})
+            except Exception:
+                self._report_display_diagnostic(session_id, "session_close_failed")
+
+    def _detach_display_subscription(self, record: GatewaySessionRecord) -> None:
+        with self._lock:
+            subscription = record.display_subscription
+            consumer = record.display_consumer
+        if subscription is not None:
+            _close_display_subscription(subscription)
+        if consumer is not None and not consumer.done():
+            try:
+                consumer.result(timeout=5)
+            except Exception:
+                consumer.cancel()
+        with self._lock:
+            if record.display_subscription is subscription:
+                record.display_subscription = None
+                record.display_consumer = None
 
     def active_list(self, params: Mapping[str, Any] | None) -> dict[str, Any]:
         params = params or {}
@@ -937,7 +1155,7 @@ class GatewaySessionManager:
             record = self._record_for(_non_empty_str(params.get("session_id")))
             self._active_session_id = record.session_id
             record.last_active_at = time.time()
-            payload = _activation_payload(record)
+        payload = self._activation_with_display_replay(record)
         record.catalog_warnings = self._upsert_catalog_record(record, status="live")
         return payload
 
@@ -1118,9 +1336,10 @@ class GatewaySessionManager:
             if record is not None:
                 self._active_session_id = record.session_id
                 record.last_active_at = time.time()
-                payload = _activation_payload(record)
-                payload["resumed"] = record.session_id
-                return payload
+        if record is not None:
+            payload = self._activation_with_display_replay(record)
+            payload["resumed"] = record.session_id
+            return payload
         catalog_record = self._catalog_store(cwd).get(session_id)
         if catalog_record is None:
             raise LookupError(
@@ -1137,17 +1356,20 @@ class GatewaySessionManager:
         )
         with self._lock:
             existing = self._sessions.get(session_id)
-            if existing is not None:
-                _close_attached_session(record.session)
+            if existing is None:
+                self._sessions[record.session_id] = record
+                self._active_session_id = record.session_id
+                record.last_active_at = time.time()
+            else:
                 self._active_session_id = existing.session_id
                 existing.last_active_at = time.time()
-                payload = _activation_payload(existing)
-                payload["resumed"] = existing.session_id
-                return payload
-            self._sessions[record.session_id] = record
-            self._active_session_id = record.session_id
-            record.last_active_at = time.time()
-            payload = _activation_payload(record)
+        if existing is not None:
+            self._async_runtime.run(_close_attached_session(record.session))
+            payload = self._activation_with_display_replay(existing)
+            payload["resumed"] = existing.session_id
+            return payload
+        self._attach_display_subscription(record)
+        payload = self._activation_with_display_replay(record)
         catalog_warnings = self._upsert_catalog_record(record, status="live")
         record.catalog_warnings = catalog_warnings
         payload["resumed"] = record.session_id
@@ -1463,14 +1685,15 @@ class GatewaySessionManager:
             )
 
         try:
-            result = _run_blocking(
-                compactor(
-                    list(messages),
-                    _manual_compaction_state(engine, messages),
-                    config,
-                    ctx,
-                )
+            pending = compactor(
+                list(messages),
+                _manual_compaction_state(engine, messages),
+                config,
+                ctx,
             )
+            if not inspect.isawaitable(pending):
+                raise TypeError("manual compactor must return an awaitable")
+            result = self._async_runtime.run(cast(Awaitable[object], pending))
         except Exception as exc:
             return _compress_noop_response(
                 record,
@@ -1497,7 +1720,12 @@ class GatewaySessionManager:
                 focus_topic=focus_topic,
             )
 
-        _apply_manual_compaction_to_engine(engine, result, post_messages)
+        _apply_manual_compaction_to_engine(
+            engine,
+            result,
+            post_messages,
+            run_awaitable=self._async_runtime.run,
+        )
         hydrated = _hydrate_transcript_messages(
             post_messages,
             limit=_MAX_LIVE_TRANSCRIPT_MESSAGES,
@@ -1797,18 +2025,11 @@ class GatewaySessionManager:
             record = self._record_for(_non_empty_str(params.get("session_id")))
             if record.usage is not None:
                 record.usage = {**record.usage, "model": parsed.model}
-            record.info = GatewaySessionInfo(
-                session_id=record.info.session_id,
+            record.info = replace(
+                record.info,
                 model=parsed.model,
-                cwd=record.info.cwd,
-                version=record.info.version,
                 profile_name=parsed.provider or record.info.profile_name,
-                runtime_profile=record.info.runtime_profile,
-                tool_inventory=record.info.tool_inventory,
-                tools=record.info.tools,
                 usage=record.usage,
-                workspace_capabilities=record.info.workspace_capabilities,
-                workspace_profile=record.info.workspace_profile,
             )
             record.last_active_at = time.time()
             payload = record.info.payload()
@@ -1865,7 +2086,7 @@ class GatewaySessionManager:
         record.message_count_base = catalog_record.message_count
         record.message_count = catalog_record.message_count
         try:
-            recovered_session, recovery_payload, hydrated = _run_blocking(
+            recovered_session, recovery_payload, hydrated = self._async_runtime.run(
                 _resume_raygent_session(
                     record.session,
                     session_id=catalog_record.session_id,
@@ -1874,10 +2095,14 @@ class GatewaySessionManager:
             )
         except Exception as exc:
             try:
-                _close_attached_session(record.session)
+                self._async_runtime.run(_close_attached_session(record.session))
             finally:
                 raise RuntimeError(_recovery_failure_message(exc)) from exc
         record.session = recovered_session
+        record.info = replace(
+            record.info,
+            display=_session_display_info(recovered_session),
+        )
         record.messages = list(hydrated)
         record.message_count_base = max(catalog_record.message_count - len(record.messages), 0)
         record.message_count = record.message_count_base + len(record.messages)
@@ -2173,6 +2398,8 @@ def _apply_manual_compaction_to_engine(
     engine: object,
     result: object,
     post_messages: list[object],
+    *,
+    run_awaitable: Callable[[Any], object],
 ) -> None:
     boundary_event = _field_value(result, "boundary")
     if boundary_event is not None:
@@ -2182,7 +2409,7 @@ def _apply_manual_compaction_to_engine(
             setattr(engine, "_compact_boundaries", (*existing, compact_boundary))
         record_boundary = getattr(engine, "_record_compact_boundary", None)
         if callable(record_boundary):
-            _run_blocking(record_boundary(boundary_event))
+            run_awaitable(record_boundary(boundary_event))
 
     setattr(engine, "_messages", list(post_messages))
     track_usage = getattr(engine, "_track_usage", None)
@@ -2193,10 +2420,10 @@ def _apply_manual_compaction_to_engine(
     record_message = getattr(engine, "_record_transcript_message", None)
     if callable(record_message):
         for message in post_messages:
-            _run_blocking(record_message(message))
+            run_awaitable(record_message(message))
     flush = getattr(engine, "_flush_transcript_store", None)
     if callable(flush):
-        _run_blocking(flush())
+        run_awaitable(flush())
 
 
 def _compact_boundary_from_result(boundary_event: object) -> object | None:
@@ -4434,6 +4661,13 @@ async def _resume_raygent_session(
         ctx=ctx,
         _handles=recovered_handles,
     )
+    superseded_engine = getattr(session, "engine", None)
+    if superseded_engine is not None and superseded_engine is not engine:
+        close_superseded = getattr(superseded_engine, "close", None)
+        if callable(close_superseded):
+            close_result = close_superseded()
+            if inspect.isawaitable(close_result):
+                await close_result
     return (
         recovered_session,
         _runtime_recovery_payload(result, plan=plan),
@@ -4738,6 +4972,29 @@ def _activation_payload(record: GatewaySessionRecord) -> dict[str, Any]:
         "started_at": record.created_at,
         "inflight": None,
     }
+
+
+def _session_display_info(session: object) -> dict[str, Any] | None:
+    try:
+        capabilities = getattr(session, "display_capabilities", None)
+    except Exception:
+        return None
+    if not isinstance(capabilities, DisplayCapabilities):
+        return None
+    return {
+        "schema_version": DISPLAY_SCHEMA_VERSION,
+        "transport": "typed_v1",
+        "capabilities": display_capabilities_payload(capabilities),
+    }
+
+
+def _close_display_subscription(subscription: object) -> None:
+    close = getattr(subscription, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
 
 
 def _raygent_preset_descriptors() -> list[dict[str, Any]]:
@@ -5137,9 +5394,8 @@ async def _run_until_result(
 def _run_callbacks(
     on_message: SDKMessageCallback | None,
     on_kernel_event: KernelEventCallback | None,
-    on_stream_event: SDKStreamEventCallback | None = None,
 ) -> object | None:
-    if on_message is None and on_kernel_event is None and on_stream_event is None:
+    if on_message is None and on_kernel_event is None:
         return None
     try:
         from raygent_harness.sdk import RaygentRunCallbacks
@@ -5147,20 +5403,11 @@ def _run_callbacks(
         return SimpleNamespace(
             on_message=on_message,
             on_kernel_event=on_kernel_event,
-            on_stream_event=on_stream_event,
         )
-    kwargs: dict[str, Any] = {
-        "on_message": on_message,
-        "on_kernel_event": on_kernel_event,
-    }
-    # `on_stream_event` + the default `SDKStreamOptions` (text deltas, reasoning
-    # availability, and tool lifecycle on) light up Raygent's opt-in display-safe
-    # stream surface. Guard for older SDKs that predate the stream callback.
-    if on_stream_event is not None and "on_stream_event" in getattr(
-        RaygentRunCallbacks, "__dataclass_fields__", {}
-    ):
-        kwargs["on_stream_event"] = on_stream_event
-    return RaygentRunCallbacks(**kwargs)
+    return RaygentRunCallbacks(
+        on_message=on_message,
+        on_kernel_event=on_kernel_event,
+    )
 
 
 def _run_blocking(coro: Any) -> object:
@@ -5171,17 +5418,64 @@ def _run_blocking(coro: Any) -> object:
     raise RuntimeError("GatewaySessionManager cannot run blocking work inside an active event loop")
 
 
-def _close_attached_session(session: object) -> None:
-    close = getattr(session, "close", None)
-    if callable(close):
-        result = close()
-        if inspect.isawaitable(result):
-            _run_blocking(result)
-        return
+async def _close_attached_session(session: object) -> None:
+    session_failure: Exception | None = None
+    try:
+        close = getattr(session, "close", None)
+        if callable(close):
+            result = close()
+            if inspect.isawaitable(result):
+                await result
+        else:
+            abort = getattr(session, "abort", None)
+            if callable(abort):
+                abort()
+    except Exception as exc:
+        session_failure = exc
 
-    abort = getattr(session, "abort", None)
-    if callable(abort):
-        abort()
+    display_failure: Exception | None = None
+    display_session = getattr(session, "display_session", None)
+    try:
+        drain = getattr(display_session, "drain", None)
+        if callable(drain):
+            result = drain()
+            if inspect.isawaitable(result):
+                await result
+        close_display = getattr(display_session, "close", None)
+        if callable(close_display):
+            result = close_display()
+            if inspect.isawaitable(result):
+                await result
+    except Exception as exc:
+        display_failure = exc
+
+    if session_failure is not None:
+        raise session_failure
+    if display_failure is not None:
+        raise display_failure
+
+
+async def _drain_attached_display_delivery(
+    session: object,
+    subscription: object,
+) -> None:
+    display_session = getattr(session, "display_session", None)
+    drain = getattr(display_session, "drain", None)
+    if callable(drain):
+        result = drain()
+        if inspect.isawaitable(result):
+            await result
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 1.0
+    while not bool(getattr(subscription, "empty", True)):
+        if loop.time() >= deadline:
+            raise TimeoutError("display subscription did not drain")
+        await asyncio.sleep(0)
+
+    # The consumer pops before invoking the product callback. Running on the
+    # same loop means this yield cannot complete until that callback returns.
+    await asyncio.sleep(0)
 
 
 def _load_ref(ref: str) -> object:

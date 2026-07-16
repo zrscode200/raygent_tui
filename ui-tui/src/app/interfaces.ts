@@ -226,6 +226,7 @@ export interface InputHandlerContext {
   }
   gateway: GatewayServices
   terminal: {
+    focusTranscriptRow: (index: number) => void
     hasSelection: boolean
     scrollRef: RefObject<null | ScrollBoxHandle>
     scrollWithSelection: (delta: number) => void
@@ -372,10 +373,6 @@ export interface AppLayoutComposerProps {
   voiceRecordKey: ParsedVoiceRecordKey
 }
 
-export interface AppLayoutProgressProps {
-  showProgressArea: boolean
-}
-
 export interface AppLayoutStatusProps {
   cwdLabel: string
   goodVibesTick: number
@@ -399,7 +396,6 @@ export interface AppLayoutProps {
   actions: AppLayoutActions
   composer: AppLayoutComposerProps
   mouseTracking: MouseTrackingMode
-  progress: AppLayoutProgressProps
   status: AppLayoutStatusProps
   transcript: AppLayoutTranscriptProps
 }

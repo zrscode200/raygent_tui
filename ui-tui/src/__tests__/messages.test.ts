@@ -11,7 +11,7 @@ import { stripAnsi } from '../lib/text.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 describe('toTranscriptMessages', () => {
-  it('preserves assistant tool-call rows so resume does not drop prior turns', () => {
+  it('keeps canonical prose and does not synthesize rich rows from transcript tool records', () => {
     const rows = [
       { role: 'user', text: 'first prompt' },
       { role: 'tool', context: 'repo', name: 'search_files', text: 'ignored raw result' },
@@ -24,7 +24,7 @@ describe('toTranscriptMessages', () => {
       ['assistant', 'first answer'],
       ['user', 'second prompt']
     ])
-    expect(toTranscriptMessages(rows)[1]?.tools?.[0]).toContain('Searched repo')
+    expect(toTranscriptMessages(rows)[1]?.tools).toBeUndefined()
     expect(toTranscriptMessages(rows)[1]?.assistantOrdinal).toBe(7)
   })
 })

@@ -1,4 +1,9 @@
 import type {
+  DisplayReplayResponse,
+  GatewayDisplayDiagnostic,
+  GatewayDisplayEvent
+} from './displayTypes.js'
+import type {
   SessionInfo,
   SlashCategory,
   SubagentStatus,
@@ -64,19 +69,6 @@ export interface GatewaySkin {
 export interface GatewaySkinChoice {
   id: GatewaySkinSelection
   label: string
-}
-
-export interface GatewayRenderingCapabilities {
-  assistant_complete?: boolean
-  compact_boundary?: boolean
-  kernel_metadata_activity?: boolean
-  message_delta?: boolean
-  reasoning_available?: boolean
-  reasoning_delta?: boolean
-  result_status?: boolean
-  tool_complete?: boolean
-  tool_progress?: boolean
-  tool_start?: boolean
 }
 
 export interface GatewayCompletionItem {
@@ -309,6 +301,7 @@ export interface SessionCreateResponse {
 export interface SessionResumeResponse {
   approval_revision?: number
   recovery?: SessionRecoveryInfo
+  display_replay?: DisplayReplayResponse
   inflight?: null | SessionInflightTurn
   info?: SessionInfo
   message_count?: number
@@ -349,6 +342,7 @@ export interface SessionInflightTurn {
 
 export interface SessionActivateResponse {
   approval_revision?: number
+  display_replay?: DisplayReplayResponse
   inflight?: null | SessionInflightTurn
   info?: SessionInfo
   message_count?: number
@@ -1050,16 +1044,16 @@ export type GatewayEvent =
         capabilities?: string[]
         gateway?: string
         protocol?: string
-        rendering?: GatewayRenderingCapabilities
         skin?: GatewaySkin
         version?: string
       }
       session_id?: string
       type: 'gateway.ready'
     }
+  | GatewayDisplayDiagnostic
+  | GatewayDisplayEvent
   | { payload?: GatewaySkin; session_id?: string; type: 'skin.changed' }
   | { payload: SessionInfo; session_id?: string; type: 'session.info' }
-  | { payload?: { text?: string }; session_id?: string; type: 'thinking.delta' }
   | { payload?: undefined; session_id?: string; type: 'message.start' }
   | { payload?: { kind?: string; text?: string }; session_id?: string; type: 'status.update' }
   | {
@@ -1090,28 +1084,6 @@ export type GatewayEvent =
       type: 'gateway.start_timeout'
     }
   | { payload?: { preview?: string }; session_id?: string; type: 'gateway.protocol_error' }
-  | { payload?: { text?: string; verbose?: boolean }; session_id?: string; type: 'reasoning.delta' | 'reasoning.available' }
-  | { payload: { name?: string; preview?: string; tool_id?: string }; session_id?: string; type: 'tool.progress' }
-  | { payload: { name?: string }; session_id?: string; type: 'tool.generating' }
-  | {
-      payload: { args_text?: string; context?: string; name?: string; tool_id: string; todos?: unknown[] }
-      session_id?: string
-      type: 'tool.start'
-    }
-  | {
-      payload: {
-        duration_s?: number
-        error?: string
-        inline_diff?: string
-        name?: string
-        result_text?: string
-        summary?: string
-        tool_id: string
-        todos?: unknown[]
-      }
-      session_id?: string
-      type: 'tool.complete'
-    }
   | {
       payload: { choices: string[] | null; question: string; request_id: string }
       session_id?: string
@@ -1138,9 +1110,8 @@ export type GatewayEvent =
   | { payload: SubagentEventPayload; session_id?: string; type: 'subagent.progress' }
   | { payload: SubagentEventPayload; session_id?: string; type: 'subagent.complete' }
   | { payload: Usage; session_id?: string; type: 'usage.update' }
-  | { payload: { rendered?: string; text?: string }; session_id?: string; type: 'message.delta' }
   | {
-      payload?: { reasoning?: string; rendered?: string; text?: string; usage?: Usage }
+      payload?: { rendered?: string; text?: string; usage?: Usage }
       session_id?: string
       type: 'message.complete'
     }

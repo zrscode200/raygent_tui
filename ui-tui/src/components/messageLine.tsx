@@ -19,6 +19,7 @@ import {
 import type { Theme } from '../theme.js'
 import type { ActiveTool, DetailsMode, Msg, SectionVisibility } from '../types.js'
 
+import { DisplayBlocks, DisplayCapabilitiesRow, DisplayIssueRow } from './displayBlocks.js'
 import { Md } from './markdown.js'
 import { StreamingMd } from './streamingMarkdown.js'
 import { ToolTrail } from './thinking.js'
@@ -62,6 +63,38 @@ export const MessageLine = memo(function MessageLine({
   // Collapse toggle for long system messages
   const systemIsLong = msg.role === 'system' && msg.text.length > SYSTEM_COLLAPSE_CHARS
   const [systemOpen, setSystemOpen] = useState(false)
+
+  if (msg.kind === 'display' && msg.displayBlockKeys?.length) {
+    return (
+      <Box flexDirection="column" marginTop={leadGap ? 1 : 0}>
+        <DisplayBlocks
+          blockKeys={msg.displayBlockKeys}
+          cols={cols}
+          commandOverride={detailsModeCommandOverride}
+          detailsMode={detailsMode}
+          group={msg.displayGroup}
+          sections={sections}
+          t={t}
+        />
+      </Box>
+    )
+  }
+
+  if (msg.kind === 'display-capabilities') {
+    return (
+      <Box flexDirection="column" marginTop={leadGap ? 1 : 0}>
+        <DisplayCapabilitiesRow detailsMode={detailsMode} info={msg.info} t={t} />
+      </Box>
+    )
+  }
+
+  if (msg.kind === 'display-issue' && msg.displayIssue) {
+    return (
+      <Box flexDirection="column" marginTop={leadGap ? 1 : 0}>
+        <DisplayIssueRow issue={msg.displayIssue} t={t} />
+      </Box>
+    )
+  }
 
   if (msg.kind === 'trail' && msg.todos?.length) {
     return (

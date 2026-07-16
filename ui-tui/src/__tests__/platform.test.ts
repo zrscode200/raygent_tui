@@ -101,10 +101,10 @@ describe('parseVoiceRecordKey (#18994)', () => {
   })
 
   it('parses ctrl+<letter> bindings', async () => {
-    const { parseVoiceRecordKey } = await importPlatform('linux')
+    const { DEFAULT_VOICE_RECORD_KEY, parseVoiceRecordKey } = await importPlatform('linux')
 
-    expect(parseVoiceRecordKey('ctrl+o')).toEqual({ ch: 'o', mod: 'ctrl', raw: 'ctrl+o' })
     expect(parseVoiceRecordKey('Ctrl+R')).toEqual({ ch: 'r', mod: 'ctrl', raw: 'ctrl+r' })
+    expect(parseVoiceRecordKey('ctrl+o')).toEqual(DEFAULT_VOICE_RECORD_KEY)
   })
 
   it('parses alt/super aliases', async () => {
@@ -190,8 +190,8 @@ describe('parseVoiceRecordKey (#18994)', () => {
     const { DEFAULT_VOICE_RECORD_KEY, parseVoiceRecordKey } = await importPlatform('linux')
 
     // The classic CLI's prompt_toolkit binds raw-char configs to the key
-    // itself (``c-o`` requires an explicit modifier); rewriting ``o``
-    // → ``ctrl+o`` would silently diverge the two runtimes. Refuse.
+    // itself (``c-r`` requires an explicit modifier); rewriting ``r``
+    // to ``ctrl+r`` would silently diverge the two runtimes. Refuse.
     expect(parseVoiceRecordKey('o')).toEqual(DEFAULT_VOICE_RECORD_KEY)
     expect(parseVoiceRecordKey('b')).toEqual(DEFAULT_VOICE_RECORD_KEY)
     expect(parseVoiceRecordKey('space')).toEqual(DEFAULT_VOICE_RECORD_KEY)
@@ -303,17 +303,16 @@ describe('parseVoiceRecordKey (#18994)', () => {
 
   it('ctrl+<key> rejects chords with extra alt / meta / super bits', async () => {
     const { isVoiceToggleKey, parseVoiceRecordKey } = await importPlatform('linux')
-    const ctrlO = parseVoiceRecordKey('ctrl+o')
+    const ctrlR = parseVoiceRecordKey('ctrl+r')
 
-    // ``ctrl+o`` must fire ONLY on literal Ctrl+O, not on
-    // Ctrl+Alt+O / Ctrl+Cmd+O / Ctrl+Meta+O — otherwise the runtime
+    // ``ctrl+r`` must fire ONLY on literal Ctrl+R, not on
+    // Ctrl+Alt+R / Ctrl+Cmd+R / Ctrl+Meta+R — otherwise the runtime
     // matches a different chord than the parser would let you
     // configure.
-    expect(isVoiceToggleKey({ alt: true, ctrl: true, meta: false, super: false }, 'o', ctrlO)).toBe(false)
-    expect(isVoiceToggleKey({ ctrl: true, meta: true, super: false }, 'o', ctrlO)).toBe(false)
-    expect(isVoiceToggleKey({ ctrl: true, meta: false, super: true }, 'o', ctrlO)).toBe(false)
-    // Sanity: plain Ctrl+O still fires.
-    expect(isVoiceToggleKey({ ctrl: true, meta: false, super: false }, 'o', ctrlO)).toBe(true)
+    expect(isVoiceToggleKey({ alt: true, ctrl: true, meta: false, super: false }, 'r', ctrlR)).toBe(false)
+    expect(isVoiceToggleKey({ ctrl: true, meta: true, super: false }, 'r', ctrlR)).toBe(false)
+    expect(isVoiceToggleKey({ ctrl: true, meta: false, super: true }, 'r', ctrlR)).toBe(false)
+    expect(isVoiceToggleKey({ ctrl: true, meta: false, super: false }, 'r', ctrlR)).toBe(true)
   })
 
   it('super+<key> rejects chords with extra ctrl / alt / meta bits', async () => {
@@ -345,15 +344,15 @@ describe('parseVoiceRecordKey (#18994)', () => {
     // otherwise ``ctrl+tab`` would fire on Ctrl+Shift+Tab.
     const ctrlTab = parseVoiceRecordKey('ctrl+tab')
     const altEnter = parseVoiceRecordKey('alt+enter')
-    const ctrlO = parseVoiceRecordKey('ctrl+o')
+    const ctrlR = parseVoiceRecordKey('ctrl+r')
 
     expect(isVoiceToggleKey({ ctrl: true, meta: false, shift: true, super: false, tab: true }, '', ctrlTab)).toBe(false)
     expect(isVoiceToggleKey({ alt: true, ctrl: false, meta: false, return: true, shift: true, super: false }, '', altEnter)).toBe(false)
-    expect(isVoiceToggleKey({ ctrl: true, meta: false, shift: true, super: false }, 'o', ctrlO)).toBe(false)
+    expect(isVoiceToggleKey({ ctrl: true, meta: false, shift: true, super: false }, 'r', ctrlR)).toBe(false)
 
     // Sanity: same events without Shift still fire.
     expect(isVoiceToggleKey({ ctrl: true, meta: false, shift: false, super: false, tab: true }, '', ctrlTab)).toBe(true)
-    expect(isVoiceToggleKey({ ctrl: true, meta: false, shift: false, super: false }, 'o', ctrlO)).toBe(true)
+    expect(isVoiceToggleKey({ ctrl: true, meta: false, shift: false, super: false }, 'r', ctrlR)).toBe(true)
   })
 })
 
@@ -362,7 +361,7 @@ describe('formatVoiceRecordKey (#18994)', () => {
     const { formatVoiceRecordKey, parseVoiceRecordKey } = await importPlatform('linux')
 
     expect(formatVoiceRecordKey(parseVoiceRecordKey('ctrl+b'))).toBe('Ctrl+B')
-    expect(formatVoiceRecordKey(parseVoiceRecordKey('ctrl+o'))).toBe('Ctrl+O')
+    expect(formatVoiceRecordKey(parseVoiceRecordKey('ctrl+r'))).toBe('Ctrl+R')
     expect(formatVoiceRecordKey(parseVoiceRecordKey('alt+r'))).toBe('Alt+R')
     // ``super``/``win`` render as ``Super`` on non-mac so the hint
     // doesn't tell Linux/Windows users to press a Cmd key they don't
@@ -383,11 +382,11 @@ describe('formatVoiceRecordKey (#18994)', () => {
 describe('isVoiceToggleKey honours configured record key (#18994)', () => {
   it('binds the configured letter, not hardcoded b', async () => {
     const { isVoiceToggleKey, parseVoiceRecordKey } = await importPlatform('linux')
-    const ctrlO = parseVoiceRecordKey('ctrl+o')
+    const ctrlR = parseVoiceRecordKey('ctrl+r')
 
-    expect(isVoiceToggleKey({ ctrl: true, meta: false, super: false }, 'o', ctrlO)).toBe(true)
-    // The old hardcoded 'b' must NOT match when the user configured 'o'.
-    expect(isVoiceToggleKey({ ctrl: true, meta: false, super: false }, 'b', ctrlO)).toBe(false)
+    expect(isVoiceToggleKey({ ctrl: true, meta: false, super: false }, 'r', ctrlR)).toBe(true)
+    // The old hardcoded 'b' must NOT match when the user configured 'r'.
+    expect(isVoiceToggleKey({ ctrl: true, meta: false, super: false }, 'b', ctrlR)).toBe(false)
   })
 
   it('alt+<letter> binding matches alt OR meta (terminal-protocol parity)', async () => {
@@ -477,13 +476,13 @@ describe('isVoiceToggleKey honours configured record key (#18994)', () => {
 
   it('custom ctrl+<letter> does NOT accept Cmd fallback on macOS', async () => {
     const { isVoiceToggleKey, parseVoiceRecordKey } = await importPlatform('darwin')
-    const ctrlO = parseVoiceRecordKey('ctrl+o')
+    const ctrlR = parseVoiceRecordKey('ctrl+r')
 
-    // Only ``ctrl+b`` gets the action-modifier fallback; ``ctrl+o`` must
-    // be a literal Ctrl bit — otherwise Cmd+O would steal the shortcut.
-    expect(isVoiceToggleKey({ ctrl: false, meta: true, super: false }, 'o', ctrlO)).toBe(false)
-    expect(isVoiceToggleKey({ ctrl: false, meta: false, super: true }, 'o', ctrlO)).toBe(false)
-    expect(isVoiceToggleKey({ ctrl: true, meta: false, super: false }, 'o', ctrlO)).toBe(true)
+    // Only ``ctrl+b`` gets the action-modifier fallback; ``ctrl+r`` must
+    // be a literal Ctrl bit — otherwise Cmd+R would steal the shortcut.
+    expect(isVoiceToggleKey({ ctrl: false, meta: true, super: false }, 'r', ctrlR)).toBe(false)
+    expect(isVoiceToggleKey({ ctrl: false, meta: false, super: true }, 'r', ctrlR)).toBe(false)
+    expect(isVoiceToggleKey({ ctrl: true, meta: false, super: false }, 'r', ctrlR)).toBe(true)
   })
 
   it('super+b renders "Cmd+B" on darwin and requires the literal key.super bit', async () => {

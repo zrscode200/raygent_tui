@@ -245,14 +245,99 @@ describe('GatewayClient websocket attach mode', () => {
     const eventFrame = JSON.stringify({
       jsonrpc: '2.0',
       method: 'event',
-      params: { type: 'tool.start', payload: { tool_id: 't1' } }
+      params: { type: 'status.update', payload: { kind: 'activity', text: 'turn started' } }
     })
 
     gatewaySocket.message(eventFrame)
 
-    expect(seen).toContain('tool.start')
+    expect(seen).toContain('status.update')
     expect(sidecarSocket.sent).toContain(eventFrame)
 
+    gw.kill()
+  })
+
+  it('publishes valid closed-schema display events', () => {
+    process.env.RAYGENT_TUI_GATEWAY_URL = 'ws://gateway.test/api/ws?token=abc'
+    const gw = new GatewayClient()
+    const seen: any[] = []
+
+    gw.on('event', event => seen.push(event))
+    gw.start()
+    const gatewaySocket = FakeWebSocket.instances[0]!
+
+    gatewaySocket.open()
+    gw.drain()
+    gatewaySocket.message(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'event',
+        params: {
+          payload: {
+            event_id: 'event-1',
+            occurred_at: 1,
+            payload: { tool_name: 'Read', tool_use_id: 'tool-1' },
+            schema_version: 1,
+            scope: { depth: 0, root_session_id: 'session-1', runtime_session_id: 'runtime-1' },
+            sequence: 1,
+            type: 'tool.queued'
+          },
+          session_id: 'session-1',
+          type: 'display.event'
+        }
+      })
+    )
+
+    expect(seen.at(-1)).toMatchObject({
+      payload: { sequence: 1, type: 'tool.queued' },
+      session_id: 'session-1',
+      type: 'display.event'
+    })
+    gw.kill()
+  })
+
+  it('fails malformed display frames closed and mirrors only the fixed diagnostic', async () => {
+    process.env.RAYGENT_TUI_GATEWAY_URL = 'ws://gateway.test/api/ws?token=abc'
+    process.env.RAYGENT_TUI_SIDECAR_URL = 'ws://gateway.test/api/pub?token=abc&channel=demo'
+    const gw = new GatewayClient()
+    const seen: any[] = []
+
+    gw.on('event', event => seen.push(event))
+    gw.start()
+    const gatewaySocket = FakeWebSocket.instances[0]!
+
+    gatewaySocket.open()
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2))
+    const sidecarSocket = FakeWebSocket.instances[1]!
+
+    sidecarSocket.open()
+    gw.drain()
+    gatewaySocket.message(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'event',
+        params: {
+          payload: {
+            event_id: 'event-1',
+            occurred_at: 1,
+            payload: { private_raw_input: 'must-not-cross', tool_name: 'Read', tool_use_id: 'tool-1' },
+            schema_version: 1,
+            scope: { depth: 0, root_session_id: 'session-1', runtime_session_id: 'runtime-1' },
+            sequence: 1,
+            type: 'tool.queued'
+          },
+          session_id: 'session-1',
+          type: 'display.event'
+        }
+      })
+    )
+
+    expect(seen.at(-1)).toEqual({
+      payload: { code: 'invalid_event' },
+      session_id: 'session-1',
+      type: 'display.diagnostic'
+    })
+    expect(sidecarSocket.sent.at(-1)).toContain('invalid_event')
+    expect(sidecarSocket.sent.at(-1)).not.toContain('must-not-cross')
     gw.kill()
   })
 

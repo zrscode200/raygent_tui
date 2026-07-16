@@ -149,10 +149,25 @@ transcript-hydration arc:
   when their already-live session is selected again; revisioned request and
   retirement events prevent stale snapshots or delayed callbacks from reviving
   or dismissing a different ask.
-- The gateway advertises current rendering capability in `gateway.ready` and
-  `gateway.info`. Completed assistant messages, compact-boundary/result status,
-  metadata-only/redacted kernel activity, live assistant text deltas, reasoning
-  availability, and Raygent tool lifecycle events are live today.
+- `gateway.ready` and `gateway.info` advertise `display.typed_v1`. Each
+  `session.info` carries the strict schema version, transport name, and named
+  capability descriptors for tool previews, result excerpts, mutation diffs,
+  child streams, live reasoning, reasoning persistence, and settled replay.
+- Every attached session has one persistent public display subscription. The
+  gateway forwards Raygent's schema-v1 chronology unchanged through
+  session-scoped `display.event` envelopes while canonical assistant completion,
+  compact/result status, and metadata-only kernel activity keep their existing
+  narrow event paths. Display-consumer failures are isolated as bounded
+  diagnostics instead of failing the turn.
+- Live turns render typed assistant deltas, honest queued/prepared/running/
+  progress/settled tool stages, effective fields and targets, exact mutations
+  or explicit unavailable reasons, provider-displayable reasoning, public
+  child activity, and stream gaps in kernel sequence order. Revisions update a
+  stable block instead of reordering the transcript.
+- Activation and recovery return a bounded typed settled replay when the
+  session capability allows it. Transcript anchors place replayed blocks among
+  canonical prose; missing or incomplete evidence remains an explicit gap and
+  old sessions receive no synthesized rich history.
 - Compact-boundary and metadata-only kernel activity render as turn Activity
   detail, not main-chat transcript log spam.
 - `session.activity` and `/activity [session-id] [--after N] [--limit N]`
@@ -166,16 +181,14 @@ transcript-hydration arc:
 - Long-running tool hints remain in-app Activity messages. OS/system completion
   notifications are intentionally staged until there is an explicit operator
   permission path for external notification delivery.
-- The rendering mapper displays only explicit `type: "text"` assistant content
-  blocks; typeless blocks stay hidden by default.
-- The UI event contract accepts `tool.progress` with optional `tool_id` and
-  keeps same-name Raygent tool progress routed safely. Raygent's stream surface
-  exposes reasoning availability only; hidden reasoning content and reasoning
-  deltas are not forwarded.
+- Rich transcript rows consume only the closed typed display union. The TUI
+  does not parse raw SDK/provider/tool/transcript payloads, infer lifecycle or
+  mutation facts, or fall back to arbitrary content rendering. Hidden
+  reasoning remains private; only reasoning content explicitly approved by the
+  kernel display policy can enter the public chronology.
 
-Still staged after the RTUIH-017 session-start and transcript-hydration work:
+Still staged after the current session and typed-display work:
 
-- live reasoning content/deltas beyond Raygent's availability marker;
 - credential storage/mutation or provider SDK ownership decisions beyond the
   existing optional factories;
 - raw tool-result body browsing beyond bounded task-output artifacts and
